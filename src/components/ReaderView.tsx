@@ -1,0 +1,2498 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BookOpenText,
+  BookmarkCheck,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Download,
+  Eye,
+  EyeOff,
+  Flag,
+  GitFork,
+  Headphones,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Moon,
+  Music2,
+  NotebookPen,
+  Pause,
+  Play,
+  Quote,
+  Share2,
+  ShieldCheck,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { AUDIOBOOK_ACCENTS, CHAPTER_REACTION_META, SCENE_DIVIDERS } from '../data/seedData';
+import type {
+  Chapter,
+  ChapterReactionKey,
+  ChapterReactionsMap,
+  HighlightColor,
+  Novel,
+  NovelGlossaryTerm,
+  ReadingBookmark,
+  ReadingStreakState,
+  SavedQuoteCard,
+  TextHighlight,
+} from '../types';
+import { ambientAudio, type AmbientMode } from '../utils/ambientAudio';
+import {
+  COMMENT_MODERATION_REMINDER,
+  moderateCommentText,
+} from '../utils/commentModeration';
+import { motion } from 'motion/react';
+import { QuoteCardEditorModal, type QuoteCardDraftInput } from './QuoteCardEditorModal';
+import {
+  type OutgoingPageSnapshot,
+  PAGE_TURN_EFFECT_OPTIONS,
+  type PageTurnEffect,
+  PageTurnTransitionStage,
+} from './PageTurnTransitionStage';
+
+interface ReaderViewProps {
+  novel: Novel;
+  initialChapterIndex?: number;
+  highlights: TextHighlight[];
+  chapterReactions: ChapterReactionsMap;
+  isOfflineDownloaded: boolean;
+  readerName: string;
+  isPlusUser: boolean;
+  plusWaitlistJoined?: boolean;
+  savedBookmark?: ReadingBookmark;
+  privateNote: string;
+  readingStreak: ReadingStreakState;
+  reviewsCount: number;
+  onBack: () => void;
+  onJoinPlusWaitlist: () => void;
+  onGoToReferrals: () => void;
+  onChapterProgress: (novelId: string, chapterNumber: number) => void;
+  onSaveBookmark: (bookmark: ReadingBookmark) => void;
+  onUpdatePrivateNote: (novelId: string, text: string) => void;
+  onRecordReadingMinutes: (minutes: number, isMidnight: boolean) => void;
+  onOpenReviews: (novel: Novel) => void;
+  onToggleChapterReaction: (chapterId: string, reactionKey: ChapterReactionKey) => void;
+  onDownloadOffline: (novel: Novel) => void;
+  onAddHighlight: (highlight: TextHighlight) => void;
+  onAddComment: (
+    novelId: string,
+    chapterId: string,
+    paragraphIndex: number,
+    text: string,
+    quoteSnippet?: string,
+    isSpoilerOrReread?: boolean,
+  ) => void;
+  onVotePoll: (novelId: string, chapterId: string, optionId: string) => void;
+  onOpenCharacterStudio: (novelId: string) => void;
+  onReportChapter: (chapterId: string, chapterTitle: string) => void;
+  onReportComment?: (commentId: string, authorName: string, commentExcerpt: string) => void;
+  onAccountSuspended?: (law: string, reason: string) => void;
+  onSaveQuoteCard?: (card: SavedQuoteCard) => void;
+}
+
+type PaperTheme = 'dark' | 'burgundy' | 'parchment' | 'ivory';
+type FontChoice = 'lora' | 'cormorant' | 'sans';
+
+const HIGHLIGHT_SWATCHES: Array<{ color: HighlightColor; label: string; bg: string; hex: string }> = [
+  { color: 'gold', label: 'Dorado', bg: 'bg-[#D4AF37]/30', hex: '#D4AF37' },
+  { color: 'burgundy', label: 'Borgoña suave', bg: 'bg-[#9E2A42]/45', hex: '#9E2A42' },
+  { color: 'mint', label: 'Verde menta', bg: 'bg-[#6EE7B7]/35', hex: '#6EE7B7' },
+  { color: 'sky', label: 'Celeste', bg: 'bg-[#7DD3FC]/35', hex: '#7DD3FC' },
+  { color: 'pink', label: 'Rosa pastel', bg: 'bg-[#F9A8D4]/35', hex: '#F9A8D4' },
+];
+
+export const ReaderView: React.FC<ReaderViewProps> = ({
+  novel,
+  initialChapterIndex = 0,
+  highlights,
+  chapterReactions,
+  isOfflineDownloaded,
+  readerName,
+  isPlusUser,
+  plusWaitlistJoined,
+  savedBookmark,
+  privateNote,
+  readingStreak,
+  reviewsCount,
+  onBack,
+  onJoinPlusWaitlist,
+  onGoToReferrals,
+  onChapterProgress,
+  onSaveBookmark,
+  onUpdatePrivateNote,
+  onRecordReadingMinutes,
+  onOpenReviews,
+  onToggleChapterReaction,
+  onDownloadOffline,
+  onAddHighlight,
+  onAddComment,
+  onVotePoll,
+  onOpenCharacterStudio,
+  onReportChapter,
+  onReportComment,
+  onAccountSuspended,
+  onSaveQuoteCard,
+}) => {
+  const [chapterIndex, setChapterIndex] = useState(
+    Math.min(initialChapterIndex, Math.max(0, novel.chapters.length - 1)),
+  );
+  const [marathonMode, setMarathonMode] = useState(false);
+  const [immersiveMode, setImmersiveMode] = useState(false);
+  const [chapterTransitioning, setChapterTransitioning] = useState(false);
+  const [pageTurnEffect, setPageTurnEffect] = useState<PageTurnEffect>(() => {
+    if (typeof window === 'undefined') return 'realistic';
+    try {
+      const saved = localStorage.getItem('noctabooks_page_turn_effect') as PageTurnEffect | null;
+      if (
+        saved === 'realistic' ||
+        saved === 'torn' ||
+        saved === 'crumple' ||
+        saved === 'fire' ||
+        saved === 'smooth'
+      ) {
+        return saved;
+      }
+      return 'realistic';
+    } catch {
+      return 'realistic';
+    }
+  });
+  const [outgoingPage, setOutgoingPage] = useState<OutgoingPageSnapshot | null>(null);
+  const [transitionDirection, setTransitionDirection] = useState<'forward' | 'backward'>('forward');
+  const [pageTransitionKey, setPageTransitionKey] = useState(0);
+  const [showSettings, setShowSettings] = useState(false);
+  const [commandsTab, setCommandsTab] = useState<'texto' | 'audio' | 'herramientas'>('texto');
+  const [showNotebook, setShowNotebook] = useState(false);
+  const [noSpoilersMode, setNoSpoilersMode] = useState(true);
+  const [activeGlossaryEntry, setActiveGlossaryEntry] = useState<NovelGlossaryTerm | null>(null);
+  const [bookmarkToast, setBookmarkToast] = useState<string | null>(null);
+  const [copyGuardToast, setCopyGuardToast] = useState<string | null>(null);
+  const [sessionSeconds, setSessionSeconds] = useState(0);
+  const [paperTheme, setPaperTheme] = useState<PaperTheme>('dark');
+  const [fontChoice, setFontChoice] = useState<FontChoice>('lora');
+  const [fontSize, setFontSize] = useState(18);
+  const [lineHeight, setLineHeight] = useState(1.85);
+
+  // Ambient Sound state
+  const [showAmbientMenu, setShowAmbientMenu] = useState(false);
+  const [ambientMode, setAmbientMode] = useState<AmbientMode>('off');
+  const [ambientVolume, setAmbientVolume] = useState(0.35);
+
+  // Modo Lectura Nocturna (filtro de luz roja con opacidad ajustable)
+  const [showNightLightMenu, setShowNightLightMenu] = useState(false);
+  const [nightRedLightEnabled, setNightRedLightEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('noctabooks_night_red_light') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [nightRedLightOpacity, setNightRedLightOpacity] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0.35;
+    try {
+      const parsed = Number(localStorage.getItem('noctabooks_night_red_opacity'));
+      if (Number.isFinite(parsed) && parsed >= 0.1 && parsed <= 0.8) {
+        return parsed;
+      }
+      return 0.35;
+    } catch {
+      return 0.35;
+    }
+  });
+
+  // Audiobook (Noctabooks Plus exclusive) state
+  const [showPlusGateModal, setShowPlusGateModal] = useState(false);
+  const [showAudioPlayer, setShowAudioPlayer] = useState(false);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioPaused, setAudioPaused] = useState(false);
+  const [audioParagraphIdx, setAudioParagraphIdx] = useState(0);
+  const [audioRate, setAudioRate] = useState<0.8 | 1 | 1.25 | 1.5>(1);
+  const [audioAccent, setAudioAccent] = useState<'es-AR' | 'es-ES' | 'es-MX' | 'es-CO' | 'es-CL' | 'es-US'>('es-AR');
+  const [audioGender, setAudioGender] = useState<'femenina' | 'masculina'>('femenina');
+  const [sleepTimerOption, setSleepTimerOption] = useState<'off' | '15' | '30' | '45' | 'chapter'>('off');
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const audioPlayingRef = useRef(false);
+  const audioAccentRef = useRef(audioAccent);
+  const audioRateRef = useRef(audioRate);
+  const audioGenderRef = useRef(audioGender);
+  const sleepTimerOptionRef = useRef(sleepTimerOption);
+  const availableVoicesRef = useRef(availableVoices);
+
+  // Selection state for fixed top bar
+  const [selectedQuote, setSelectedQuote] = useState<{
+    text: string;
+    chapterId: string;
+    paragraphIndex: number;
+  } | null>(null);
+
+  // Paragraph comments drawer
+  const [activeCommentTarget, setActiveCommentTarget] = useState<{
+    chapterId: string;
+    paragraphIndex: number;
+    quoteSnippet?: string;
+  } | null>(null);
+  const [commentInput, setCommentInput] = useState('');
+  const [commentModError, setCommentModError] = useState<string | null>(null);
+  const [commentIsSpoiler, setCommentIsSpoiler] = useState(false);
+
+  // Interactive Visual Quote Card Editor draft
+  const [quoteCardDraft, setQuoteCardDraft] = useState<QuoteCardDraftInput | null>(null);
+  const immersiveScrollRef = useRef<HTMLDivElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const enteredNativeFullscreenRef = useRef(false);
+  const restoredScrollRef = useRef(false);
+  const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const toggleImmersiveMode = (nextState?: boolean) => {
+    const target = typeof nextState === 'boolean' ? nextState : !immersiveMode;
+    setImmersiveMode(target);
+    if (target) {
+      setShowSettings(false);
+      setShowAmbientMenu(false);
+      setShowNightLightMenu(false);
+      try {
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          document.documentElement
+            .requestFullscreen()
+            .then(() => {
+              enteredNativeFullscreenRef.current = true;
+            })
+            .catch(() => {});
+        }
+      } catch {
+        // Fullscreen API optional in embedded frames
+      }
+    } else {
+      enteredNativeFullscreenRef.current = false;
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // Ignore fullscreen exit errors
+      }
+    }
+  };
+
+  const triggerPageTurnEffect = (
+    overrideEffect?: PageTurnEffect,
+    direction: 'forward' | 'backward' = 'forward',
+  ) => {
+    const activeEffect = overrideEffect ?? pageTurnEffect;
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const current = activeChapterRef.current;
+
+    setTransitionDirection(direction);
+    setPageTransitionKey((prev) => prev + 1);
+
+    if (prefersReducedMotion || activeEffect === 'smooth' || !current) {
+      setOutgoingPage(null);
+      setChapterTransitioning(true);
+      window.setTimeout(() => setChapterTransitioning(false), 180);
+      return;
+    }
+
+    setOutgoingPage({
+      id: `turn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      novelTitle: novel.title,
+      authorLine: `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`,
+      chapterTitle: current.title,
+      paragraphs: current.paragraphs.filter((p) => !isDividerParagraph(p)).slice(0, 4),
+      effect: activeEffect,
+      direction,
+      paperTheme,
+    });
+  };
+
+  const smoothSwitchChapter = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(novel.chapters.length - 1, nextIdx));
+    if (clamped === chapterIndex) return;
+    const direction: 'forward' | 'backward' = clamped > chapterIndex ? 'forward' : 'backward';
+    triggerPageTurnEffect(pageTurnEffect, direction);
+    setChapterIndex(clamped);
+    if (immersiveScrollRef.current) {
+      immersiveScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const showCopyGuardNotice = (msg: string) => {
+    setCopyGuardToast(msg);
+    if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+    copyToastTimerRef.current = setTimeout(() => setCopyGuardToast(null), 3200);
+  };
+
+  const activeChapter = novel.chapters[chapterIndex] ?? novel.chapters[0];
+  const activeChapterRef = useRef(activeChapter);
+
+  useEffect(() => {
+    audioAccentRef.current = audioAccent;
+  }, [audioAccent]);
+
+  useEffect(() => {
+    audioRateRef.current = audioRate;
+  }, [audioRate]);
+
+  useEffect(() => {
+    audioGenderRef.current = audioGender;
+  }, [audioGender]);
+
+  useEffect(() => {
+    sleepTimerOptionRef.current = sleepTimerOption;
+  }, [sleepTimerOption]);
+
+  useEffect(() => {
+    availableVoicesRef.current = availableVoices;
+  }, [availableVoices]);
+
+  useEffect(() => {
+    activeChapterRef.current = activeChapter;
+  }, [activeChapter]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('noctabooks_night_red_light', String(nightRedLightEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [nightRedLightEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('noctabooks_night_red_opacity', String(nightRedLightOpacity));
+    } catch {
+      // ignore storage errors
+    }
+  }, [nightRedLightOpacity]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('noctabooks_page_turn_effect', pageTurnEffect);
+    } catch {
+      // ignore storage errors
+    }
+  }, [pageTurnEffect]);
+
+  const isDividerParagraph = (text: string) => {
+    const trimmed = text.trim();
+    return trimmed === '***' || trimmed === '---' || trimmed === '* * *';
+  };
+
+  const dividerSymbol =
+    SCENE_DIVIDERS.find((d) => d.id === (activeChapter?.sceneDivider || novel.sceneDivider || 'luna'))
+      ?.symbol ?? '☾';
+
+  useEffect(() => {
+    if (activeChapter) {
+      onChapterProgress(novel.id, activeChapter.number);
+    }
+  }, [novel.id, activeChapter?.number]);
+
+  // Stop audiobook and reset paragraph cursor when switching chapters
+  useEffect(() => {
+    audioPlayingRef.current = false;
+    setAudioPlaying(false);
+    setAudioPaused(false);
+    setAudioParagraphIdx(0);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }, [chapterIndex, novel.id]);
+
+  // Ambient sound cleanup on unmount only
+  useEffect(() => {
+    return () => {
+      if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+      ambientAudio.stop();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // ignore fullscreen cleanup errors
+      }
+    };
+  }, []);
+
+  // Ctrl/Cmd+A protection + Escape/smooth advance + fullscreenchange sync
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      const isInput = tag === 'input' || tag === 'textarea';
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        if (isInput) return;
+        e.preventDefault();
+        showCopyGuardNotice(
+          'Selección total deshabilitada para proteger los derechos de autor. Podés seleccionar frases cortas para subrayar o crear tarjetas de cita.',
+        );
+        return;
+      }
+      if (e.key === 'Escape' && immersiveMode) {
+        toggleImmersiveMode(false);
+      } else if (
+        immersiveMode &&
+        !isInput &&
+        (e.key === ' ' || e.key === 'PageDown') &&
+        immersiveScrollRef.current
+      ) {
+        e.preventDefault();
+        const el = immersiveScrollRef.current;
+        el.scrollBy({ top: Math.round(el.clientHeight * 0.8), behavior: 'smooth' });
+      }
+    };
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && enteredNativeFullscreenRef.current) {
+        enteredNativeFullscreenRef.current = false;
+        setImmersiveMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, [immersiveMode]);
+
+  // Load device SpeechSynthesis voices
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const loadVoices = () => {
+      const list = window.speechSynthesis.getVoices();
+      if (list.length > 0) setAvailableVoices(list);
+    };
+    loadVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    return () => {
+      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+    };
+  }, []);
+
+  // Sleep timer countdown for Audiobook
+  useEffect(() => {
+    if (!audioPlaying || sleepRemainingSec === null) return;
+    if (sleepRemainingSec <= 0) {
+      audioPlayingRef.current = false;
+      setAudioPlaying(false);
+      setAudioPaused(false);
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+      setSleepTimerOption('off');
+      setSleepRemainingSec(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSleepRemainingSec((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [audioPlaying, sleepRemainingSec]);
+
+  const pickSpanishVoice = (
+    voices: SpeechSynthesisVoice[],
+    accent: string,
+    gender: 'femenina' | 'masculina',
+  ): SpeechSynthesisVoice | undefined => {
+    const exactLocale = voices.filter((v) => v.lang.toLowerCase() === accent.toLowerCase());
+    const anySpanish = voices.filter((v) => v.lang.toLowerCase().startsWith('es'));
+    const pool = exactLocale.length > 0 ? exactLocale : anySpanish;
+    if (pool.length === 0) return undefined;
+
+    const femaleHints = ['female', 'femenina', 'monica', 'mónica', 'paulina', 'elena', 'sofia', 'lucia', 'sabina', 'helena', 'paloma', 'laura', 'conchita', 'camila', 'google español'];
+    const maleHints = ['male', 'masculina', 'jorge', 'diego', 'carlos', 'pablo', 'tomas', 'raul', 'enrique', 'miguel', 'alonso'];
+    const hints = gender === 'femenina' ? femaleHints : maleHints;
+
+    const matched = pool.find((v) =>
+      hints.some((h) => v.name.toLowerCase().includes(h)),
+    );
+    return matched || pool[0];
+  };
+
+  const speakParagraphAt = (
+    idx: number,
+    overrides?: {
+      accent?: typeof audioAccent;
+      rate?: typeof audioRate;
+      gender?: typeof audioGender;
+    },
+  ) => {
+    const currentChapter = activeChapterRef.current;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !currentChapter) return;
+    const paras = currentChapter.paragraphs;
+    let cursor = idx;
+    while (cursor < paras.length && isDividerParagraph(paras[cursor])) {
+      cursor += 1;
+    }
+    if (cursor >= paras.length) {
+      audioPlayingRef.current = false;
+      setAudioPlaying(false);
+      setAudioPaused(false);
+      setAudioParagraphIdx(0);
+      if (sleepTimerOptionRef.current === 'chapter') {
+        setSleepTimerOption('off');
+      }
+      return;
+    }
+
+    const accent = overrides?.accent ?? audioAccentRef.current;
+    const rate = overrides?.rate ?? audioRateRef.current;
+    const gender = overrides?.gender ?? audioGenderRef.current;
+
+    window.speechSynthesis.cancel();
+    setAudioParagraphIdx(cursor);
+    const utterance = new SpeechSynthesisUtterance(paras[cursor]);
+    utterance.lang = accent;
+    utterance.rate = rate;
+    utterance.pitch = gender === 'femenina' ? 1.06 : 0.88;
+    const chosenVoice = pickSpanishVoice(availableVoicesRef.current, accent, gender);
+    if (chosenVoice) utterance.voice = chosenVoice;
+
+    utterance.onend = () => {
+      if (audioPlayingRef.current) {
+        speakParagraphAt(cursor + 1);
+      }
+    };
+    utterance.onerror = () => {
+      audioPlayingRef.current = false;
+      setAudioPlaying(false);
+    };
+
+    audioPlayingRef.current = true;
+    setAudioPlaying(true);
+    setAudioPaused(false);
+    window.speechSynthesis.speak(utterance);
+  };
+
+  const handleToggleAudiobookPlay = () => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (audioPlaying && !audioPaused) {
+      window.speechSynthesis.pause();
+      setAudioPaused(true);
+    } else if (audioPlaying && audioPaused) {
+      window.speechSynthesis.resume();
+      setAudioPaused(false);
+    } else {
+      speakParagraphAt(audioParagraphIdx);
+    }
+  };
+
+  const handleStopAudiobook = () => {
+    audioPlayingRef.current = false;
+    setAudioPlaying(false);
+    setAudioPaused(false);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
+  const handleSelectAmbient = (mode: AmbientMode) => {
+    setAmbientMode(mode);
+    if (mode === 'off') {
+      ambientAudio.stop();
+    } else {
+      ambientAudio.start(mode, ambientVolume);
+    }
+  };
+
+  // Nocturnal reading timer: tracks live reading session & commits every minute
+  const lastRecordedMinuteRef = useRef(0);
+  useEffect(() => {
+    lastRecordedMinuteRef.current = 0;
+    const interval = setInterval(() => {
+      setSessionSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  useEffect(() => {
+    const completedMinutes = Math.floor(sessionSeconds / 60);
+    if (completedMinutes > lastRecordedMinuteRef.current) {
+      lastRecordedMinuteRef.current = completedMinutes;
+      const hour = new Date().getHours();
+      const isNightOrMidnight = hour >= 22 || hour < 6;
+      onRecordReadingMinutes(1, isNightOrMidnight);
+    }
+  }, [sessionSeconds, onRecordReadingMinutes]);
+
+  // Restore exact paragraph / scroll bookmark when opening a novel
+  useEffect(() => {
+    if (restoredScrollRef.current) return;
+    if (!savedBookmark || savedBookmark.novelId !== novel.id) {
+      restoredScrollRef.current = true;
+      return;
+    }
+    restoredScrollRef.current = true;
+    const timer = setTimeout(() => {
+      const targetEl = document.querySelector(
+        `[data-chapter-id="${savedBookmark.chapterId}"][data-paragraph-index="${savedBookmark.paragraphIndex}"]`,
+      );
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+      } else if (savedBookmark.scrollY > 0) {
+        window.scrollTo({ top: savedBookmark.scrollY, behavior: 'auto' });
+      }
+      setBookmarkToast(
+        `Retomando donde dejaste · Párrafo ${savedBookmark.paragraphIndex + 1}`,
+      );
+      setTimeout(() => setBookmarkToast(null), 3200);
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [novel.id, savedBookmark]);
+
+  // Automatic exact line/paragraph bookmarking on scroll & close
+  useEffect(() => {
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const captureBookmark = () => {
+      const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-paragraph-index]'));
+      if (nodes.length === 0) return;
+
+      let chosen = nodes[0];
+      for (const node of nodes) {
+        const rect = node.getBoundingClientRect();
+        if (rect.bottom > 85) {
+          chosen = node;
+          break;
+        }
+      }
+
+      const pIdx = Number(chosen.getAttribute('data-paragraph-index') ?? '0');
+      const cId = chosen.getAttribute('data-chapter-id') ?? activeChapter?.id ?? '';
+      const resolvedChapterIndex = Math.max(
+        0,
+        novel.chapters.findIndex((c) => c.id === cId),
+      );
+      const excerptText = chosen.querySelector('p')?.textContent?.trim().slice(0, 72) ?? '';
+
+      onSaveBookmark({
+        novelId: novel.id,
+        chapterIndex: resolvedChapterIndex >= 0 ? resolvedChapterIndex : chapterIndex,
+        chapterId: cId,
+        paragraphIndex: pIdx,
+        scrollY: immersiveMode && immersiveScrollRef.current ? immersiveScrollRef.current.scrollTop : window.scrollY,
+        excerpt: excerptText,
+        updatedAt: new Date().toISOString(),
+      });
+    };
+
+    const onScroll = () => {
+      if (throttleTimer) return;
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null;
+        captureBookmark();
+      }, 350);
+    };
+
+    const onVisibilityOrUnload = () => {
+      captureBookmark();
+    };
+
+    const scrollContainer = immersiveScrollRef.current;
+    window.addEventListener('scroll', onScroll, { passive: true });
+    scrollContainer?.addEventListener('scroll', onScroll, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityOrUnload);
+    window.addEventListener('beforeunload', onVisibilityOrUnload);
+
+    return () => {
+      if (throttleTimer) clearTimeout(throttleTimer);
+      captureBookmark();
+      window.removeEventListener('scroll', onScroll);
+      scrollContainer?.removeEventListener('scroll', onScroll);
+      document.removeEventListener('visibilitychange', onVisibilityOrUnload);
+      window.removeEventListener('beforeunload', onVisibilityOrUnload);
+    };
+  }, [novel.id, novel.chapters, chapterIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
+
+  const handleTextSelection = () => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const text = sel.toString().trim();
+    if (text.length < 3) return;
+    if (text.length > 750) {
+      sel.removeAllRanges();
+      setSelectedQuote(null);
+      showCopyGuardNotice(
+        'Para proteger los derechos de autor contra copia masiva, seleccioná una frase, diálogo o párrafo (máx. 750 caracteres) para subrayar o crear tarjeta.',
+      );
+      return;
+    }
+
+    const anchorNode = sel.anchorNode;
+    const el = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+    const paraEl = el?.closest('[data-paragraph-index]');
+    const pIdx = Number(paraEl?.getAttribute('data-paragraph-index') ?? '0');
+    const cId = paraEl?.getAttribute('data-chapter-id') ?? activeChapter?.id ?? '';
+
+    setSelectedQuote({ text, chapterId: cId, paragraphIndex: pIdx });
+  };
+
+  const handleReaderCopy = (e: React.ClipboardEvent<HTMLElement>) => {
+    const selText = window.getSelection()?.toString().trim() ?? '';
+    if (!selText) return;
+    e.preventDefault();
+    if (selText.length > 240) {
+      showCopyGuardNotice(
+        'Copia masiva deshabilitada para proteger la obra. Solo se permiten citas breves (hasta 240 caracteres) con el nombre del autor o autora.',
+      );
+      return;
+    }
+    const authorCredit = `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`;
+    e.clipboardData.setData(
+      'text/plain',
+      `“${selText}”\n— ${novel.title}, ${authorCredit} (Noctabooks)`,
+    );
+    showCopyGuardNotice('Cita breve copiada con atribución oficial de autoría.');
+  };
+
+  const applyHighlightColor = (color: HighlightColor) => {
+    if (!selectedQuote) return;
+    onAddHighlight({
+      id: `hl_${Date.now()}`,
+      novelId: novel.id,
+      chapterId: selectedQuote.chapterId,
+      paragraphIndex: selectedQuote.paragraphIndex,
+      text: selectedQuote.text,
+      color,
+      createdAt: new Date().toISOString(),
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelectedQuote(null);
+  };
+
+  const handleOpenCommentFromQuote = () => {
+    if (!selectedQuote) return;
+    setActiveCommentTarget({
+      chapterId: selectedQuote.chapterId,
+      paragraphIndex: selectedQuote.paragraphIndex,
+      quoteSnippet: selectedQuote.text,
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelectedQuote(null);
+  };
+
+  const handleOpenQuoteCardEditor = () => {
+    if (!selectedQuote) return;
+    const targetChapter =
+      novel.chapters.find((c) => c.id === selectedQuote.chapterId) ?? activeChapter;
+    const authorCredit = `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`;
+    setQuoteCardDraft({
+      novelId: novel.id,
+      chapterId: targetChapter?.id,
+      quoteText: selectedQuote.text,
+      novelTitle: novel.title,
+      chapterTitle: targetChapter?.title ?? 'Capítulo',
+      authorName: authorCredit,
+    });
+    window.getSelection()?.removeAllRanges();
+    setSelectedQuote(null);
+  };
+
+  const renderGlossaryTokens = (plainText: string, keyPrefix: string): React.ReactNode => {
+    const terms = novel.glossary ?? [];
+    if (terms.length === 0) return plainText;
+
+    const sortedTerms = [...terms].sort((a, b) => b.term.length - a.term.length);
+    const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(${sortedTerms.map((t) => escapeReg(t.term)).join('|')})`, 'gi');
+    const segments = plainText.split(pattern);
+
+    return segments.map((seg, idx) => {
+      const matchedTerm = sortedTerms.find((t) => t.term.toLowerCase() === seg.toLowerCase());
+      if (!matchedTerm) return <React.Fragment key={`${keyPrefix}_tx_${idx}`}>{seg}</React.Fragment>;
+      return (
+        <button
+          key={`${keyPrefix}_gl_${idx}`}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setActiveGlossaryEntry(matchedTerm);
+          }}
+          className="inline underline decoration-dotted decoration-[#D4AF37] underline-offset-4 font-medium hover:text-[#D4AF37] transition-colors cursor-pointer"
+          title={`Ver definición de «${matchedTerm.term}»`}
+        >
+          {seg}
+        </button>
+      );
+    });
+  };
+
+  const renderParagraphWithHighlights = (chapter: Chapter, text: string, pIdx: number) => {
+    const matching = highlights.filter(
+      (h) => h.novelId === novel.id && h.chapterId === chapter.id && h.paragraphIndex === pIdx,
+    );
+    if (matching.length === 0) return renderGlossaryTokens(text, `p_${pIdx}`);
+
+    let parts: Array<{ content: string; color?: HighlightColor }> = [{ content: text }];
+    for (const hl of matching) {
+      const nextParts: Array<{ content: string; color?: HighlightColor }> = [];
+      for (const part of parts) {
+        if (part.color) {
+          nextParts.push(part);
+          continue;
+        }
+        const idx = part.content.indexOf(hl.text);
+        if (idx === -1) {
+          nextParts.push(part);
+        } else {
+          if (idx > 0) nextParts.push({ content: part.content.slice(0, idx) });
+          nextParts.push({ content: hl.text, color: hl.color });
+          if (idx + hl.text.length < part.content.length) {
+            nextParts.push({ content: part.content.slice(idx + hl.text.length) });
+          }
+        }
+      }
+      parts = nextParts;
+    }
+
+    return parts.map((p, i) => {
+      if (!p.color) {
+        return <React.Fragment key={i}>{renderGlossaryTokens(p.content, `p_${pIdx}_s_${i}`)}</React.Fragment>;
+      }
+      const swatch = HIGHLIGHT_SWATCHES.find((s) => s.color === p.color);
+      return (
+        <mark
+          key={i}
+          className={`${swatch?.bg ?? 'bg-[#D4AF37]/30'} text-inherit rounded px-0.5`}
+        >
+          {p.content}
+        </mark>
+      );
+    });
+  };
+
+  const themeClass =
+    paperTheme === 'parchment'
+      ? 'paper-texture-parchment'
+      : paperTheme === 'ivory'
+        ? 'paper-texture-ivory'
+        : paperTheme === 'burgundy'
+          ? 'paper-texture-burgundy'
+          : 'paper-texture-dark';
+
+  const isLightPaper = paperTheme === 'parchment' || paperTheme === 'ivory';
+  const fontClass =
+    fontChoice === 'cormorant'
+      ? 'font-display'
+      : fontChoice === 'sans'
+        ? 'font-sans'
+        : 'font-editorial';
+
+  const chaptersToRender = marathonMode ? novel.chapters : activeChapter ? [activeChapter] : [];
+
+  const commentChapter = activeCommentTarget
+    ? novel.chapters.find((c) => c.id === activeCommentTarget.chapterId)
+    : null;
+  const allParagraphComments =
+    commentChapter && activeCommentTarget
+      ? commentChapter.comments.filter((c) => c.paragraphIndex === activeCommentTarget.paragraphIndex)
+      : [];
+  const hiddenSpoilerCommentsCount = allParagraphComments.filter((c) => c.isSpoilerOrReread).length;
+  const paragraphComments = noSpoilersMode
+    ? allParagraphComments.filter((c) => !c.isSpoilerOrReread)
+    : allParagraphComments;
+
+  return (
+    <div
+      ref={immersiveScrollRef}
+      className={`${
+        immersiveMode
+          ? 'fixed inset-0 z-[70] overflow-y-auto scroll-smooth overscroll-y-contain pb-20'
+          : 'min-h-screen pb-24 relative'
+      } ${themeClass} transition-colors duration-300`}
+    >
+      {/* Capa CSS de Filtro de Luz Roja (Modo Lectura Nocturna) */}
+      {nightRedLightEnabled && (
+        <div
+          aria-hidden="true"
+          data-testid="night-red-light-overlay"
+          className="fixed inset-0 z-[90] pointer-events-none bg-[#DC1414] mix-blend-multiply transition-opacity duration-200"
+          style={{ opacity: nightRedLightOpacity }}
+        />
+      )}
+
+      {/* Control discreto flotante para salir de Modo Inmersivo */}
+      {immersiveMode && (
+        <button
+          type="button"
+          onClick={() => toggleImmersiveMode(false)}
+          className="fixed top-4 right-4 z-[80] min-h-[44px] flex items-center gap-1.5 rounded-full border border-[#D4AF37]/40 bg-[#0B090A]/75 backdrop-blur-md px-3.5 py-2 text-xs font-medium text-[#E3D8CA] opacity-70 hover:opacity-100 hover:border-[#D4AF37] hover:text-[#D4AF37] focus-visible:opacity-100 transition-opacity shadow-lg whitespace-nowrap"
+          aria-label="Salir de Modo Inmersivo"
+          title="Salir de Modo Inmersivo (Esc)"
+        >
+          <Minimize2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+          <span>Salir</span>
+        </button>
+      )}
+
+      {/* Sticky Clean Reader Header (oculto en Modo Inmersivo) */}
+      {!immersiveMode && (
+      <header className="sticky top-0 z-40 border-b border-[#3B161E] bg-[#0B090A]/95 backdrop-blur-md text-[#F5EFE6]">
+        <div className="max-w-4xl mx-auto px-3 sm:px-6 pt-2 pb-2.5 space-y-2">
+          {/* Fila superior: Volver + Título de la novela y capítulo */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={onBack}
+                className="p-2 rounded-lg text-[#C9BFAF] hover:text-[#D4AF37] min-h-[40px] min-w-[40px] flex items-center justify-center shrink-0"
+                aria-label="Volver"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <p className="font-display text-lg sm:text-xl font-semibold truncate text-[#F5EFE6]">
+                    {novel.title}
+                  </p>
+                  {novel.isPublicDomain && (
+                    <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-medium text-[#D4AF37] shrink-0">
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>Dominio Público</span>
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#C9BFAF] truncate flex items-center gap-1.5">
+                  <span className="truncate">{marathonMode ? 'Modo Maratón' : activeChapter?.title}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#D4AF37] font-mono-tabular shrink-0">
+                    <Moon className="w-3 h-3" />
+                    {String(Math.floor(sessionSeconds / 60)).padStart(2, '0')}:
+                    {String(sessionSeconds % 60).padStart(2, '0')}
+                  </span>
+                </p>
+              </div>
+            </div>
+
+            {/* Indicadores discretos solo si están activos */}
+            <div className="hidden sm:flex items-center gap-2 shrink-0 text-[11px] text-[#D4AF37]">
+              {audioPlaying && (
+                <span className="inline-flex items-center gap-1">
+                  <Headphones className="w-3.5 h-3.5" />
+                  <span>Audiolibro</span>
+                </span>
+              )}
+              {ambientMode !== 'off' && (
+                <span className="inline-flex items-center gap-1">
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span className="capitalize">{ambientMode}</span>
+                </span>
+              )}
+              {nightRedLightEnabled && (
+                <span className="inline-flex items-center gap-1 text-red-300">
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>Luz roja</span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Botón único debajo del título del capítulo para desplegar/ocultar barra de comandos */}
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettings((prev) => !prev);
+                setShowAmbientMenu(false);
+                setShowNightLightMenu(false);
+              }}
+              aria-expanded={showSettings}
+              className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
+                showSettings
+                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                  : 'border-[#3B161E] bg-[#140F11] text-[#D4AF37] hover:border-[#D4AF37]/60'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Ajustes / Comandos</span>
+              {showSettings ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              {isOfflineDownloaded && (
+                <span className="text-[11px] text-emerald-300 inline-flex items-center gap-1">
+                  <Check className="w-3 h-3" />
+                  <span className="hidden xs:inline">Offline</span>
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => toggleImmersiveMode(true)}
+                aria-pressed={immersiveMode}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors min-h-[40px] whitespace-nowrap"
+                title="Lectura a pantalla completa"
+              >
+                <Maximize2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span className="hidden sm:inline">Pantalla completa</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Barra contextual al seleccionar texto para subrayar o crear cita */}
+        {selectedQuote && (
+          <div className="border-t border-[#D4AF37]/40 bg-[#5C1624] px-4 py-2.5 shadow-lg">
+            <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-[#F5EFE6] mr-1">Subrayar:</span>
+                {HIGHLIGHT_SWATCHES.map((sw) => (
+                  <button
+                    key={sw.color}
+                    onClick={() => applyHighlightColor(sw.color)}
+                    className="w-7 h-7 rounded-full border-2 border-[#F5EFE6]/80 hover:scale-110 transition-transform"
+                    style={{ backgroundColor: sw.hex }}
+                    title={sw.label}
+                    aria-label={`Subrayar en ${sw.label}`}
+                  />
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={handleOpenCommentFromQuote}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#0B090A] border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#F5EFE6] hover:border-[#D4AF37]"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>Comentar</span>
+                </button>
+                <button
+                  onClick={handleOpenQuoteCardEditor}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Crear Tarjeta / Cita</span>
+                </button>
+                <button
+                  onClick={() => setSelectedQuote(null)}
+                  className="p-1.5 text-[#F5EFE6]/70 hover:text-white"
+                  aria-label="Cerrar barra de selección"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Panel Desplegable Unificado de Ajustes y Comandos del Lector */}
+        {showSettings && (
+          <div className="border-t border-[#3B161E] bg-[#140F11] px-3 sm:px-6 py-4 max-h-[72vh] overflow-y-auto">
+            <div className="max-w-4xl mx-auto space-y-4 text-xs">
+              {/* Pestañas internas del panel de comandos */}
+              <div className="flex items-center justify-between gap-2 flex-wrap border-b border-[#251116] pb-3">
+                <div className="inline-flex items-center rounded-xl border border-[#3B161E] bg-[#0B090A] p-1 overflow-x-auto max-w-full">
+                  {[
+                    { id: 'texto', label: 'Texto y Hoja' },
+                    { id: 'audio', label: 'Audio y Noche' },
+                    { id: 'herramientas', label: 'Citas y Herramientas' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCommandsTab(tab.id as 'texto' | 'audio' | 'herramientas')}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap min-h-[36px] ${
+                        commandsTab === tab.id
+                          ? 'bg-[#5C1624] text-[#D4AF37] font-semibold'
+                          : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowSettings(false)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-[11px] text-[#C9BFAF] hover:text-[#F5EFE6]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Ocultar</span>
+                </button>
+              </div>
+
+              {/* TAB 1: Texto, Hoja y Efecto de Página */}
+              {commandsTab === 'texto' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <p className="text-[#C9BFAF] mb-2">Tipografía</p>
+                      <div className="flex gap-1.5">
+                        {[
+                          { id: 'lora', label: 'Lora' },
+                          { id: 'cormorant', label: 'Editorial' },
+                          { id: 'sans', label: 'Moderna' },
+                        ].map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setFontChoice(f.id as FontChoice)}
+                            className={`flex-1 rounded-lg py-2 border min-h-[38px] ${
+                              fontChoice === f.id
+                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <p className="text-[#C9BFAF] mb-2 font-mono-tabular">Tamaño ({fontSize}px)</p>
+                      <input
+                        type="range"
+                        min="15"
+                        max="23"
+                        value={fontSize}
+                        onChange={(e) => setFontSize(Number(e.target.value))}
+                        className="w-full accent-[#D4AF37]"
+                      />
+                    </div>
+
+                    <div>
+                      <p className="text-[#C9BFAF] mb-2 font-mono-tabular">Interlineado ({lineHeight})</p>
+                      <input
+                        type="range"
+                        min="1.5"
+                        max="2.2"
+                        step="0.05"
+                        value={lineHeight}
+                        onChange={(e) => setLineHeight(Number(e.target.value))}
+                        className="w-full accent-[#D4AF37]"
+                      />
+                    </div>
+
+                    <div>
+                      <p className="text-[#C9BFAF] mb-2">Textura y color de hoja</p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[
+                          { id: 'dark', label: 'Negro', color: '#0B090A' },
+                          { id: 'burgundy', label: 'Vino', color: '#290D14' },
+                          { id: 'parchment', label: 'Hoja', color: '#F4ECD8' },
+                          { id: 'ivory', label: 'Marfil', color: '#FAF6EE' },
+                        ].map((bg) => (
+                          <button
+                            key={bg.id}
+                            type="button"
+                            onClick={() => setPaperTheme(bg.id as PaperTheme)}
+                            className={`rounded-lg py-2 text-[11px] font-medium border min-h-[38px] ${
+                              paperTheme === bg.id ? 'border-[#D4AF37] ring-1 ring-[#D4AF37]' : 'border-[#3B161E]'
+                            }`}
+                            style={{
+                              backgroundColor: bg.color,
+                              color: bg.id === 'parchment' || bg.id === 'ivory' ? '#231B16' : '#F5EFE6',
+                            }}
+                          >
+                            {bg.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Selector: Efecto al pasar de página / capítulo */}
+                  <div className="pt-3 border-t border-[#2A1318] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[#D4AF37] font-semibold">
+                          Efecto al pasar de página / capítulo
+                        </p>
+                        <p className="text-[11px] text-[#9C8D80]">
+                          {
+                            PAGE_TURN_EFFECT_OPTIONS.find((opt) => opt.id === pageTurnEffect)
+                              ?.description
+                          }
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSettings(false);
+                          triggerPageTurnEffect(pageTurnEffect, 'forward');
+                        }}
+                        className="min-h-[36px] rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-1.5 text-[11px] font-semibold text-[#D4AF37] hover:bg-[#701B2D] whitespace-nowrap"
+                      >
+                        Probar efecto
+                      </button>
+                    </div>
+
+                    <div
+                      role="radiogroup"
+                      aria-label="Efecto al pasar de página / capítulo"
+                      className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2"
+                    >
+                      {PAGE_TURN_EFFECT_OPTIONS.map((opt) => {
+                        const selected = pageTurnEffect === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            onClick={() => {
+                              setPageTurnEffect(opt.id);
+                              triggerPageTurnEffect(opt.id, 'forward');
+                            }}
+                            className={`min-h-[40px] rounded-xl px-3 py-2 text-left border transition-colors flex items-center justify-between gap-2 ${
+                              selected
+                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                            }`}
+                          >
+                            <span className="text-[11px] font-medium leading-tight">
+                              {opt.label}
+                            </span>
+                            {selected && <Check className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 2: Audiolibro, Sonidos Ambiente y Luz Roja Nocturna */}
+              {commandsTab === 'audio' && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {/* Audiolibro */}
+                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-4 space-y-3 flex flex-col justify-between">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-[#D4AF37] font-semibold">
+                        <Headphones className="w-4 h-4" />
+                        <span>Audiolibro Noctabooks Plus</span>
+                      </div>
+                      <p className="text-[11px] text-[#A89A8E] leading-relaxed">
+                        Escuchá el capítulo en voz alta con selector de acento, velocidad y temporizador de apagado.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isPlusUser) {
+                          setShowPlusGateModal(true);
+                        } else {
+                          setShowAudioPlayer((prev) => !prev);
+                          setShowSettings(false);
+                        }
+                      }}
+                      className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#D4AF37] px-3.5 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] min-h-[40px]"
+                    >
+                      <Headphones className="w-4 h-4" />
+                      <span>
+                        {showAudioPlayer && isPlusUser
+                          ? 'Ocultar reproductor'
+                          : 'Escuchar Audiolibro 🎧'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Sonidos Ambiente */}
+                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="flex items-center gap-1.5 text-[#D4AF37] font-semibold">
+                        {ambientMode !== 'off' ? (
+                          <Volume2 className="w-4 h-4" />
+                        ) : (
+                          <VolumeX className="w-4 h-4" />
+                        )}
+                        <span>Sonidos Ambiente</span>
+                      </span>
+                      <span className="font-mono-tabular text-[11px] text-[#C9BFAF]">
+                        {Math.round(ambientVolume * 100)}%
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {[
+                        { id: 'lluvia', label: 'Lluvia' },
+                        { id: 'chimenea', label: 'Chimenea' },
+                        { id: 'biblioteca', label: 'Biblioteca' },
+                        { id: 'piano', label: 'Piano' },
+                        { id: 'off', label: 'Apagar' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => handleSelectAmbient(opt.id as AmbientMode)}
+                          className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium border text-left flex items-center justify-between min-h-[34px] ${
+                            ambientMode === opt.id
+                              ? 'bg-[#5C1624] text-[#D4AF37] border-[#D4AF37]/60'
+                              : 'bg-[#140F11] text-[#E3D8CA] border-[#251116] hover:border-[#D4AF37]/40'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {ambientMode === opt.id && <Check className="w-3 h-3" />}
+                        </button>
+                      ))}
+                    </div>
+
+                    <input
+                      type="range"
+                      min="0.05"
+                      max="0.85"
+                      step="0.05"
+                      value={ambientVolume}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setAmbientVolume(val);
+                        ambientAudio.setVolume(val);
+                      }}
+                      aria-label="Volumen de sonido ambiente"
+                      className="w-full accent-[#D4AF37]"
+                    />
+                  </div>
+
+                  {/* Modo Lectura Nocturna (Luz Roja) */}
+                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[#D4AF37] font-semibold">
+                        <Moon className={`w-4 h-4 ${nightRedLightEnabled ? 'text-red-300' : 'text-[#D4AF37]'}`} />
+                        <span>Luz Roja Nocturna</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setNightRedLightEnabled((prev) => !prev)}
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold border ${
+                          nightRedLightEnabled
+                            ? 'border-red-400/60 bg-[#5C1624] text-red-200'
+                            : 'border-[#3B161E] bg-[#140F11] text-[#9C8D80]'
+                        }`}
+                      >
+                        {nightRedLightEnabled ? 'Activo' : 'Apagado'}
+                      </button>
+                    </div>
+
+                    <div className="flex justify-between text-[11px] text-[#C9BFAF]">
+                      <span>Intensidad</span>
+                      <span className="font-mono-tabular text-[#D4AF37]">
+                        {Math.round(nightRedLightOpacity * 100)}%
+                      </span>
+                    </div>
+
+                    <input
+                      type="range"
+                      min="0.10"
+                      max="0.80"
+                      step="0.05"
+                      value={nightRedLightOpacity}
+                      onChange={(e) => {
+                        setNightRedLightOpacity(Number(e.target.value));
+                        if (!nightRedLightEnabled) setNightRedLightEnabled(true);
+                      }}
+                      aria-label="Intensidad de luz roja nocturna"
+                      className="w-full accent-[#D4AF37]"
+                    />
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {[
+                        { label: 'Suave', value: 0.2 },
+                        { label: 'Medio', value: 0.4 },
+                        { label: 'Intenso', value: 0.65 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setNightRedLightOpacity(preset.value);
+                            setNightRedLightEnabled(true);
+                          }}
+                          className={`rounded-lg py-1.5 text-[11px] border transition-colors ${
+                            nightRedLightEnabled && Math.abs(nightRedLightOpacity - preset.value) < 0.03
+                              ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37] font-semibold'
+                              : 'border-[#251116] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: Subrayado / Citas y Herramientas del Lector */}
+              {commandsTab === 'herramientas' && (
+                <div className="space-y-4">
+                  {/* Botones de herramientas de lectura */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNotebook(true);
+                        setShowSettings(false);
+                      }}
+                      className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors min-h-[42px] ${
+                        privateNote.trim().length > 0
+                          ? 'border-[#D4AF37]/70 bg-[#5C1624] text-[#D4AF37]'
+                          : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]'
+                      }`}
+                    >
+                      <NotebookPen className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                      <span>Libreta privada</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setNoSpoilersMode((prev) => !prev)}
+                      className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors min-h-[42px] ${
+                        noSpoilersMode
+                          ? 'border-[#D4AF37]/70 bg-[#5C1624] text-[#D4AF37]'
+                          : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]'
+                      }`}
+                    >
+                      {noSpoilersMode ? (
+                        <EyeOff className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Eye className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{noSpoilersMode ? 'Sin spoilers' : 'Ver spoilers'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setMarathonMode(!marathonMode)}
+                      className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors min-h-[42px] ${
+                        marathonMode
+                          ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                          : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]'
+                      }`}
+                    >
+                      <BookOpenText className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                      <span>{marathonMode ? 'Maratón activo' : 'Modo Maratón'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleImmersiveMode(true)}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border border-[#3B161E] bg-[#0B090A] text-[#D4AF37] hover:border-[#D4AF37] transition-colors min-h-[42px]"
+                    >
+                      <Maximize2 className="w-4 h-4 shrink-0" />
+                      <span>Modo Inmersivo</span>
+                    </button>
+
+                    {novel.characters.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onOpenCharacterStudio(novel.id);
+                          setShowSettings(false);
+                        }}
+                        className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37] transition-colors min-h-[42px]"
+                      >
+                        <GitFork className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                        <span>Personajes y Árbol</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onDownloadOffline(novel)}
+                      className={`flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors min-h-[42px] ${
+                        isOfflineDownloaded
+                          ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
+                          : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]'
+                      }`}
+                    >
+                      {isOfflineDownloaded ? (
+                        <Check className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Download className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                      )}
+                      <span>{isOfflineDownloaded ? 'Offline listo' : 'Guardar offline'}</span>
+                    </button>
+
+                    {activeChapter && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onReportChapter(activeChapter.id, `${novel.title} · ${activeChapter.title}`);
+                          setShowSettings(false);
+                        }}
+                        className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-xs font-medium border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:text-red-400 hover:border-red-500/40 transition-colors min-h-[42px]"
+                      >
+                        <Flag className="w-4 h-4 shrink-0" />
+                        <span>Denunciar capítulo</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Subrayado y Citas del capítulo */}
+                  {(() => {
+                    const chapterHighlights = highlights.filter(
+                      (h) => h.novelId === novel.id && (!activeChapter || h.chapterId === activeChapter.id),
+                    );
+                    return (
+                      <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
+                            <Quote className="w-3.5 h-3.5" />
+                            <span>Subrayado y Tarjetas de Citas ({chapterHighlights.length})</span>
+                          </span>
+                          <span className="text-[11px] text-[#9C8D80]">
+                            Seleccioná una frase en el texto para subrayar en 5 colores o crear tarjeta
+                          </span>
+                        </div>
+
+                        {chapterHighlights.length > 0 && (
+                          <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                            {chapterHighlights.map((hl) => {
+                              const swatch = HIGHLIGHT_SWATCHES.find((s) => s.color === hl.color);
+                              return (
+                                <div
+                                  key={hl.id}
+                                  className="rounded-lg border border-[#251116] bg-[#140F11] px-3 py-2 flex items-center justify-between gap-3"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span
+                                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                                      style={{ backgroundColor: swatch?.hex ?? '#D4AF37' }}
+                                    />
+                                    <p className="text-[11px] italic text-[#E3D8CA] truncate">
+                                      «{hl.text}»
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const authorCredit = `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`;
+                                      setQuoteCardDraft({
+                                        novelId: novel.id,
+                                        chapterId: hl.chapterId,
+                                        quoteText: hl.text,
+                                        novelTitle: novel.title,
+                                        chapterTitle: activeChapter?.title ?? 'Capítulo',
+                                        authorName: authorCredit,
+                                      });
+                                      setShowSettings(false);
+                                    }}
+                                    className="rounded-md bg-[#D4AF37] px-2.5 py-1 text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C] whitespace-nowrap shrink-0"
+                                  >
+                                    Crear tarjeta
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </header>
+      )}
+
+      {/* Auto-bookmark restored notification */}
+      {bookmarkToast && (
+        <div className="max-w-2xl mx-auto px-5 sm:px-8 pt-5">
+          <div className="rounded-xl border border-[#D4AF37]/50 bg-[#140F11] px-4 py-2.5 text-xs text-[#D4AF37] flex items-center gap-2">
+            <BookmarkCheck className="w-4 h-4 shrink-0" />
+            <span>{bookmarkToast}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Copy / Right-click copyright protection toast */}
+      {copyGuardToast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md rounded-xl border border-[#D4AF37]/60 bg-[#140F11]/95 px-4 py-3 text-xs text-[#F5EFE6] shadow-2xl flex items-center gap-2.5">
+          <ShieldCheck className="w-4 h-4 text-[#D4AF37] shrink-0" />
+          <span>{copyGuardToast}</span>
+        </div>
+      )}
+
+      {/* Main Reading Canvas (protected against right-click & bulk copying) */}
+      <main
+        className={`relative max-w-2xl mx-auto px-5 sm:px-8 ${
+          immersiveMode ? 'pt-14 sm:pt-16 pb-16' : 'pt-10'
+        } space-y-14 transition-opacity duration-200 ${
+          chapterTransitioning ? 'opacity-50' : 'opacity-100'
+        }`}
+        onMouseUp={handleTextSelection}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (t) {
+            touchStartRef.current = { x: t.clientX, y: t.clientY };
+          }
+        }}
+        onTouchEnd={(e) => {
+          if (immersiveMode && touchStartRef.current && !marathonMode && novel.chapters.length > 1) {
+            const t = e.changedTouches[0];
+            if (t) {
+              const dx = t.clientX - touchStartRef.current.x;
+              const dy = t.clientY - touchStartRef.current.y;
+              if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+                if (dx < 0 && chapterIndex < novel.chapters.length - 1) {
+                  smoothSwitchChapter(chapterIndex + 1);
+                } else if (dx > 0 && chapterIndex > 0) {
+                  smoothSwitchChapter(chapterIndex - 1);
+                }
+              }
+            }
+          }
+          touchStartRef.current = null;
+          setTimeout(() => handleTextSelection(), 60);
+        }}
+        onCopy={handleReaderCopy}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          showCopyGuardNotice(
+            'Clic derecho deshabilitado para proteger los derechos de autor. Seleccioná frases cortas para subrayar o compartir cita.',
+          );
+        }}
+      >
+        <PageTurnTransitionStage
+          outgoing={outgoingPage}
+          isLightPaper={isLightPaper}
+          fontClass={fontClass}
+          fontSize={fontSize}
+          lineHeight={lineHeight}
+          onAnimationComplete={() => setOutgoingPage(null)}
+        />
+
+        <motion.div
+          key={`stage_${pageTransitionKey}_${activeChapter?.id || 'empty'}`}
+          initial={
+            pageTransitionKey === 0
+              ? false
+              : pageTurnEffect === 'smooth'
+                ? { opacity: 0, x: transitionDirection === 'forward' ? 24 : -24 }
+                : pageTurnEffect === 'fire'
+                  ? { opacity: 0.25, scale: 0.99 }
+                  : pageTurnEffect === 'crumple'
+                    ? { opacity: 0.2, scale: 0.95 }
+                    : { opacity: 0.35 }
+          }
+          animate={{ opacity: 1, x: 0, scale: 1 }}
+          transition={{
+            duration: pageTurnEffect === 'smooth' ? 0.22 : 0.48,
+            ease: [0.16, 1, 0.3, 1],
+          }}
+          className="space-y-14"
+        >
+        {chaptersToRender.map((chapter) => (
+          <article key={chapter.id} className="space-y-6">
+            <div className="border-b pb-5" style={{ borderColor: isLightPaper ? '#D6CEBE' : '#2E161C' }}>
+              <p className="text-xs tracking-widest uppercase text-[#D4AF37] mb-2">
+                {novel.title} · {novel.authorName}
+                {novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}
+              </p>
+              <h1 className="font-display text-3xl sm:text-4xl font-semibold">
+                {chapter.title}
+              </h1>
+
+              {(novel.tropes?.length || novel.triggerWarnings?.length) ? (
+                <div className="mt-2.5 space-y-1 text-[11px]">
+                  {novel.tropes && novel.tropes.length > 0 && (
+                    <p className="text-[#D4AF37] font-medium">
+                      Tropes: {novel.tropes.join(' · ')}
+                    </p>
+                  )}
+                  {novel.triggerWarnings && novel.triggerWarnings.length > 0 && (
+                    <p className={isLightPaper ? 'text-amber-800' : 'text-amber-300/90'}>
+                      <AlertTriangle className="w-3 h-3 inline mr-1 -mt-0.5" />
+                      Advertencias de contenido: {novel.triggerWarnings.join(' · ')}
+                    </p>
+                  )}
+                </div>
+              ) : null}
+
+              {chapter.soundtrack && (
+                <div
+                  className={`mt-3 flex items-center gap-2 text-xs ${
+                    isLightPaper ? 'text-stone-700' : 'text-[#E3D8CA]'
+                  }`}
+                >
+                  <Music2 className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                  <span>
+                    Banda sonora sugerida: <em className="text-[#D4AF37]">{chapter.soundtrack}</em>
+                  </span>
+                </div>
+              )}
+
+              {!immersiveMode && (
+                <p className={`text-xs mt-2 ${isLightPaper ? 'text-stone-600' : 'text-[#A89A8E]'}`}>
+                  Tocá cualquier párrafo para abrir comentarios{novel.glossary && novel.glossary.length > 0 ? ', o tocá las palabras subrayadas para abrir el glosario flotante' : ''}.
+                </p>
+              )}
+            </div>
+
+            <div className={`space-y-6 ${fontClass}`} style={{ fontSize: `${fontSize}px`, lineHeight }}>
+              {chapter.paragraphs.map((para, pIdx) => {
+                if (isDividerParagraph(para)) {
+                  const sym =
+                    SCENE_DIVIDERS.find((d) => d.id === (chapter.sceneDivider || novel.sceneDivider || 'luna'))
+                      ?.symbol ?? '☾';
+                  return (
+                    <div
+                      key={pIdx}
+                      data-paragraph-index={pIdx}
+                      data-chapter-id={chapter.id}
+                      className="py-3 flex items-center justify-center gap-4 select-none"
+                      aria-label="Separador de escena"
+                    >
+                      <span className="h-px w-16 bg-[#D4AF37]/40" />
+                      <span className="text-lg text-[#D4AF37]">{sym}</span>
+                      <span className="h-px w-16 bg-[#D4AF37]/40" />
+                    </div>
+                  );
+                }
+
+                const visibleComments = noSpoilersMode
+                  ? chapter.comments.filter((c) => c.paragraphIndex === pIdx && !c.isSpoilerOrReread)
+                  : chapter.comments.filter((c) => c.paragraphIndex === pIdx);
+                const paraCommentCount = visibleComments.length;
+                const isBeingReadAloud =
+                  audioPlaying && activeChapter?.id === chapter.id && audioParagraphIdx === pIdx;
+                return (
+                  <div
+                    key={pIdx}
+                    data-paragraph-index={pIdx}
+                    data-chapter-id={chapter.id}
+                    className={`group relative pr-9 transition-colors rounded-lg ${
+                      isBeingReadAloud ? 'bg-[#D4AF37]/10 px-3 py-1.5 -mx-3 border-l-2 border-[#D4AF37]' : ''
+                    }`}
+                  >
+                    <p
+                      className={
+                        pIdx === 0
+                          ? 'first-letter:text-5xl first-letter:font-display first-letter:font-semibold first-letter:float-left first-letter:mr-3 first-letter:leading-none first-letter:text-[#D4AF37]'
+                          : ''
+                      }
+                    >
+                      {renderParagraphWithHighlights(chapter, para, pIdx)}
+                    </p>
+                    <button
+                      onClick={() =>
+                        setActiveCommentTarget({
+                          chapterId: chapter.id,
+                          paragraphIndex: pIdx,
+                        })
+                      }
+                      className={`absolute right-0 top-1 flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-opacity ${
+                        paraCommentCount > 0
+                          ? 'opacity-100 text-[#D4AF37] bg-[#5C1624]/40'
+                          : 'opacity-40 group-hover:opacity-100 text-[#9C8D80] hover:text-[#D4AF37]'
+                      }`}
+                      title="Comentarios en este párrafo"
+                      aria-label={`Comentarios del párrafo ${pIdx + 1}`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      {paraCommentCount > 0 && (
+                        <span className="font-mono-tabular">{paraCommentCount}</span>
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+
+              <div className="pt-2 flex items-center justify-center gap-4 select-none opacity-80">
+                <span className="h-px w-12 bg-[#D4AF37]/30" />
+                <span className="text-sm text-[#D4AF37]">{dividerSymbol}</span>
+                <span className="h-px w-12 bg-[#D4AF37]/30" />
+              </div>
+            </div>
+
+            {/* Encuesta dentro del capítulo */}
+            {chapter.poll && (
+              <div
+                className={`mt-10 rounded-2xl border p-6 ${
+                  isLightPaper
+                    ? 'border-[#C9BCAA] bg-[#EBE1CC]'
+                    : 'border-[#5C1624] bg-[#140F11]'
+                }`}
+              >
+                <p className="text-xs tracking-widest uppercase text-[#D4AF37] mb-1">
+                  Encuesta del capítulo
+                </p>
+                <h3 className="font-display text-2xl font-semibold mb-4">
+                  {chapter.poll.question}
+                </h3>
+                <div className="space-y-2.5">
+                  {chapter.poll.options.slice(0, 4).map((opt) => {
+                    const total = chapter.poll!.options.reduce((s, o) => s + o.votes, 0);
+                    const pct = total > 0 ? Math.round((opt.votes / total) * 100) : 0;
+                    const voted = chapter.poll!.userVotedOptionId === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => onVotePoll(novel.id, chapter.id, opt.id)}
+                        className={`w-full text-left rounded-xl border p-3.5 relative overflow-hidden transition-colors ${
+                          voted
+                            ? 'border-[#D4AF37]'
+                            : isLightPaper
+                              ? 'border-[#C9BCAA]'
+                              : 'border-[#3B161E]'
+                        }`}
+                      >
+                        <div
+                          className="absolute inset-y-0 left-0 bg-[#D4AF37]/20 transition-all duration-300"
+                          style={{ width: `${pct}%` }}
+                        />
+                        <div className="relative flex items-center justify-between gap-3 text-sm">
+                          <span className="font-medium">{opt.label}</span>
+                          <span className="font-mono-tabular text-xs font-semibold text-[#D4AF37]">
+                            {pct}%
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 5 Reacciones rápidas al final del capítulo */}
+            <div
+              className={`mt-8 rounded-2xl border p-5 space-y-3 ${
+                isLightPaper
+                  ? 'border-[#C9BCAA] bg-[#EBE1CC]'
+                  : 'border-[#3B161E] bg-[#140F11]'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs uppercase tracking-wider text-[#D4AF37] font-semibold">
+                  Reacciones rápidas al terminar este capítulo
+                </p>
+                <span className={`text-[11px] font-mono-tabular ${isLightPaper ? 'text-stone-600' : 'text-[#9C8D80]'}`}>
+                  {Object.values(
+                    chapterReactions[chapter.id]?.counts ?? {
+                      destroyed: 0,
+                      fire: 0,
+                      shocked: 0,
+                      next_now: 0,
+                      love_hate: 0,
+                    },
+                  ).reduce((acc, n) => acc + n, 0)}{' '}
+                  lectores/as reaccionaron
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {CHAPTER_REACTION_META.map((meta) => {
+                  const state = chapterReactions[chapter.id];
+                  const count = state?.counts[meta.key] ?? 0;
+                  const active = state?.userReaction === meta.key;
+                  return (
+                    <button
+                      key={meta.key}
+                      type="button"
+                      onClick={() => onToggleChapterReaction(chapter.id, meta.key)}
+                      className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors min-h-[40px] ${
+                        active
+                          ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                          : isLightPaper
+                            ? 'border-[#C9BCAA] bg-[#FAF6EE] text-[#231B16] hover:border-[#5C1624]'
+                            : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]/60'
+                      }`}
+                    >
+                      <span>{meta.emoji}</span>
+                      <span>{meta.label}</span>
+                      <span className="font-mono-tabular font-semibold text-[#D4AF37]">
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </article>
+        ))}
+
+        </motion.div>
+
+        {/* Navegación de capítulos y progreso (oculta en Modo Inmersivo) */}
+        {!immersiveMode && !marathonMode && novel.chapters.length > 1 && (
+          <div className="flex items-center justify-between gap-4 pt-6 border-t border-[#3B161E]">
+            <button
+              disabled={chapterIndex === 0}
+              onClick={() => smoothSwitchChapter(chapterIndex - 1)}
+              className="flex items-center gap-2 rounded-xl border border-[#3B161E] bg-[#140F11] px-4 py-2.5 text-xs font-medium text-[#F5EFE6] disabled:opacity-35 min-h-[44px]"
+            >
+              <ChevronLeft className="w-4 h-4 text-[#D4AF37]" />
+              <span>Anterior</span>
+            </button>
+
+            <span className="font-mono-tabular text-xs text-[#C9BFAF]">
+              Cap. {chapterIndex + 1} / {novel.chapters.length}
+            </span>
+
+            <button
+              disabled={chapterIndex >= novel.chapters.length - 1}
+              onClick={() => smoothSwitchChapter(chapterIndex + 1)}
+              className="flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] disabled:opacity-35 min-h-[44px]"
+            >
+              <span>Siguiente capítulo</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Deslizamiento suave al final del capítulo en Modo Inmersivo */}
+        {immersiveMode && !marathonMode && chapterIndex < novel.chapters.length - 1 && (
+          <div className="pt-4 flex justify-center">
+            <button
+              type="button"
+              onClick={() => smoothSwitchChapter(chapterIndex + 1)}
+              className={`min-h-[44px] inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-xs font-medium transition-opacity opacity-75 hover:opacity-100 ${
+                isLightPaper
+                  ? 'border-[#C9BCAA] bg-[#EBE1CC]/70 text-[#231B16]'
+                  : 'border-[#3B161E] bg-[#140F11]/70 text-[#D4AF37]'
+              }`}
+            >
+              <span>Deslizar o tocar para avanzar al siguiente capítulo</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Fin de capítulo / obra: Reseña rápida sin spoilers + Vibras (oculta en Modo Inmersivo) */}
+        {!immersiveMode && (
+        <section
+          className={`rounded-2xl border p-5 flex flex-wrap items-center justify-between gap-4 ${
+            isLightPaper
+              ? 'border-[#C9BCAA] bg-[#EBE1CC]'
+              : 'border-[#5C1624] bg-[#140F11]'
+          }`}
+        >
+          <div>
+            <p className="text-xs uppercase tracking-wider text-[#D4AF37] mb-1">
+              Al terminar · Opinión y Tropes
+            </p>
+            <p className="font-display text-xl font-semibold">
+              ¿Qué vibras te dejó esta lectura?
+            </p>
+            <p className={`text-xs mt-0.5 ${isLightPaper ? 'text-stone-700' : 'text-[#C9BFAF]'}`}>
+              Etiquetá tropes como Enemies to Lovers o Slow Burn y dejá tu reseña con aviso opcional de spoilers.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenReviews(novel)}
+            className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] whitespace-nowrap"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Reseñar y etiquetar Vibras ({reviewsCount})</span>
+          </button>
+        </section>
+        )}
+      </main>
+
+      {/* Libreta Privada por Novela (Drawer lateral) */}
+      {showNotebook && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs">
+          <div className="w-full max-w-md h-full bg-[#120D0F] border-l border-[#5C1624] flex flex-col text-[#F5EFE6]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#3B161E]">
+              <div>
+                <p className="text-xs uppercase tracking-widest text-[#D4AF37]">
+                  Libreta Privada · Solo vos la ves
+                </p>
+                <h3 className="font-display text-2xl font-semibold truncate max-w-[280px]">
+                  {novel.title}
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowNotebook(false)}
+                className="p-2 text-[#C9BFAF] hover:text-[#F5EFE6]"
+                aria-label="Cerrar libreta privada"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 flex-1 flex flex-col gap-3">
+              <p className="text-xs text-[#C9BFAF] leading-relaxed">
+                Anotá tus teorías, sospechosos, linajes o frases que quieras recordar mientras leés. Se guarda automáticamente sin conexión.
+              </p>
+              <textarea
+                value={privateNote}
+                onChange={(e) => onUpdatePrivateNote(novel.id, e.target.value)}
+                placeholder="Escribí aquí tus teorías sobre la trama..."
+                className="flex-1 w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-4 text-sm leading-relaxed text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none resize-none"
+              />
+              <div className="flex items-center justify-between text-[11px] text-[#9C8D80]">
+                <span>Guardado automático local e offline</span>
+                <span className="font-mono-tabular">{privateNote.length} caracteres</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Diccionario / Glosario Flotante sin perder el lugar de lectura */}
+      {activeGlossaryEntry && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md rounded-2xl border border-[#D4AF37]/60 bg-[#140F11]/98 p-4 shadow-2xl backdrop-blur-md text-[#F5EFE6]">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-[#D4AF37]">
+                <BookOpenText className="w-3.5 h-3.5" />
+                <span>Glosario de {novel.title} · {activeGlossaryEntry.category}</span>
+              </div>
+              <h4 className="font-display text-2xl font-semibold text-[#F5EFE6] mt-0.5 capitalize">
+                {activeGlossaryEntry.term}
+              </h4>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveGlossaryEntry(null)}
+              className="p-1.5 text-[#C9BFAF] hover:text-[#F5EFE6]"
+              aria-label="Cerrar glosario flotante"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-[#E3D8CA]">
+            {activeGlossaryEntry.definition}
+          </p>
+        </div>
+      )}
+
+      {/* Panel lateral de comentarios por párrafo */}
+      {activeCommentTarget && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs">
+          <div className="w-full max-w-md h-full bg-[#120D0F] border-l border-[#3B161E] flex flex-col text-[#F5EFE6]">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-[#3B161E]">
+              <div>
+                <p className="text-xs text-[#D4AF37]">Párrafo {activeCommentTarget.paragraphIndex + 1}</p>
+                <h3 className="font-display text-2xl font-semibold">Comentarios</h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNoSpoilersMode((prev) => !prev)}
+                  className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                    noSpoilersMode
+                      ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37]'
+                      : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{noSpoilersMode ? 'Sin Spoilers' : 'Todos'}</span>
+                </button>
+                <button
+                  onClick={() => setActiveCommentTarget(null)}
+                  className="p-2 text-[#C9BFAF] hover:text-[#F5EFE6]"
+                  aria-label="Cerrar panel de comentarios"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {activeCommentTarget.quoteSnippet && (
+              <div className="mx-5 mt-4 rounded-xl border border-[#5C1624] bg-[#1A0B0F] p-3 text-xs italic text-[#E3D8CA]">
+                «{activeCommentTarget.quoteSnippet}»
+              </div>
+            )}
+
+            {noSpoilersMode && hiddenSpoilerCommentsCount > 0 && (
+              <div className="mx-5 mt-3 rounded-xl border border-[#D4AF37]/30 bg-[#140F11] px-3.5 py-2.5 flex items-center justify-between gap-2 text-[11px] text-[#C9BFAF]">
+                <span>
+                  {hiddenSpoilerCommentsCount} comentario(s) de relectura oculto(s) por Modo Sin Spoilers.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNoSpoilersMode(false)}
+                  className="text-[#D4AF37] font-semibold whitespace-nowrap hover:underline"
+                >
+                  Mostrar igual
+                </button>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-3">
+              {paragraphComments.length === 0 ? (
+                <p className="text-xs text-[#9C8D80]">
+                  {hiddenSpoilerCommentsCount > 0 && noSpoilersMode
+                    ? 'Todos los comentarios de este párrafo contienen pistas de relectura.'
+                    : 'Sé la primera persona en dejar una reacción sobre este fragmento.'}
+                </p>
+              ) : (
+                paragraphComments.map((c) => (
+                  <div key={c.id} className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5">
+                    <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                      <span className="font-semibold text-[#D4AF37]">
+                        {c.authorName}
+                        {c.isSpoilerOrReread && (
+                          <span className="ml-2 text-[10px] font-normal text-amber-300">
+                            · Relectura / Spoilers
+                          </span>
+                        )}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[#8D7D72]">{c.createdAt}</span>
+                        {onReportComment && (
+                          <button
+                            type="button"
+                            onClick={() => onReportComment(c.id, c.authorName, c.text)}
+                            className="inline-flex items-center gap-1 rounded border border-[#3B161E] px-2 py-0.5 text-[10px] text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37]"
+                            title="Denunciar comentario"
+                          >
+                            <Flag className="w-2.5 h-2.5" />
+                            <span>Denunciar comentario</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {c.quoteSnippet && (
+                      <p className="text-[11px] italic text-[#A89A8E] mb-1.5">
+                        «{c.quoteSnippet}»
+                      </p>
+                    )}
+                    <p className="text-xs leading-relaxed text-[#F5EFE6]">{c.text}</p>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setCommentModError(null);
+                if (!commentInput.trim()) return;
+                const check = moderateCommentText(commentInput, {
+                  isMarkedSpoiler: commentIsSpoiler,
+                });
+                if (!check.allowed) {
+                  setCommentModError(check.reason);
+                  if (check.severity === 'zero_tolerance' && onAccountSuspended) {
+                    onAccountSuspended(check.violatedLaw, check.reason);
+                  }
+                  return;
+                }
+                onAddComment(
+                  novel.id,
+                  activeCommentTarget.chapterId,
+                  activeCommentTarget.paragraphIndex,
+                  commentInput.trim(),
+                  activeCommentTarget.quoteSnippet,
+                  commentIsSpoiler,
+                );
+                setCommentInput('');
+                setCommentIsSpoiler(false);
+              }}
+              className="p-4 border-t border-[#3B161E] bg-[#0B090A] space-y-2.5"
+            >
+              <p className="rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-[11px] leading-relaxed text-[#C9BFAF]">
+                {COMMENT_MODERATION_REMINDER}
+              </p>
+
+              <label className="flex items-center gap-2 text-[11px] text-[#C9BFAF] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={commentIsSpoiler}
+                  onChange={(e) => setCommentIsSpoiler(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-[#D4AF37] bg-[#140F11] accent-[#D4AF37]"
+                />
+                <span>Marcar como comentario de relectura / contiene pistas del final</span>
+              </label>
+
+              {commentModError && (
+                <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-[11px] text-red-200">
+                  {commentModError}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={commentInput}
+                  onChange={(e) => {
+                    setCommentInput(e.target.value);
+                    if (commentModError) setCommentModError(null);
+                  }}
+                  placeholder={`Comentar como ${readerName}...`}
+                  className="flex-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#0B090A]"
+                >
+                  Enviar
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reproductor Flotante Minimalista de Audiolibro (Exclusivo Noctabooks Plus) */}
+      {isPlusUser && showAudioPlayer && activeChapter && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-2xl rounded-2xl border border-[#D4AF37]/60 bg-[#120B0E]/96 backdrop-blur-md p-4 shadow-2xl text-[#F5EFE6] space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] shrink-0">
+                <Headphones className="w-4 h-4 text-[#D4AF37]" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] uppercase tracking-wider text-[#D4AF37] font-semibold">
+                  Audiolibro Noctabooks Plus · Párrafo {audioParagraphIdx + 1} / {activeChapter.paragraphs.length}
+                </p>
+                <p className="text-xs text-[#E3D8CA] truncate">{activeChapter.title}</p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {sleepRemainingSec !== null && (
+                <span className="font-mono-tabular text-[11px] text-[#D4AF37] mr-1">
+                  {Math.floor(sleepRemainingSec / 60)}:{String(sleepRemainingSec % 60).padStart(2, '0')}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => speakParagraphAt(Math.max(0, audioParagraphIdx - 1))}
+                className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:text-[#D4AF37]"
+                title="Párrafo anterior"
+                aria-label="Párrafo anterior"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleAudiobookPlay}
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#D4AF37] text-[#0B090A] hover:bg-[#E0BE4C]"
+                title={audioPlaying && !audioPaused ? 'Pausar' : 'Reproducir'}
+                aria-label={audioPlaying && !audioPaused ? 'Pausar' : 'Reproducir'}
+              >
+                {audioPlaying && !audioPaused ? (
+                  <Pause className="w-4 h-4" />
+                ) : (
+                  <Play className="w-4 h-4 ml-0.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => speakParagraphAt(audioParagraphIdx + 1)}
+                className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:text-[#D4AF37]"
+                title="Siguiente párrafo"
+                aria-label="Siguiente párrafo"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleStopAudiobook}
+                className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:text-red-300"
+                title="Detener"
+                aria-label="Detener audiolibro"
+              >
+                <Square className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleStopAudiobook();
+                  setShowAudioPlayer(false);
+                }}
+                className="p-1.5 text-[#9C8D80] hover:text-[#F5EFE6]"
+                aria-label="Cerrar reproductor"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#2B141A] text-xs">
+            {/* Acento en español */}
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Acento en español</span>
+              <select
+                value={audioAccent}
+                onChange={(e) => {
+                  const next = e.target.value as typeof audioAccent;
+                  setAudioAccent(next);
+                  audioAccentRef.current = next;
+                  if (audioPlaying && !audioPaused) {
+                    speakParagraphAt(audioParagraphIdx, { accent: next });
+                  }
+                }}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+              >
+                {AUDIOBOOK_ACCENTS.map((acc) => (
+                  <option key={acc.code} value={acc.code}>
+                    {acc.label} ({acc.code})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {/* Voz + Velocidad */}
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Voz</span>
+                <select
+                  value={audioGender}
+                  onChange={(e) => {
+                    const next = e.target.value as 'femenina' | 'masculina';
+                    setAudioGender(next);
+                    audioGenderRef.current = next;
+                    if (audioPlaying && !audioPaused) {
+                      speakParagraphAt(audioParagraphIdx, { gender: next });
+                    }
+                  }}
+                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                >
+                  <option value="femenina">Femenina</option>
+                  <option value="masculina">Masculina</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Velocidad</span>
+                <select
+                  value={audioRate}
+                  onChange={(e) => {
+                    const next = Number(e.target.value) as 0.8 | 1 | 1.25 | 1.5;
+                    setAudioRate(next);
+                    audioRateRef.current = next;
+                    if (audioPlaying && !audioPaused) {
+                      speakParagraphAt(audioParagraphIdx, { rate: next });
+                    }
+                  }}
+                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1.5 text-xs text-[#F5EFE6] font-mono-tabular focus:border-[#D4AF37] focus:outline-none"
+                >
+                  <option value={0.8}>0.8x</option>
+                  <option value={1}>1x</option>
+                  <option value={1.25}>1.25x</option>
+                  <option value={1.5}>1.5x</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Temporizador de apagado */}
+            <label className="flex flex-col gap-1">
+              <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF] flex items-center gap-1">
+                <Clock className="w-3 h-3 text-[#D4AF37]" />
+                Temporizador de apagado
+              </span>
+              <select
+                value={sleepTimerOption}
+                onChange={(e) => {
+                  const val = e.target.value as typeof sleepTimerOption;
+                  setSleepTimerOption(val);
+                  if (val === '15') setSleepRemainingSec(15 * 60);
+                  else if (val === '30') setSleepRemainingSec(30 * 60);
+                  else if (val === '45') setSleepRemainingSec(45 * 60);
+                  else setSleepRemainingSec(null);
+                }}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+              >
+                <option value="off">Sin temporizador</option>
+                <option value="15">Apagar en 15 min</option>
+                <option value="30">Apagar en 30 min</option>
+                <option value="45">Apagar en 45 min</option>
+                <option value="chapter">Al finalizar el capítulo</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Invitación Noctabooks Plus cuando una usuaria gratuita toca Audiolibro */}
+      {showPlusGateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#140F11] p-6 sm:p-7 shadow-2xl space-y-5 text-[#F5EFE6]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[#D4AF37]/60 bg-[#5C1624]">
+                  <Headphones className="w-5 h-5 text-[#D4AF37]" />
+                </div>
+                <div>
+                  <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                    Exclusivo Noctabooks Plus
+                  </p>
+                  <h3 className="font-display text-2xl font-semibold">
+                    Escuchá tus capítulos en voz alta
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPlusGateModal(false)}
+                className="p-1.5 text-[#C9BFAF] hover:text-[#F5EFE6]"
+                aria-label="Cerrar aviso Plus"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed text-[#E3D8CA]">
+              El Modo Audiolibro con selector de acento (Argentina, España, México, Colombia, Chile y EE. UU. Latino) es un beneficio de <strong>Noctabooks Plus</strong>. Podés desbloquearlo <strong>GRATIS</strong> invitando a 3 amigos o amigas con tu código único o anotarte en la lista de espera.
+            </p>
+
+            <div className="flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPlusGateModal(false);
+                  onGoToReferrals();
+                }}
+                className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] py-3 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+              >
+                <Users className="w-4 h-4" />
+                <span>Desbloquear gratis invitando a 3 amigos o amigas</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onJoinPlusWaitlist();
+                }}
+                className={`w-full flex items-center justify-center gap-2 rounded-xl border py-3 text-xs font-semibold transition-colors ${
+                  plusWaitlistJoined
+                    ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
+                    : 'border-[#D4AF37]/50 bg-[#5C1624] text-[#F5EFE6] hover:bg-[#701B2D]'
+                }`}
+              >
+                {plusWaitlistJoined ? <Check className="w-4 h-4" /> : <Sparkles className="w-4 h-4 text-[#D4AF37]" />}
+                <span>
+                  {plusWaitlistJoined ? 'Ya estás en la lista de espera' : 'Unirme a la lista de espera'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Editor Visual de Citas y Fragmentos */}
+      {quoteCardDraft && (
+        <QuoteCardEditorModal
+          initialDraft={quoteCardDraft}
+          onClose={() => setQuoteCardDraft(null)}
+          onSaveCard={(card) => {
+            onSaveQuoteCard?.(card);
+          }}
+        />
+      )}
+    </div>
+  );
+};
