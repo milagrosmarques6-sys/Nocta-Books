@@ -3684,7 +3684,7 @@ export default function App() {
         aria-label="Navegación principal"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#5C1624] bg-[#0B090A]/95 backdrop-blur-md"
       >
-        <div className="max-w-4xl mx-auto grid grid-cols-6 h-16 items-center px-0.5 sm:px-2">
+        <div className="max-w-4xl mx-auto flex items-center justify-between sm:grid sm:grid-cols-6 h-16 px-1 sm:px-2 gap-0.5 sm:gap-1">
           {[
             { id: 'inicio', label: 'Inicio', icon: Compass },
             { id: 'biblioteca', label: 'Mi Biblioteca', icon: BookMarked },
@@ -3699,12 +3699,12 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveNav(item.id as NavSection)}
-                className={`flex flex-col items-center justify-center h-full px-0.5 sm:px-1 transition-colors min-w-0 ${
+                className={`flex-auto sm:flex-initial flex flex-col items-center justify-center h-full px-1 sm:px-1 transition-colors min-w-0 ${
                   active ? 'text-[#D4AF37]' : 'text-[#A89A8E] hover:text-[#F5EFE6]'
                 }`}
               >
                 <Icon className={`w-4 h-4 sm:w-5 sm:h-5 shrink-0 ${active ? 'stroke-[2.25]' : ''}`} />
-                <span className="text-[9.5px] sm:text-[11px] leading-tight font-medium mt-1 text-center truncate max-w-full">
+                <span className="text-[10px] sm:text-[11px] leading-tight font-medium tracking-[-0.01em] mt-1 text-center whitespace-nowrap">
                   {item.label}
                 </span>
               </button>

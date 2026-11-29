@@ -245,12 +245,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const sleepTimerOptionRef = useRef(sleepTimerOption);
   const availableVoicesRef = useRef(availableVoices);
 
-  // Selection state for fixed top bar
+  // Selection state for floating highlight/quote bar
   const [selectedQuote, setSelectedQuote] = useState<{
     text: string;
     chapterId: string;
     paragraphIndex: number;
+    anchorBottom: number;
+    anchorTop: number;
   } | null>(null);
+  const selectionBarRef = useRef<HTMLDivElement>(null);
+  const [selectionBarHeight, setSelectionBarHeight] = useState(132);
 
   // Paragraph comments drawer
   const [activeCommentTarget, setActiveCommentTarget] = useState<{
@@ -922,8 +926,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const pIdx = Number(paraEl?.getAttribute('data-paragraph-index') ?? '0');
     const cId = paraEl?.getAttribute('data-chapter-id') ?? activeChapter?.id ?? '';
 
-    setSelectedQuote({ text, chapterId: cId, paragraphIndex: pIdx });
+    let anchorBottom = window.innerHeight * 0.45;
+    let anchorTop = anchorBottom - 24;
+    if (sel.rangeCount > 0) {
+      const rect = sel.getRangeAt(0).getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0 || rect.bottom > 0)) {
+        anchorBottom = rect.bottom;
+        anchorTop = rect.top;
+      } else {
+        const paraRect = paraEl?.getBoundingClientRect();
+        if (paraRect && paraRect.bottom > 0) {
+          anchorBottom = paraRect.bottom;
+          anchorTop = paraRect.top;
+        }
+      }
+    }
+
+    setSelectedQuote({
+      text,
+      chapterId: cId,
+      paragraphIndex: pIdx,
+      anchorBottom,
+      anchorTop,
+    });
   };
+
+  useEffect(() => {
+    if (!selectedQuote) return;
+    const measure = () => {
+      const h = selectionBarRef.current?.offsetHeight;
+      if (h && h > 0) {
+        setSelectionBarHeight(h);
+      }
+    };
+    const raf = window.requestAnimationFrame(measure);
+    window.addEventListener('resize', measure);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', measure);
+    };
+  }, [selectedQuote]);
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -1102,10 +1144,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           key={i}
           onClick={(e) => {
             e.stopPropagation();
+            const markRect = e.currentTarget.getBoundingClientRect();
             setSelectedQuote({
               text: p.content,
               chapterId: chapter.id,
               paragraphIndex: pIdx,
+              anchorBottom: markRect.bottom,
+              anchorTop: markRect.top,
             });
           }}
           className={`${swatch?.bg ?? 'bg-[#D4AF37]/30'} text-inherit rounded px-0.5 cursor-pointer hover:ring-1 hover:ring-[#D4AF37]`}
@@ -2874,13 +2919,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </div>
       )}
 
-      {/* Barra flotante inferior al seleccionar palabras/frases (visible en modo normal e inmersivo, sin quedar tapada por menús del navegador) */}
-      {selectedQuote && (
-        <div
-          onMouseDown={(e) => e.preventDefault()}
-          className="fixed bottom-4 left-3 right-3 z-[85] mx-auto max-w-2xl rounded-2xl border border-[#D4AF37]/70 bg-[#190A0F]/96 backdrop-blur-md px-3.5 py-3 shadow-2xl text-[#F5EFE6]"
-          style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
-        >
+      {/* Barra flotante posicionada debajo de la selección (o centrada si está muy abajo) manteniendo >= 120px libres al borde inferior */}
+      {selectedQuote && (() => {
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 760;
+        const barH = Math.max(96, selectionBarHeight || 132);
+        const minBottomClearance = 120;
+        const minTopClearance = 68;
+        const maxAllowedTop = Math.max(minTopClearance, vh - minBottomClearance - barH);
+        const belowSelectionTop = selectedQuote.anchorBottom + 16;
+        const centeredTop = Math.max(
+          minTopClearance,
+          Math.min(maxAllowedTop, Math.round((vh - barH) / 2)),
+        );
+        const floatingTop =
+          belowSelectionTop >= minTopClearance && belowSelectionTop <= maxAllowedTop
+            ? Math.round(belowSelectionTop)
+            : centeredTop;
+
+        return (
+          <div
+            ref={selectionBarRef}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => e.stopPropagation()}
+            className="fixed left-3 right-3 z-[85] mx-auto max-w-2xl rounded-2xl border border-[#D4AF37]/70 bg-[#190A0F]/96 backdrop-blur-md px-3.5 py-3 shadow-2xl text-[#F5EFE6] transition-[top] duration-150 ease-out"
+            style={{ top: `${floatingTop}px` }}
+          >
           <div className="flex items-center justify-between gap-2 mb-2.5">
             <p className="text-[11px] italic text-[#E3D8CA] truncate flex-1">
               «{selectedQuote.text}»
@@ -2934,7 +2997,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Editor Visual de Citas y Fragmentos */}
       {quoteCardDraft && (

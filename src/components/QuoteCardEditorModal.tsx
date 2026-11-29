@@ -6,6 +6,8 @@ import {
   AlignRight,
   BookmarkPlus,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
@@ -114,12 +116,16 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   // Dynamically scale live preview to fit available preview viewport cleanly
   useEffect(() => {
     const updateScale = () => {
+      const isMobile = window.innerWidth < 1024;
       const containerW = previewContainerRef.current?.clientWidth ?? 340;
-      const maxH = Math.min(440, window.innerHeight * 0.48);
-      const maxW = Math.max(220, containerW - 24);
+      const maxH = isMobile
+        ? Math.min(200, Math.max(150, window.innerHeight * 0.25))
+        : Math.min(440, window.innerHeight * 0.48);
+      const horizontalReserve = isMobile ? 96 : 112;
+      const maxW = Math.max(170, containerW - horizontalReserve);
       const scaleW = maxW / dims.width;
       const scaleH = maxH / dims.height;
-      setPreviewScale(Math.min(1, Math.max(0.28, Math.min(scaleW, scaleH))));
+      setPreviewScale(Math.min(1, Math.max(0.1, Math.min(scaleW, scaleH))));
     };
     updateScale();
     window.addEventListener('resize', updateScale);
@@ -136,6 +142,23 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     }
     setSavedConfirmed(false);
     setDesign((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleCycleBackground = (direction: -1 | 1) => {
+    const total = AESTHETIC_QUOTE_BACKGROUNDS.length;
+    if (total === 0) return;
+    const currentIdx = AESTHETIC_QUOTE_BACKGROUNDS.findIndex(
+      (bg) => bg.id === design.templateId || bg.imageUrl === design.customImageUrl,
+    );
+    const nextIdx =
+      currentIdx === -1
+        ? direction === 1
+          ? 0
+          : total - 1
+        : (currentIdx + direction + total) % total;
+    const nextBg = AESTHETIC_QUOTE_BACKGROUNDS[nextIdx];
+    updateDesign(nextBg.patch);
+    setFeedbackMsg(`Fondo: ${nextBg.name}`);
   };
 
   const handleUndo = () => {
@@ -548,70 +571,93 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
 
         {/* Main Split Body */}
         <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-12">
-          {/* Left: Live Preview & Format/Export Bar */}
-          <div className="shrink-0 lg:col-span-6 lg:h-full lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[#3B161E] bg-[#0B090A] p-4 sm:p-6 flex flex-col justify-between gap-4">
-            {/* Format Switcher */}
-            <div className="shrink-0 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] uppercase tracking-wider text-[#C9BFAF]">
-                  Formato de salida
-                </span>
-                <span className="text-[11px] font-medium text-[#D4AF37]">{dims.label}</span>
+          {/* Left: Sticky Live Preview (on mobile) & Format/Export Bar */}
+          <div className="contents lg:col-span-6 lg:h-full lg:overflow-y-auto lg:border-r lg:border-[#3B161E] lg:bg-[#0B090A] lg:p-6 lg:flex lg:flex-col lg:justify-between lg:gap-4">
+            {/* Sticky top preview container on mobile/tablet so design changes update live without scrolling up */}
+            <div className="order-1 lg:order-none sticky top-0 z-20 bg-[#0B090A]/98 backdrop-blur-md border-b border-[#3B161E] px-3 py-2.5 flex flex-col gap-2 lg:static lg:bg-transparent lg:backdrop-blur-none lg:border-b-0 lg:p-0 lg:flex-1 lg:gap-4 shadow-[0_8px_24px_rgba(0,0,0,0.45)] lg:shadow-none">
+              {/* Format Switcher */}
+              <div className="shrink-0 space-y-1.5 lg:space-y-2">
+                <div className="hidden lg:flex items-center justify-between gap-2">
+                  <span className="text-[11px] uppercase tracking-wider text-[#C9BFAF]">
+                    Formato de salida
+                  </span>
+                  <span className="text-[11px] font-medium text-[#D4AF37]">{dims.label}</span>
+                </div>
+                <div className="flex items-center gap-1 lg:gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] p-1 lg:p-1.5 overflow-x-auto no-scrollbar">
+                  {FORMAT_OPTIONS.map((fmt) => (
+                    <button
+                      key={fmt}
+                      type="button"
+                      onClick={() => updateDesign({ format: fmt })}
+                      className={`rounded-lg px-2.5 lg:px-3 py-1 lg:py-1.5 text-[10px] lg:text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 min-h-[30px] lg:min-h-[36px] ${
+                        design.format === fmt
+                          ? 'bg-[#5C1624] text-[#D4AF37] border border-[#D4AF37]/50'
+                          : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                      }`}
+                    >
+                      {fmt === '9:16' ? 'Historia / Estado (9:16)' : QUOTE_CARD_DIMENSIONS[fmt].label}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] p-1.5 overflow-x-auto no-scrollbar">
-                {FORMAT_OPTIONS.map((fmt) => (
-                  <button
-                    key={fmt}
-                    type="button"
-                    onClick={() => updateDesign({ format: fmt })}
-                    className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
-                      design.format === fmt
-                        ? 'bg-[#5C1624] text-[#D4AF37] border border-[#D4AF37]/50'
-                        : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
-                    }`}
-                  >
-                    {fmt === '9:16' ? 'Historia / Estado (9:16)' : QUOTE_CARD_DIMENSIONS[fmt].label}
-                  </button>
-                ))}
-              </div>
-            </div>
 
-            {/* Scaled Live Preview Box */}
-            <div
-              ref={previewContainerRef}
-              className="flex-1 min-h-[260px] flex items-center justify-center rounded-2xl border border-[#2B141A] bg-[#080607] p-3 overflow-hidden"
-            >
+              {/* Scaled Live Preview Box with Quick < and > Background Arrows */}
               <div
-                style={{
-                  width: `${Math.round(dims.width * previewScale)}px`,
-                  height: `${Math.round(dims.height * previewScale)}px`,
-                  position: 'relative',
-                  overflow: 'hidden',
-                  borderRadius: '10px',
-                  boxShadow: '0 20px 50px rgba(0,0,0,0.7)',
-                }}
+                ref={previewContainerRef}
+                className="relative min-h-[172px] sm:min-h-[205px] lg:flex-1 lg:min-h-[260px] flex items-center justify-center rounded-2xl border border-[#2B141A] bg-[#080607] px-11 py-2.5 lg:px-12 lg:py-3 overflow-hidden"
               >
+                <button
+                  type="button"
+                  onClick={() => handleCycleBackground(-1)}
+                  className="absolute left-2 top-1/2 -translate-y-1/2 z-10 w-8 h-8 lg:w-9 lg:h-9 rounded-full border border-[#D4AF37]/55 bg-[#140F11]/90 text-[#F5EFE6] hover:border-[#D4AF37] hover:text-[#D4AF37] active:scale-95 transition-all flex items-center justify-center shadow-lg"
+                  title="Fondo anterior"
+                  aria-label="Cambiar al fondo anterior"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+
                 <div
                   style={{
-                    width: `${dims.width}px`,
-                    height: `${dims.height}px`,
-                    transform: `scale(${previewScale})`,
-                    transformOrigin: 'top left',
+                    width: `${Math.round(dims.width * previewScale)}px`,
+                    height: `${Math.round(dims.height * previewScale)}px`,
+                    position: 'relative',
+                    overflow: 'hidden',
+                    borderRadius: '10px',
+                    boxShadow: '0 20px 50px rgba(0,0,0,0.7)',
                   }}
                 >
-                  <QuoteCardCanvas
-                    quoteText={quoteText}
-                    novelTitle={initialDraft.novelTitle}
-                    chapterTitle={initialDraft.chapterTitle}
-                    authorName={initialDraft.authorName}
-                    design={design}
-                  />
+                  <div
+                    style={{
+                      width: `${dims.width}px`,
+                      height: `${dims.height}px`,
+                      transform: `scale(${previewScale})`,
+                      transformOrigin: 'top left',
+                    }}
+                  >
+                    <QuoteCardCanvas
+                      quoteText={quoteText}
+                      novelTitle={initialDraft.novelTitle}
+                      chapterTitle={initialDraft.chapterTitle}
+                      authorName={initialDraft.authorName}
+                      design={design}
+                    />
+                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleCycleBackground(1)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 z-10 w-8 h-8 lg:w-9 lg:h-9 rounded-full border border-[#D4AF37]/55 bg-[#140F11]/90 text-[#F5EFE6] hover:border-[#D4AF37] hover:text-[#D4AF37] active:scale-95 transition-all flex items-center justify-center shadow-lg"
+                  title="Siguiente fondo"
+                  aria-label="Cambiar al siguiente fondo"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
               </div>
             </div>
 
             {/* Preserved Authorship Banner + Export Actions */}
-            <div className="space-y-3">
+            <div className="order-3 lg:order-none p-4 pt-3 pb-5 border-t border-[#3B161E] bg-[#0B090A] lg:p-0 lg:border-t-0 lg:bg-transparent space-y-3">
               <div className="rounded-xl border border-[#3B161E] bg-[#140F11] px-3.5 py-2 text-[11px] text-[#C9BFAF] flex flex-wrap items-center justify-between gap-2">
                 <span>
                   Autoría preservada: <strong className="text-[#D4AF37]">{initialDraft.authorName}</strong> · {initialDraft.novelTitle}
@@ -717,7 +763,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
           </div>
 
           {/* Right: Visual Controls Panel */}
-          <div className="shrink-0 lg:col-span-6 lg:h-full lg:overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
+          <div className="order-2 lg:order-none shrink-0 lg:col-span-6 lg:h-full lg:overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
             {/* Control Category Tabs (horizontal scroll safe, zero overlap) */}
             <div className="shrink-0 flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#0B090A] p-1.5 overflow-x-auto no-scrollbar">
               {[
