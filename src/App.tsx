@@ -8,8 +8,10 @@ import {
   LifeBuoy,
   Lock,
   Moon,
+  Palette,
   Radio,
   ShieldCheck,
+  Sparkles,
   User,
   Volume2,
   X,
@@ -19,6 +21,7 @@ import { BookReviewsModal } from './components/BookReviewsModal';
 import { CharacterStudioModal } from './components/CharacterStudioModal';
 import { CreatorPanelModal, type ReportQuickAction } from './components/CreatorPanelModal';
 import { ExploreView } from './components/ExploreView';
+import { FanClubView } from './components/FanClubView';
 import { HelpCenterModal } from './components/HelpCenterModal';
 import { LibraryView } from './components/LibraryView';
 import { LiveView } from './components/LiveView';
@@ -29,6 +32,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { ReaderView } from './components/ReaderView';
 import { ReportModal } from './components/ReportModal';
 import { SharedListModal } from './components/SharedListModal';
+import { ThemeAccessibilitySelector } from './components/ThemeAccessibilitySelector';
 import { WriteView } from './components/WriteView';
 import {
   FOUNDER_AUTHORS,
@@ -133,6 +137,13 @@ import {
   resolveSafePortraitUrl,
 } from './utils/fallbackImages';
 import { DEFAULT_QUOTE_CARD_DESIGN } from './utils/quoteCardPresets';
+import {
+  type AppThemeId,
+  applyAppThemeToDocument,
+  loadSavedAppTheme,
+  normalizeAppTheme,
+  saveAppTheme,
+} from './utils/appTheme';
 
 const DEFAULT_CREATOR_EMAIL = 'noctabooks160@gmail.com';
 const PRIMARY_CREATOR_EMAILS = new Set([
@@ -239,6 +250,9 @@ export default function App() {
   const [showCreatorPanel, setShowCreatorPanel] = useState(false);
   const [creatorPanelInitialTab, setCreatorPanelInitialTab] = useState<'usuarias' | 'avisos'>('usuarias');
   const [showHelpCenter, setShowHelpCenter] = useState(false);
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadSavedAppTheme());
+  const [showThemePopover, setShowThemePopover] = useState(false);
+  const themePopoverRef = React.useRef<HTMLDivElement | null>(null);
   const [gmailSession, setGmailSession] = useState<GmailSessionState>({
     connected: false,
     email: null,
@@ -260,6 +274,48 @@ export default function App() {
   const isRemoteWorkspaceUpdateRef = React.useRef(false);
   const workspaceLoadedForEmailRef = React.useRef<string | null>(null);
   const initialListSlugCheckedRef = React.useRef(false);
+
+  useEffect(() => {
+    applyAppThemeToDocument(appTheme);
+  }, [appTheme]);
+
+  useEffect(() => {
+    if (!showThemePopover) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (themePopoverRef.current && !themePopoverRef.current.contains(e.target as Node)) {
+        setShowThemePopover(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [showThemePopover]);
+
+  const handleChangeAppTheme = useCallback(
+    (nextTheme: AppThemeId) => {
+      setAppTheme(nextTheme);
+      saveAppTheme(nextTheme);
+      applyAppThemeToDocument(nextTheme);
+      setUser((prev) => {
+        const updated = { ...prev, themePreference: nextTheme };
+        if (prev.email) {
+          saveDocToFirestore(
+            COLLECTIONS.USERS,
+            emailToDocId(prev.email),
+            updated as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          setUsersDirectory((dir) =>
+            dir.map((u) =>
+              u.email.toLowerCase() === prev.email.toLowerCase()
+                ? { ...u, themePreference: nextTheme }
+                : u,
+            ),
+          );
+        }
+        return updated;
+      });
+    },
+    [],
+  );
 
   useEffect(() => {
     return initGmailAuthListener((nextState) => {
@@ -552,7 +608,9 @@ export default function App() {
     const unsubFanClub = subscribeToCollection<FanClubPost>(
       COLLECTIONS.FAN_CLUB,
       (items) => {
-        setFanClubPosts(items);
+        setFanClubPosts(
+          [...items].sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)),
+        );
       },
       onPermErr,
     );
@@ -717,6 +775,16 @@ export default function App() {
         };
         setUser(syncedUser);
         setIsAuthenticated(true);
+        if (
+          cloudUser.themePreference === 'original' ||
+          cloudUser.themePreference === 'crema' ||
+          cloudUser.themePreference === 'borgona_suave' ||
+          cloudUser.themePreference === 'claro'
+        ) {
+          const normalizedCloud = normalizeAppTheme(cloudUser.themePreference);
+          setAppTheme(normalizedCloud);
+          saveAppTheme(normalizedCloud);
+        }
         try {
           const emailKey = `siguiendo_${cleanEmail}`;
           const idKey = `siguiendo_${syncedUser.id}`;
@@ -2825,12 +2893,147 @@ export default function App() {
   const unreadCount = notifications.filter((n) => !n.read).length;
   const studioNovel = studioNovelId ? novels.find((n) => n.id === studioNovelId) ?? null : null;
 
-  const themeAccentBg =
-    user.themePreference === 'burdeos'
-      ? 'bg-[#12090C]'
-      : user.themePreference === 'pergamino'
-        ? 'bg-[#100D0B]'
-        : 'bg-[#0B090A]';
+  const fanClubLiveProposals = fanClubPosts.filter((p) => p.type === 'vivo_propuesta');
+
+  const handleAddFanClubPost = (post: FanClubPost) => {
+    const postWithTs: FanClubPost = {
+      ...post,
+      createdAtMs: post.createdAtMs ?? Date.now(),
+    };
+    setFanClubPosts((prev) => [postWithTs, ...prev]);
+    saveDocToFirestore(
+      COLLECTIONS.FAN_CLUB,
+      postWithTs.id,
+      postWithTs as unknown as Record<string, unknown>,
+    ).catch(() => {});
+  };
+
+  const handleVoteFanClubPoll = (postId: string, optionId: string) => {
+    setFanClubPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId || !p.pollOptions || p.votedOptionId) return p;
+        const updatedPost: FanClubPost = {
+          ...p,
+          votedOptionId: optionId,
+          pollOptions: p.pollOptions.map((o) =>
+            o.id === optionId ? { ...o, votes: o.votes + 1 } : o,
+          ),
+        };
+        saveDocToFirestore(
+          COLLECTIONS.FAN_CLUB,
+          postId,
+          updatedPost as unknown as Record<string, unknown>,
+        ).catch(() => {});
+        return updatedPost;
+      }),
+    );
+  };
+
+  const handleToggleLikeFanClubPost = (postId: string) => {
+    setFanClubPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const currentLikers = p.likedByNames ?? [];
+        const alreadyLiked = currentLikers.includes(user.name);
+        const nextLikers = alreadyLiked
+          ? currentLikers.filter((n) => n !== user.name)
+          : [...currentLikers, user.name];
+        const updatedPost: FanClubPost = {
+          ...p,
+          likedByNames: nextLikers,
+          likesCount: nextLikers.length,
+        };
+        saveDocToFirestore(
+          COLLECTIONS.FAN_CLUB,
+          postId,
+          updatedPost as unknown as Record<string, unknown>,
+        ).catch(() => {});
+        return updatedPost;
+      }),
+    );
+  };
+
+  const handleReplyFanClubPost = (postId: string, text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    const nowMs = Date.now();
+    const newReply = {
+      id: `fcrep_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+      authorName: user.name,
+      text: clean,
+      createdAt: 'Ahora mismo',
+    };
+    setFanClubPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const nextReplies = [...(p.replies ?? []), newReply];
+        const updatedPost: FanClubPost = {
+          ...p,
+          replies: nextReplies,
+          repliesCount: Math.max((p.repliesCount || 0) + 1, nextReplies.length),
+        };
+        saveDocToFirestore(
+          COLLECTIONS.FAN_CLUB,
+          postId,
+          updatedPost as unknown as Record<string, unknown>,
+        ).catch(() => {});
+        return updatedPost;
+      }),
+    );
+  };
+
+  const handleToggleProposalReminder = (postId: string) => {
+    setFanClubPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const current = p.remindedByNames ?? [];
+        const alreadyReminded = current.includes(user.name);
+        const next = alreadyReminded
+          ? current.filter((n) => n !== user.name)
+          : [...current, user.name];
+        const updatedPost: FanClubPost = {
+          ...p,
+          remindedByNames: next,
+        };
+        saveDocToFirestore(
+          COLLECTIONS.FAN_CLUB,
+          postId,
+          updatedPost as unknown as Record<string, unknown>,
+        ).catch(() => {});
+        return updatedPost;
+      }),
+    );
+  };
+
+  const handleProposeLive = (proposal: {
+    title: string;
+    bookTitle?: string;
+    topic: string;
+    mode: 'Video' | 'Audio';
+    scheduledDate: string;
+  }) => {
+    const nowMs = Date.now();
+    const post: FanClubPost = {
+      id: `fc_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'vivo_propuesta',
+      authorName: user.name,
+      bookTitle: proposal.bookTitle,
+      title: proposal.title,
+      body: proposal.topic,
+      liveFormat: proposal.mode,
+      scheduledDate: proposal.scheduledDate,
+      remindedByNames: [user.name],
+      createdAt: 'Ahora mismo',
+      createdAtMs: nowMs,
+      repliesCount: 0,
+      replies: [],
+      likesCount: 0,
+      likedByNames: [],
+    };
+    handleAddFanClubPost(post);
+  };
+
+  const themeAccentBg = 'bg-[#0B090A]';
 
   // Fullscreen Reader Mode (solo usuarias autenticadas +18)
   if (readerTarget && isAuthenticated) {
@@ -2843,6 +3046,8 @@ export default function App() {
           highlights={highlights}
           chapterReactions={chapterReactions}
           isOfflineDownloaded={downloadedNovelIds.includes(readerTarget.novel.id)}
+          appTheme={appTheme}
+          onChangeAppTheme={handleChangeAppTheme}
           readerName={user.name}
           isPlusUser={Boolean(user.hasPlus)}
           plusWaitlistJoined={user.plusWaitlistJoined}
@@ -3040,6 +3245,39 @@ export default function App() {
               {!isAuthenticated && <span className="sm:hidden">Entrar</span>}
             </button>
 
+            <div ref={themePopoverRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowThemePopover((prev) => !prev)}
+                className={`p-2 sm:px-2.5 sm:py-2 rounded-lg border text-xs font-medium whitespace-nowrap min-h-[38px] sm:min-h-[40px] flex items-center gap-1.5 transition-colors ${
+                  showThemePopover || appTheme !== 'original'
+                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                    : 'border-[#3B161E] bg-[#140F11] text-[#D4AF37] hover:border-[#D4AF37]'
+                }`}
+                aria-expanded={showThemePopover}
+                aria-label="Tonalidad y accesibilidad visual"
+                title="Tonalidad y accesibilidad visual"
+              >
+                <Palette className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                <span className="hidden lg:inline">Tema</span>
+              </button>
+
+              {showThemePopover && (
+                <div className="absolute right-0 mt-2 w-[min(92vw,340px)] rounded-2xl border border-[#D4AF37]/50 bg-[#140F11] p-3.5 shadow-2xl z-50">
+                  <ThemeAccessibilitySelector
+                    value={appTheme}
+                    onChange={(next) => {
+                      handleChangeAppTheme(next);
+                      setShowThemePopover(false);
+                    }}
+                    variant="compact"
+                    compactGridClassName="grid-cols-2"
+                    title="Tonalidad y Accesibilidad Visual"
+                  />
+                </div>
+              )}
+            </div>
+
             <button
               onClick={() => setShowNotifications(true)}
               className="relative p-2 sm:p-2.5 rounded-lg border border-[#3B161E] bg-[#140F11] text-[#D4AF37] hover:border-[#D4AF37] min-h-[38px] sm:min-h-[40px] min-w-[38px] sm:min-w-[40px] flex items-center justify-center"
@@ -3222,7 +3460,7 @@ export default function App() {
               Iniciá sesión o creá tu cuenta gratis
             </h2>
             <p className="text-xs leading-relaxed text-[#C9BFAF]">
-              Para acceder a Mi Biblioteca privada, entrar a Escribir, participar en Salas En Vivo o leer capítulos completos debés verificar ser mayor de 18 años y aceptar las Leyes y Derechos de Autor de Noctabooks.
+              Para acceder a Mi Biblioteca privada, entrar al Club de Fans, ir a Escribir, participar en Salas En Vivo o leer capítulos completos debés verificar ser mayor de 18 años y aceptar las Leyes y Derechos de Autor de Noctabooks.
             </p>
             <button
               type="button"
@@ -3292,6 +3530,25 @@ export default function App() {
           />
         )}
 
+        {activeNav === 'clubfans' && isAuthenticated && (
+          <FanClubView
+            posts={fanClubPosts}
+            novels={novels}
+            liveRooms={liveRooms}
+            userName={user.name}
+            onAddPost={handleAddFanClubPost}
+            onVotePoll={handleVoteFanClubPoll}
+            onToggleLikePost={handleToggleLikeFanClubPost}
+            onReplyPost={handleReplyFanClubPost}
+            onToggleProposalReminder={handleToggleProposalReminder}
+            onProposeLive={handleProposeLive}
+            onOpenLive={() => setActiveNav('envivo')}
+            onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
+            onReportComment={handleReportComment}
+            onAccountSuspended={handleAccountSuspended}
+          />
+        )}
+
         {activeNav === 'escribir' && isAuthenticated && (
           <WriteView
             project={writingProject}
@@ -3325,6 +3582,7 @@ export default function App() {
             userEmail={user.email}
             userIsFounder={user.isFounder}
             isCreator={canAccessCreatorPanel}
+            fanClubLiveProposals={fanClubLiveProposals}
             onCreateRoom={(room) => {
               setLiveRooms((prev) => [room, ...prev]);
               saveDocToFirestore(
@@ -3338,6 +3596,20 @@ export default function App() {
               updateDocInFirestore(COLLECTIONS.LIVE_ROOMS, roomId, {
                 status: 'Finalizada',
               }).catch(() => {});
+            }}
+            onProposeLive={handleProposeLive}
+            onToggleProposalReminder={handleToggleProposalReminder}
+            onOpenFanClub={() => setActiveNav('clubfans')}
+            onReportRoom={(room) => {
+              if (!isAuthenticated) {
+                setShowAuthModal(true);
+                return;
+              }
+              setReportTarget({
+                type: 'comment',
+                id: room.id,
+                title: `Sala En Vivo "${room.title}" (${room.hostName})`,
+              });
             }}
             onReportComment={handleReportComment}
             onAccountSuspended={handleAccountSuspended}
@@ -3353,8 +3625,17 @@ export default function App() {
             fanClubPosts={fanClubPosts}
             readingStreak={readingStreak}
             library={library}
+            appTheme={appTheme}
+            onChangeAppTheme={handleChangeAppTheme}
             onUpdateUser={(updated) => {
               setUser(updated);
+              if (updated.themePreference) {
+                const normalized = normalizeAppTheme(updated.themePreference);
+                if (normalized !== appTheme) {
+                  setAppTheme(normalized);
+                  saveAppTheme(normalized);
+                }
+              }
               if (updated.email) {
                 saveDocToFirestore(
                   COLLECTIONS.USERS,
@@ -3378,34 +3659,9 @@ export default function App() {
             }}
             onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
             onOpenCharacterStudio={(nId) => setStudioNovelId(nId)}
-            onAddFanClubPost={(post) => {
-              setFanClubPosts((prev) => [post, ...prev]);
-              saveDocToFirestore(
-                COLLECTIONS.FAN_CLUB,
-                post.id,
-                post as unknown as Record<string, unknown>,
-              ).catch(() => {});
-            }}
-            onVoteFanClubPoll={(postId, optionId) => {
-              setFanClubPosts((prev) =>
-                prev.map((p) => {
-                  if (p.id !== postId || !p.pollOptions || p.votedOptionId) return p;
-                  const updatedPost: FanClubPost = {
-                    ...p,
-                    votedOptionId: optionId,
-                    pollOptions: p.pollOptions.map((o) =>
-                      o.id === optionId ? { ...o, votes: o.votes + 1 } : o,
-                    ),
-                  };
-                  saveDocToFirestore(
-                    COLLECTIONS.FAN_CLUB,
-                    postId,
-                    updatedPost as unknown as Record<string, unknown>,
-                  ).catch(() => {});
-                  return updatedPost;
-                }),
-              );
-            }}
+            onAddFanClubPost={handleAddFanClubPost}
+            onVoteFanClubPoll={handleVoteFanClubPoll}
+            onOpenFanClub={() => setActiveNav('clubfans')}
             onOpenCreatorPanel={() => setShowCreatorPanel(true)}
             onOpenHelpCenter={() => setShowHelpCenter(true)}
             onReportComment={handleReportComment}
@@ -3423,15 +3679,16 @@ export default function App() {
         </footer>
       </main>
 
-      {/* Fixed 5-Section Bottom Navigation Bar */}
+      {/* Fixed 6-Section Bottom Navigation Bar */}
       <nav
         aria-label="Navegación principal"
         className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#5C1624] bg-[#0B090A]/95 backdrop-blur-md"
       >
-        <div className="max-w-3xl mx-auto grid grid-cols-5 h-16 items-center">
+        <div className="max-w-4xl mx-auto grid grid-cols-6 h-16 items-center px-0.5 sm:px-2">
           {[
             { id: 'inicio', label: 'Inicio', icon: Compass },
             { id: 'biblioteca', label: 'Mi Biblioteca', icon: BookMarked },
+            { id: 'clubfans', label: 'Club de Fans', icon: Sparkles },
             { id: 'escribir', label: 'Escribir', icon: Feather },
             { id: 'envivo', label: 'En Vivo', icon: Radio },
             { id: 'perfil', label: 'Perfil', icon: User },
@@ -3442,12 +3699,12 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveNav(item.id as NavSection)}
-                className={`flex flex-col items-center justify-center h-full px-1 transition-colors ${
+                className={`flex flex-col items-center justify-center h-full px-0.5 sm:px-1 transition-colors min-w-0 ${
                   active ? 'text-[#D4AF37]' : 'text-[#A89A8E] hover:text-[#F5EFE6]'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'stroke-[2.25]' : ''}`} />
-                <span className="text-[10px] sm:text-[11px] font-medium mt-1 truncate max-w-full">
+                <Icon className={`w-4 h-4 sm:w-5 sm:h-5 shrink-0 ${active ? 'stroke-[2.25]' : ''}`} />
+                <span className="text-[9.5px] sm:text-[11px] leading-tight font-medium mt-1 text-center truncate max-w-full">
                   {item.label}
                 </span>
               </button>

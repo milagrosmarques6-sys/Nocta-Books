@@ -87,8 +87,10 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
     flexDirection: 'column',
   };
 
+  const hasImageBg = design.backgroundType === 'image' && Boolean(design.customImageUrl);
+
   return (
-    <div ref={innerRef} style={rootBgStyle}>
+    <div ref={innerRef} className="quote-card-isolated" style={rootBgStyle}>
       {/* Custom uploaded background image */}
       {design.backgroundType === 'image' && design.customImageUrl && (
         bakedExportBgUrl ? (
@@ -127,8 +129,8 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
         )
       )}
 
-      {/* Darkening overlay for legible contrast */}
-      {design.backgroundType === 'image' && (design.overlayOpacity ?? 0) > 0 && (
+      {/* Darkening & soft center vignette overlay for crisp quote contrast */}
+      {hasImageBg && (
         <div
           style={{
             position: 'absolute',
@@ -136,7 +138,9 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
             left: 0,
             right: 0,
             bottom: 0,
-            backgroundColor: `rgba(0, 0, 0, ${design.overlayOpacity ?? 0})`,
+            backgroundColor: `rgba(0, 0, 0, ${design.overlayOpacity ?? 0.42})`,
+            backgroundImage:
+              'radial-gradient(circle at 50% 48%, rgba(8, 5, 7, 0.42) 0%, rgba(8, 5, 7, 0.14) 65%, rgba(8, 5, 7, 0.36) 100%)',
             pointerEvents: 'none',
             zIndex: 1,
           }}
@@ -330,6 +334,7 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                       : 'normal',
                   wordBreak: 'break-word',
                   overflowWrap: 'break-word',
+                  textShadow: hasImageBg ? '0 2px 14px rgba(0, 0, 0, 0.85)' : undefined,
                 }}
               >
                 «{safeQuoteText.trim() || 'Tu fragmento elegido aparecerá aquí'}»

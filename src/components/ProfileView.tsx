@@ -59,6 +59,8 @@ import {
 } from '../utils/commentModeration';
 import { AnnualReadingSummary } from './AnnualReadingSummary';
 import { PushPermissionHelpCard } from './PushPermissionHelpCard';
+import { ThemeAccessibilitySelector } from './ThemeAccessibilitySelector';
+import { type AppThemeId, normalizeAppTheme } from '../utils/appTheme';
 
 interface ProfileViewProps {
   user: UserAccount;
@@ -79,6 +81,9 @@ interface ProfileViewProps {
   onAccountSuspended?: (law: string, reason: string) => void;
   onRedeemFounderCode: (code: string) => { ok: boolean; message: string };
   onLogout: () => void;
+  onOpenFanClub?: () => void;
+  appTheme?: AppThemeId;
+  onChangeAppTheme?: (theme: AppThemeId) => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -100,6 +105,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onAccountSuspended,
   onRedeemFounderCode,
   onLogout,
+  onOpenFanClub,
+  appTheme,
+  onChangeAppTheme,
 }) => {
   const [editingBio, setEditingBio] = useState(false);
   const [bioDraft, setBioDraft] = useState(user.bio);
@@ -583,6 +591,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </section>
 
+      {/* Apariencia y Accesibilidad Visual (Tonalidades globales para descanso visual) */}
+      <section
+        id="apariencia-accesibilidad"
+        className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-5 sm:p-6"
+      >
+        <ThemeAccessibilitySelector
+          value={appTheme ?? normalizeAppTheme(user.themePreference)}
+          onChange={(nextTheme) => {
+            if (onChangeAppTheme) {
+              onChangeAppTheme(nextTheme);
+            } else {
+              onUpdateUser({
+                ...user,
+                themePreference: nextTheme,
+              });
+            }
+          }}
+          variant="cards"
+          title="Tonalidad y Accesibilidad Visual"
+          subtitle="Elegí entre el Noctabooks Original o tonalidades suaves diseñadas para leer y navegar sin fatiga visual."
+        />
+      </section>
+
       {/* Bloques secundarios organizados en acordeones limpios */}
       <div className="space-y-3">
         {/* 1. Programa de Referidos y Noctabooks Plus */}
@@ -605,7 +636,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   Noctabooks Plus y Referidos · {Math.min(3, referredCount)}/3
                 </p>
                 <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#F5EFE6] truncate">
-                  Invitar amigas/os y Temas Visuales Plus
+                  Invitar amigas/os para Noctabooks Plus
                 </h3>
               </div>
             </div>
@@ -715,38 +746,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   ¡Felicitaciones! Ya desbloqueaste Noctabooks Plus gratis y tenés tu insignia dorada activa.
                 </p>
               )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                {[
-                  { id: 'obsidiana', name: 'Obsidiana Imperial', desc: 'Negro cálido profundo y oro antiguo' },
-                  { id: 'burdeos', name: 'Terciopelo Burdeos', desc: 'Acentos de vino tinto oscuro' },
-                  { id: 'pergamino', name: 'Pergamino Nocturno', desc: 'Calidez editorial de archivo' },
-                ].map((theme) => {
-                  const active = (user.themePreference ?? 'obsidiana') === theme.id;
-                  return (
-                    <button
-                      key={theme.id}
-                      onClick={() =>
-                        onUpdateUser({
-                          ...user,
-                          themePreference: theme.id as UserAccount['themePreference'],
-                        })
-                      }
-                      className={`text-left rounded-xl border p-4 transition-colors ${
-                        active
-                          ? 'border-[#D4AF37] bg-[#5C1624]/40'
-                          : 'border-[#3B161E] bg-[#0B090A]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between mb-1">
-                        <span className="text-sm font-medium text-[#F5EFE6]">{theme.name}</span>
-                        <Palette className="w-4 h-4 text-[#D4AF37]" />
-                      </div>
-                      <p className="text-xs text-[#C9BFAF]">{theme.desc}</p>
-                    </button>
-                  );
-                })}
-              </div>
             </div>
           )}
         </section>
@@ -781,9 +780,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
           {openFanClub && (
             <div className="px-4 sm:px-6 pb-6 pt-3 border-t border-[#251116] space-y-5">
-              <p className="text-xs text-[#C9BFAF]">
-                Muro de debates, encuestas exclusivas y adelantos de capítulos.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[#C9BFAF]">
+                  Muro de debates, teorías, encuestas exclusivas, trivias y adelantos de capítulos.
+                </p>
+                {onOpenFanClub && (
+                  <button
+                    type="button"
+                    onClick={onOpenFanClub}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Abrir Club de Fans completo</span>
+                  </button>
+                )}
+              </div>
 
               <p className="rounded-xl border border-[#3B161E] bg-[#0B090A] px-3.5 py-2.5 text-[11px] leading-relaxed text-[#C9BFAF]">
                 {COMMENT_MODERATION_REMINDER}
@@ -809,6 +820,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     title: newPostTitle.trim(),
                     body: newPostBody.trim(),
                     createdAt: 'Ahora mismo',
+                    createdAtMs: Date.now(),
                     repliesCount: 0,
                   });
                   setNewPostTitle('');
@@ -822,7 +834,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   className="rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs text-[#F5EFE6]"
                 >
                   <option value="debate">Debate</option>
+                  <option value="teoria">Teoría</option>
                   <option value="adelanto">Adelanto</option>
+                  <option value="novedad">Novedad</option>
                 </select>
                 <input
                   type="text"

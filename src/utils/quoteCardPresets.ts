@@ -3,6 +3,149 @@ import type {
   QuoteCardFontFamily,
   QuoteCardFormat,
 } from '../types';
+import candleBookBg from '../assets/images/quote_bg_candle_book_1795913182033.jpg';
+import nightLibraryBg from '../assets/images/quote_bg_night_library_1795913182953.jpg';
+import moonlitForestBg from '../assets/images/quote_bg_moonlit_forest_1795913183312.jpg';
+import burgundyVelvetBg from '../assets/images/quote_bg_burgundy_velvet_1795913183995.jpg';
+import rainyWindowBg from '../assets/images/quote_bg_rainy_window_1795914075639.jpg';
+import starryGoldBg from '../assets/images/quote_bg_starry_gold_1795914076474.jpg';
+
+export interface AestheticQuoteBackground {
+  id: string;
+  name: string;
+  subtitle: string;
+  imageUrl: string;
+  patch: Partial<QuoteCardDesignConfig>;
+}
+
+export const AESTHETIC_QUOTE_BACKGROUNDS: AestheticQuoteBackground[] = [
+  {
+    id: 'aesthetic_candle_book',
+    name: 'Libro Antiguo y Vela',
+    subtitle: 'Luz cálida de velas y páginas clásicas',
+    imageUrl: candleBookBg,
+    patch: {
+      backgroundType: 'image',
+      templateId: 'aesthetic_candle_book',
+      customImageUrl: candleBookBg,
+      backgroundColor: '#160E09',
+      textColor: '#FAF3E0',
+      accentColor: '#E5C158',
+      frameColor: '#D4AF37',
+      frameStyle: 'editorial',
+      fontFamily: 'lora',
+      imagePosX: 50,
+      imagePosY: 50,
+      overlayOpacity: 0.48,
+      imageContrast: 105,
+    },
+  },
+  {
+    id: 'aesthetic_night_library',
+    name: 'Biblioteca Nocturna',
+    subtitle: 'Silueta leyendo bajo lámpara cálida',
+    imageUrl: nightLibraryBg,
+    patch: {
+      backgroundType: 'image',
+      templateId: 'aesthetic_night_library',
+      customImageUrl: nightLibraryBg,
+      backgroundColor: '#170D10',
+      textColor: '#FAF3E0',
+      accentColor: '#D4AF37',
+      frameColor: '#D4AF37',
+      frameStyle: 'doble',
+      fontFamily: 'cormorant',
+      imagePosX: 50,
+      imagePosY: 45,
+      overlayOpacity: 0.46,
+      imageContrast: 105,
+    },
+  },
+  {
+    id: 'aesthetic_moonlit_forest',
+    name: 'Bosque bajo la Luna',
+    subtitle: 'Noche estrellada con lector/a ilustrado/a',
+    imageUrl: moonlitForestBg,
+    patch: {
+      backgroundType: 'image',
+      templateId: 'aesthetic_moonlit_forest',
+      customImageUrl: moonlitForestBg,
+      backgroundColor: '#0E1722',
+      textColor: '#F4F8FC',
+      accentColor: '#C5DCF2',
+      frameColor: '#A9C8E6',
+      frameStyle: 'esquinas',
+      fontFamily: 'lora',
+      imagePosX: 50,
+      imagePosY: 48,
+      overlayOpacity: 0.46,
+      imageContrast: 105,
+    },
+  },
+  {
+    id: 'aesthetic_burgundy_velvet',
+    name: 'Terciopelo y Filigrana',
+    subtitle: 'Cortinas borgoña, oro y lectura íntima',
+    imageUrl: burgundyVelvetBg,
+    patch: {
+      backgroundType: 'image',
+      templateId: 'aesthetic_burgundy_velvet',
+      customImageUrl: burgundyVelvetBg,
+      backgroundColor: '#2A0912',
+      textColor: '#FAF3E0',
+      accentColor: '#E8C55A',
+      frameColor: '#D4AF37',
+      frameStyle: 'ninguno',
+      fontFamily: 'cormorant',
+      imagePosX: 50,
+      imagePosY: 50,
+      overlayOpacity: 0.34,
+      imageContrast: 105,
+    },
+  },
+  {
+    id: 'aesthetic_rainy_window',
+    name: 'Ventana, Lluvia y Té',
+    subtitle: 'Lluvia nocturna, libro abierto y taza cálida',
+    imageUrl: rainyWindowBg,
+    patch: {
+      backgroundType: 'image',
+      templateId: 'aesthetic_rainy_window',
+      customImageUrl: rainyWindowBg,
+      backgroundColor: '#121820',
+      textColor: '#FAF3E0',
+      accentColor: '#E5C158',
+      frameColor: '#D4AF37',
+      frameStyle: 'editorial',
+      fontFamily: 'lora',
+      imagePosX: 50,
+      imagePosY: 55,
+      overlayOpacity: 0.48,
+      imageContrast: 106,
+    },
+  },
+  {
+    id: 'aesthetic_starry_gold',
+    name: 'Cielo Estrellado Dorado',
+    subtitle: 'Noche astronómica con filigrana y luna en oro',
+    imageUrl: starryGoldBg,
+    patch: {
+      backgroundType: 'image',
+      templateId: 'aesthetic_starry_gold',
+      customImageUrl: starryGoldBg,
+      backgroundColor: '#0B101D',
+      textColor: '#FAF3E0',
+      accentColor: '#E5C158',
+      frameColor: '#D4AF37',
+      frameStyle: 'ninguno',
+      fontFamily: 'cormorant',
+      imagePosX: 50,
+      imagePosY: 50,
+      overlayOpacity: 0.28,
+      imageContrast: 105,
+    },
+  },
+];
 
 export const QUOTE_CARD_DIMENSIONS: Record<
   QuoteCardFormat,

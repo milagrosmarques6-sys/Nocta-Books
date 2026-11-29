@@ -70,13 +70,17 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
       <div className="w-full max-w-md rounded-2xl border border-[#5C1624] bg-[#140F11] p-6 shadow-2xl">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2 text-[#D4AF37]">
             <Flag className="w-5 h-5" />
             <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
-              {targetType === 'comment' ? 'Denunciar Comentario' : 'Denuncia y Copyright'}
+              {targetTitle.startsWith('Sala En Vivo')
+                ? 'Reportar Sala En Vivo'
+                : targetType === 'comment'
+                  ? 'Denunciar Comentario'
+                  : 'Denuncia y Copyright'}
             </h3>
           </div>
           <button
@@ -123,7 +127,9 @@ export const ReportModal: React.FC<ReportModalProps> = ({
 
           {targetType === 'comment' && (
             <div className="rounded-xl border border-[#D4AF37]/35 bg-[#5C1624]/25 p-3 text-[11px] text-[#E3D8CA]">
-              Tu denuncia llegará al instante al Panel de Administración para proteger la convivencia y aplicar sanciones si corresponde.
+              {targetTitle.startsWith('Sala En Vivo')
+                ? 'Tu reporte sobre esta sala llegará al instante al equipo de moderación para revisar la transmisión y proteger a la comunidad.'
+                : 'Tu denuncia llegará al instante al Panel de Administración para proteger la convivencia y aplicar sanciones si corresponde.'}
             </div>
           )}
 

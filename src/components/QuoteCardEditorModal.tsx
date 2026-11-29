@@ -6,8 +6,11 @@ import {
   AlignRight,
   BookmarkPlus,
   Check,
+  Copy,
   Download,
+  ExternalLink,
   ImagePlus,
+  MessageCircle,
   Palette,
   RotateCcw,
   Share2,
@@ -27,6 +30,7 @@ import type {
   SavedQuoteCard,
 } from '../types';
 import {
+  AESTHETIC_QUOTE_BACKGROUNDS,
   bakeCoverImageForExport,
   compressImageFileToDataUrl,
   DEFAULT_QUOTE_CARD_DESIGN,
@@ -94,11 +98,12 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       : { ...DEFAULT_QUOTE_CARD_DESIGN },
   );
   const [history, setHistory] = useState<EditorSnapshot[]>([]);
-  const [activeTab, setActiveTab] = useState<'texto' | 'fondo' | 'plantillas' | 'imagen'>('texto');
+  const [activeTab, setActiveTab] = useState<'texto' | 'aesthetic' | 'fondo' | 'plantillas' | 'imagen'>('aesthetic');
   const [bakedExportBgUrl, setBakedExportBgUrl] = useState<string | null>(null);
-  const [exportingKind, setExportingKind] = useState<'png' | 'jpg' | 'share' | null>(null);
+  const [exportingKind, setExportingKind] = useState<'png' | 'jpg' | 'share' | 'whatsapp' | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [savedConfirmed, setSavedConfirmed] = useState(false);
+  const [copiedCaption, setCopiedCaption] = useState(false);
 
   const previewContainerRef = useRef<HTMLDivElement>(null);
   const exportStageRef = useRef<HTMLDivElement>(null);
@@ -174,6 +179,134 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     }
   };
 
+  const renderFallbackQuoteCanvas = async (): Promise<HTMLCanvasElement> => {
+    const scale = dims.exportScale || 2;
+    const w = dims.width * scale;
+    const h = dims.height * scale;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return canvas;
+
+    ctx.scale(scale, scale);
+
+    // Background fill / gradient
+    ctx.fillStyle = design.backgroundColor || '#140F11';
+    ctx.fillRect(0, 0, dims.width, dims.height);
+
+    if (
+      (design.backgroundType === 'gradient' || design.backgroundType === 'template') &&
+      design.backgroundGradient
+    ) {
+      const hexMatches = design.backgroundGradient.match(/#[0-9a-fA-F]{3,8}/g);
+      if (hexMatches && hexMatches.length >= 2) {
+        const grad = ctx.createLinearGradient(0, 0, dims.width, dims.height);
+        grad.addColorStop(0, hexMatches[0]);
+        grad.addColorStop(0.55, hexMatches[1]);
+        grad.addColorStop(1, hexMatches[hexMatches.length - 1]);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, dims.width, dims.height);
+      }
+    } else if (design.backgroundType === 'image' && (bakedExportBgUrl || design.customImageUrl)) {
+      try {
+        const imgSrc = bakedExportBgUrl || design.customImageUrl || '';
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.crossOrigin = 'anonymous';
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error('bg load error'));
+          el.src = imgSrc;
+        });
+        ctx.drawImage(img, 0, 0, dims.width, dims.height);
+      } catch {
+        // Keep base background color if custom image fails to draw
+      }
+      if ((design.overlayOpacity ?? 0) > 0) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${design.overlayOpacity ?? 0.45})`;
+        ctx.fillRect(0, 0, dims.width, dims.height);
+      }
+    }
+
+    const pad = Number.isFinite(design.padding) ? design.padding : 34;
+    if (design.frameStyle !== 'ninguno') {
+      ctx.strokeStyle = design.frameColor || '#D4AF37';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(pad, pad, dims.width - pad * 2, dims.height - pad * 2);
+    }
+
+    const innerPad = pad + 22;
+    const maxTextW = dims.width - innerPad * 2;
+    ctx.fillStyle = design.accentColor || '#D4AF37';
+    ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText('NOCTABOOKS', innerPad, innerPad + 10);
+    ctx.textAlign = 'right';
+    ctx.fillText('☾', dims.width - innerPad, innerPad + 10);
+
+    // Quote text word-wrap
+    const fontStack = QUOTE_CARD_FONT_STACKS[design.fontFamily]?.stack ?? 'Lora, Georgia, serif';
+    const fontSize = Math.min(Number.isFinite(design.fontSize) ? design.fontSize : 20, 28);
+    ctx.fillStyle = design.textColor || '#F5EFE6';
+    ctx.font = `italic ${fontSize}px ${fontStack}`;
+    const words = `«${(quoteText.trim() || initialDraft.quoteText).trim()}»`.split(/\s+/);
+    const lines: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const test = current ? `${current} ${word}` : word;
+      if (ctx.measureText(test).width > maxTextW && current) {
+        lines.push(current);
+        current = word;
+      } else {
+        current = test;
+      }
+    }
+    if (current) lines.push(current);
+
+    const lh = fontSize * (design.lineHeight ?? 1.65);
+    const totalTextH = lines.length * lh;
+    const topBound = innerPad + 36;
+    const bottomBound = dims.height - innerPad - 60;
+    const startY =
+      design.verticalPosition === 'top'
+        ? topBound + fontSize
+        : design.verticalPosition === 'bottom'
+          ? Math.max(topBound + fontSize, bottomBound - totalTextH + fontSize)
+          : Math.max(topBound + fontSize, (topBound + bottomBound - totalTextH) / 2 + fontSize);
+
+    ctx.textAlign = design.textAlign || 'center';
+    const anchorX =
+      design.textAlign === 'left'
+        ? innerPad
+        : design.textAlign === 'right'
+          ? dims.width - innerPad
+          : dims.width / 2;
+
+    lines.forEach((line, idx) => {
+      const y = startY + idx * lh;
+      if (y < bottomBound) {
+        ctx.fillText(line, anchorX, y);
+      }
+    });
+
+    // Attribution footer
+    const footerY = dims.height - innerPad - 30;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = design.textColor || '#F5EFE6';
+    ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(initialDraft.novelTitle, innerPad, footerY);
+    if (design.showChapter && initialDraft.chapterTitle) {
+      ctx.fillStyle = design.accentColor || '#D4AF37';
+      ctx.font = '500 11px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(initialDraft.chapterTitle, innerPad, footerY + 15);
+    }
+    ctx.fillStyle = design.textColor || '#F5EFE6';
+    ctx.font = '400 11px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(`Por ${initialDraft.authorName}`, innerPad, footerY + (design.showChapter ? 30 : 16));
+
+    return canvas;
+  };
+
   const renderExportCanvas = async (): Promise<HTMLCanvasElement | null> => {
     try {
       if (document.fonts && document.fonts.ready) {
@@ -199,7 +332,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       await new Promise((r) => setTimeout(r, 40));
     }
 
-    if (!exportStageRef.current) return null;
+    if (!exportStageRef.current) return renderFallbackQuoteCanvas();
     try {
       const canvas = await html2canvas(exportStageRef.current, {
         scale: dims.exportScale,
@@ -208,8 +341,28 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
         backgroundColor: design.backgroundColor || '#0B090A',
         useCORS: true,
         logging: false,
+        onclone: (clonedDoc) => {
+          // Strip Tailwind v4 stylesheets using oklch/oklab color functions that html2canvas 1.4 cannot parse;
+          // QuoteCardCanvas uses 100% inline styles so export remains pixel-identical.
+          const styleEls = Array.from(clonedDoc.querySelectorAll('style, link[rel="stylesheet"]'));
+          for (const el of styleEls) {
+            if (el.tagName === 'STYLE') {
+              const txt = el.textContent || '';
+              if (txt.includes('oklch') || txt.includes('oklab') || txt.includes('color-mix')) {
+                el.remove();
+              }
+            } else if (el.tagName === 'LINK') {
+              const href = el.getAttribute('href') || '';
+              if (!href.includes('fonts.googleapis.com')) {
+                el.remove();
+              }
+            }
+          }
+        },
       });
       return canvas;
+    } catch {
+      return renderFallbackQuoteCanvas();
     } finally {
       setBakedExportBgUrl(null);
     }
@@ -224,20 +377,29 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       .replace(/(^-|-$)/g, '')
       .slice(0, 32) || 'cita';
 
+  const triggerCanvasDownload = (canvas: HTMLCanvasElement, ext: 'png' | 'jpg') => {
+    const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
+    const dataUrl = canvas.toDataURL(mime, ext === 'jpg' ? 0.94 : 1);
+    const link = document.createElement('a');
+    link.href = dataUrl;
+    link.download = `noctabooks-${safeSlug(initialDraft.novelTitle)}-${design.format.replace(':', 'x')}.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const buildShareCaption = () =>
+    `“${(quoteText.trim() || initialDraft.quoteText).trim()}”\n— ${initialDraft.novelTitle} (${initialDraft.authorName}) · Noctabooks`;
+
+  const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(buildShareCaption())}`;
+
   const handleDownload = async (ext: 'png' | 'jpg') => {
     setExportingKind(ext);
     setFeedbackMsg(null);
     try {
       const canvas = await renderExportCanvas();
       if (!canvas) throw new Error('No se pudo preparar el lienzo de exportación.');
-      const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
-      const dataUrl = canvas.toDataURL(mime, ext === 'jpg' ? 0.94 : 1);
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `noctabooks-${safeSlug(initialDraft.novelTitle)}-${design.format.replace(':', 'x')}.${ext}`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      triggerCanvasDownload(canvas, ext);
       setFeedbackMsg(`Tarjeta descargada en ${ext.toUpperCase()} (${dims.width * dims.exportScale}×${dims.height * dims.exportScale}px).`);
     } catch {
       setFeedbackMsg('No se pudo generar la imagen. Intentá nuevamente.');
@@ -246,8 +408,8 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     }
   };
 
-  const handleNativeShare = async () => {
-    setExportingKind('share');
+  const handleNativeShare = async (mode: 'share' | 'whatsapp' = 'share') => {
+    setExportingKind(mode);
     setFeedbackMsg(null);
     try {
       const canvas = await renderExportCanvas();
@@ -271,23 +433,46 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
         await nav.share({
           files: [file],
           title: `${initialDraft.novelTitle} — ${initialDraft.authorName}`,
+          text: buildShareCaption(),
         });
-        setFeedbackMsg('Imagen compartida desde tu dispositivo.');
+        setFeedbackMsg('Tarjeta lista y compartida desde tu dispositivo.');
       } else {
+        triggerCanvasDownload(canvas, 'png');
         setFeedbackMsg(
-          'Tu navegador no admite compartir archivos directo; usá Descargar PNG o JPG.',
+          mode === 'whatsapp'
+            ? 'Tarjeta descargada en PNG. Subila a tu Estado de WhatsApp o Historia, o tocá "Abrir WhatsApp" para enviar la cita.'
+            : 'Tarjeta descargada en PNG lista para subir a Historias, Estados de WhatsApp u otras apps.',
         );
       }
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') {
         setFeedbackMsg(null);
       } else {
-        setFeedbackMsg(
-          'No se pudo abrir el menú de compartir. Usá Descargar PNG o JPG.',
-        );
+        try {
+          const fallbackCanvas = await renderFallbackQuoteCanvas();
+          triggerCanvasDownload(fallbackCanvas, 'png');
+          setFeedbackMsg(
+            'Tarjeta descargada en PNG para compartir en WhatsApp, Instagram Stories u otras apps.',
+          );
+        } catch {
+          setFeedbackMsg(
+            'No se pudo abrir el menú de compartir. Usá Descargar PNG o JPG.',
+          );
+        }
       }
     } finally {
       setExportingKind(null);
+    }
+  };
+
+  const handleCopyCaption = async () => {
+    try {
+      await navigator.clipboard.writeText(buildShareCaption());
+      setCopiedCaption(true);
+      setTimeout(() => setCopiedCaption(false), 2000);
+      setFeedbackMsg('Cita con atribución copiada al portapapeles.');
+    } catch {
+      setFeedbackMsg('No se pudo copiar automáticamente.');
     }
   };
 
@@ -317,24 +502,24 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       aria-modal="true"
       aria-label="Editor Visual de Citas y Fragmentos"
     >
-      <div className="w-full max-w-6xl rounded-2xl border border-[#D4AF37]/40 bg-[#140F11] text-[#F5EFE6] shadow-2xl overflow-hidden flex flex-col max-h-[95vh]">
+      <div className="w-full max-w-6xl rounded-2xl border border-[#D4AF37]/40 bg-[#140F11] text-[#F5EFE6] shadow-2xl overflow-hidden flex flex-col max-h-[94vh]">
         {/* Header Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-[#3B161E] bg-[#0B090A]">
-          <div>
-            <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-[#3B161E] bg-[#0B090A]">
+          <div className="min-w-0">
+            <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold truncate">
               Editor Visual de Citas · 100 % en tu navegador
             </p>
-            <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6]">
+            <h3 className="font-display text-xl sm:text-3xl font-semibold text-[#F5EFE6] truncate">
               Crear Tarjeta / Cita
             </h3>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleUndo}
               disabled={history.length === 0}
-              className="flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37] disabled:opacity-40"
+              className="flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 sm:px-3 py-2 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37] disabled:opacity-40 min-h-[38px]"
             >
               <Undo2 className="w-3.5 h-3.5 text-[#D4AF37]" />
               <span>Deshacer</span>
@@ -343,16 +528,17 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
             <button
               type="button"
               onClick={handleResetDesign}
-              className="flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37]"
+              className="flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 sm:px-3 py-2 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37] min-h-[38px]"
             >
               <RotateCcw className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Restablecer diseño</span>
+              <span className="hidden sm:inline">Restablecer diseño</span>
+              <span className="sm:hidden">Restablecer</span>
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-lg border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:text-[#F5EFE6]"
+              className="p-2 rounded-lg border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:text-[#F5EFE6] min-h-[38px] min-w-[38px] flex items-center justify-center"
               aria-label="Cerrar editor de citas"
             >
               <X className="w-4 h-4" />
@@ -361,27 +547,30 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
         </div>
 
         {/* Main Split Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 lg:grid-cols-12">
+        <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-12">
           {/* Left: Live Preview & Format/Export Bar */}
-          <div className="lg:col-span-6 border-b lg:border-b-0 lg:border-r border-[#3B161E] bg-[#0B090A] p-4 sm:p-6 flex flex-col justify-between gap-4">
+          <div className="shrink-0 lg:col-span-6 lg:h-full lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-[#3B161E] bg-[#0B090A] p-4 sm:p-6 flex flex-col justify-between gap-4">
             {/* Format Switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11px] uppercase tracking-wider text-[#C9BFAF]">
-                Vista previa en vivo · {dims.label}
-              </span>
-              <div className="inline-flex rounded-xl border border-[#3B161E] bg-[#140F11] p-1 gap-1">
+            <div className="shrink-0 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] uppercase tracking-wider text-[#C9BFAF]">
+                  Formato de salida
+                </span>
+                <span className="text-[11px] font-medium text-[#D4AF37]">{dims.label}</span>
+              </div>
+              <div className="flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] p-1.5 overflow-x-auto no-scrollbar">
                 {FORMAT_OPTIONS.map((fmt) => (
                   <button
                     key={fmt}
                     type="button"
                     onClick={() => updateDesign({ format: fmt })}
-                    className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    className={`rounded-lg px-3 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
                       design.format === fmt
                         ? 'bg-[#5C1624] text-[#D4AF37] border border-[#D4AF37]/50'
                         : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                     }`}
                   >
-                    {QUOTE_CARD_DIMENSIONS[fmt].label}
+                    {fmt === '9:16' ? 'Historia / Estado (9:16)' : QUOTE_CARD_DIMENSIONS[fmt].label}
                   </button>
                 ))}
               </div>
@@ -439,7 +628,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   type="button"
                   disabled={exportingKind !== null}
                   onClick={() => handleDownload('png')}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-50"
+                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-50 min-h-[40px]"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>{exportingKind === 'png' ? 'Exportando...' : 'PNG'}</span>
@@ -449,7 +638,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   type="button"
                   disabled={exportingKind !== null}
                   onClick={() => handleDownload('jpg')}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-2.5 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-50"
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-2.5 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-50 min-h-[40px]"
                 >
                   <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
                   <span>{exportingKind === 'jpg' ? 'Exportando...' : 'JPG'}</span>
@@ -458,17 +647,18 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                 <button
                   type="button"
                   disabled={exportingKind !== null}
-                  onClick={handleNativeShare}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] px-3 py-2.5 text-xs font-semibold text-[#E3D8CA] hover:border-[#D4AF37] disabled:opacity-50"
+                  onClick={() => handleNativeShare('share')}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/45 bg-[#140F11] px-3 py-2.5 text-xs font-semibold text-[#E3D8CA] hover:border-[#D4AF37] disabled:opacity-50 min-h-[40px]"
+                  title="Compartir imagen en Historias de Instagram, WhatsApp u otras apps"
                 >
                   <Share2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>{exportingKind === 'share' ? 'Preparando...' : 'Compartir'}</span>
+                  <span>{exportingKind === 'share' ? 'Preparando...' : 'Compartir Apps'}</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleSaveToLibrary}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors min-h-[40px] ${
                     savedConfirmed
                       ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-300'
                       : 'border-[#D4AF37]/60 bg-[#0B090A] text-[#D4AF37] hover:bg-[#5C1624] hover:text-[#F5EFE6]'
@@ -482,14 +672,56 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   <span>{savedConfirmed ? 'Guardada' : 'Mis Tarjetas'}</span>
                 </button>
               </div>
+
+              {/* Accesos directos para Historias y Estados de WhatsApp */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={exportingKind !== null}
+                  onClick={() => handleNativeShare('whatsapp')}
+                  className="flex-1 min-w-[165px] flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-950/35 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-900/45 disabled:opacity-50 min-h-[40px]"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>
+                    {exportingKind === 'whatsapp'
+                      ? 'Preparando...'
+                      : 'Estado WhatsApp / Historia'}
+                  </span>
+                </button>
+
+                <a
+                  href={whatsappShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37] hover:text-[#D4AF37] min-h-[40px]"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>Abrir WhatsApp</span>
+                </a>
+
+                <button
+                  type="button"
+                  onClick={handleCopyCaption}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37] min-h-[40px]"
+                  title="Copiar cita con atribución de obra y autoría"
+                >
+                  {copiedCaption ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  )}
+                  <span>{copiedCaption ? 'Copiada' : 'Copiar texto'}</span>
+                </button>
+              </div>
             </div>
           </div>
 
           {/* Right: Visual Controls Panel */}
-          <div className="lg:col-span-6 p-4 sm:p-6 flex flex-col gap-4 overflow-y-auto max-h-[65vh] lg:max-h-[82vh]">
-            {/* Control Category Tabs */}
-            <div className="grid grid-cols-4 gap-1.5 rounded-xl border border-[#3B161E] bg-[#0B090A] p-1">
+          <div className="shrink-0 lg:col-span-6 lg:h-full lg:overflow-y-auto p-4 sm:p-6 flex flex-col gap-4">
+            {/* Control Category Tabs (horizontal scroll safe, zero overlap) */}
+            <div className="shrink-0 flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#0B090A] p-1.5 overflow-x-auto no-scrollbar">
               {[
+                { id: 'aesthetic', label: 'Aesthetic', icon: Sparkles },
                 { id: 'texto', label: 'Texto', icon: Type },
                 { id: 'fondo', label: 'Colores', icon: Palette },
                 { id: 'plantillas', label: 'Géneros', icon: Sparkles },
@@ -502,18 +734,103 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTab(tab.id as typeof activeTab)}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-2 text-xs font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[38px] ${
                       active
                         ? 'bg-[#5C1624] text-[#D4AF37] border border-[#D4AF37]/40'
                         : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{tab.label}</span>
                   </button>
                 );
               })}
             </div>
+
+            {/* TAB 0: Fondos Aesthetic Ilustrados (100% internos y offline) */}
+            {activeTab === 'aesthetic' && (
+              <div className="space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-[#D4AF37]">
+                      Fondos Aesthetic e Ilustraciones ({AESTHETIC_QUOTE_BACKGROUNDS.length})
+                    </p>
+                    <p className="text-[11px] text-[#C9BFAF]">
+                      Galería interna lista para descargar y compartir en Historias, Estados de WhatsApp y redes.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {AESTHETIC_QUOTE_BACKGROUNDS.map((bg) => {
+                    const active =
+                      design.backgroundType === 'image' &&
+                      (design.templateId === bg.id || design.customImageUrl === bg.imageUrl);
+                    return (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        onClick={() => {
+                          updateDesign(bg.patch);
+                          setFeedbackMsg(`Fondo aesthetic «${bg.name}» aplicado con alto contraste.`);
+                        }}
+                        className={`group rounded-xl border p-2 text-left transition-all flex items-center gap-3 ${
+                          active
+                            ? 'border-[#D4AF37] bg-[#5C1624]/55 ring-1 ring-[#D4AF37]'
+                            : 'border-[#3B161E] bg-[#0B090A] hover:border-[#D4AF37]/60'
+                        }`}
+                      >
+                        <div className="relative w-16 h-20 rounded-lg overflow-hidden shrink-0 border border-[#D4AF37]/30 bg-[#140F11]">
+                          <img
+                            src={bg.imageUrl}
+                            alt={bg.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="font-semibold text-[#F5EFE6] text-xs leading-snug">
+                            {bg.name}
+                          </p>
+                          <p className="text-[11px] text-[#A89A8E] leading-relaxed">
+                            {bg.subtitle}
+                          </p>
+                          {active && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#D4AF37]">
+                              <Check className="w-3 h-3" />
+                              Seleccionado
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {design.backgroundType === 'image' && design.customImageUrl && (
+                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between text-[11px] text-[#C9BFAF]">
+                      <span>Contraste y oscurecimiento sobre el fondo</span>
+                      <span className="font-mono-tabular text-[#D4AF37]">
+                        {Math.round(design.overlayOpacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0.15"
+                      max="0.80"
+                      step="0.05"
+                      value={design.overlayOpacity}
+                      onChange={(e) =>
+                        updateDesign({ overlayOpacity: Number(e.target.value) }, false)
+                      }
+                      onMouseDown={pushHistorySnapshot}
+                      onTouchStart={pushHistorySnapshot}
+                      className="w-full accent-[#D4AF37]"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* TAB 1: Texto y diseño */}
             {activeTab === 'texto' && (

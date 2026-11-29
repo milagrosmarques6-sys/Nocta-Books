@@ -1,10 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   Award,
   BookOpen,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   Crown,
@@ -23,6 +25,8 @@ import {
   ShieldCheck,
   Shuffle,
   Sparkles,
+  Tag,
+  User,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -44,10 +48,22 @@ import {
 
 const CATEGORIES: NovelCategory[] = [
   'Todas',
-  'Fantasía',
-  'Dark Romance',
-  'Thriller',
   'Romance',
+  'Dark Romance',
+  'Fantasía',
+  'Thriller',
+  'Misterio',
+  'Paranormal',
+  'Terror',
+  '+18',
+  'Poesía',
+];
+
+const SHELF_GENRES: Array<Exclude<NovelCategory, 'Todas'>> = [
+  'Dark Romance',
+  'Romance',
+  'Fantasía',
+  'Thriller',
   'Misterio',
   'Paranormal',
   'Terror',
@@ -156,6 +172,10 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     }
   };
   const [selectedCategory, setSelectedCategory] = useState<NovelCategory>('Todas');
+  const [isOpen, setIsOpen] = useState(false);
+  const [activeShelfGenres, setActiveShelfGenres] = useState<
+    Array<Exclude<NovelCategory, 'Todas'>>
+  >([]);
   const [awardPeriod, setAwardPeriod] = useState<'mensual' | 'anual'>('mensual');
   const [awardGenre, setAwardGenre] = useState<Exclude<NovelCategory, 'Todas'>>('Dark Romance');
   const [showFounderModal, setShowFounderModal] = useState(false);
@@ -172,6 +192,28 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     'none' | 'founders' | 'awards' | 'lists'
   >('none');
   const [openCardMenuId, setOpenCardMenuId] = useState<string | null>(null);
+  const [showSearchSuggestions, setShowSearchSuggestions] = useState(false);
+  const [highlightedSuggestionIdx, setHighlightedSuggestionIdx] = useState(-1);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handlePointerDownOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (
+        searchContainerRef.current &&
+        target &&
+        !searchContainerRef.current.contains(target)
+      ) {
+        setShowSearchSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDownOutside);
+    document.addEventListener('touchstart', handlePointerDownOutside);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDownOutside);
+      document.removeEventListener('touchstart', handlePointerDownOutside);
+    };
+  }, []);
 
   const visibleNovels = useMemo(
     () => novels.filter((n) => !n.copyrightHidden),
@@ -280,6 +322,31 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     [filteredNovels],
   );
 
+  const scopedFilteredNovels = useMemo(() => {
+    if (catalogScope === 'originals') return originalNovels;
+    if (catalogScope === 'classics') return publicDomainNovels;
+    return filteredNovels;
+  }, [catalogScope, filteredNovels, originalNovels, publicDomainNovels]);
+
+  const genreShelves = useMemo(() => {
+    if (selectedCategory !== 'Todas') return [];
+    return SHELF_GENRES.map((genre) => ({
+      genre,
+      books: scopedFilteredNovels.filter((n) => novelMatchesCategory(n, genre)),
+    })).filter((row) => row.books.length > 0);
+  }, [selectedCategory, scopedFilteredNovels]);
+
+  const visibleGenreShelves = useMemo(() => {
+    if (activeShelfGenres.length === 0) return genreShelves;
+    return genreShelves.filter((row) => activeShelfGenres.includes(row.genre));
+  }, [genreShelves, activeShelfGenres]);
+
+  const toggleShelfGenre = (genre: Exclude<NovelCategory, 'Todas'>) => {
+    setActiveShelfGenres((prev) =>
+      prev.includes(genre) ? prev.filter((g) => g !== genre) : [...prev, genre],
+    );
+  };
+
   // Featured Spotlight (top featured novel)
   const featuredSpotlight = useMemo(() => {
     const originals = visibleNovels.filter((n) => !n.isPublicDomain);
@@ -293,6 +360,94 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   }, [visibleNovels]);
 
   const hasActiveFilter = selectedCategory !== 'Todas' || search.trim().length > 0;
+
+  const predictiveSuggestions = useMemo(() => {
+    const q = normalizeSearchText(search);
+    if (!q) {
+      return {
+        genres: [] as Array<{ genre: Exclude<NovelCategory, 'Todas'>; count: number }>,
+        authors: [] as Array<{ name: string; count: number }>,
+        novels: [] as Novel[],
+      };
+    }
+
+    const genres = SHELF_GENRES.filter(
+      (g) => normalizeSearchText(g).includes(q) && (categoryCounts[g] ?? 0) > 0,
+    )
+      .slice(0, 4)
+      .map((genre) => ({ genre, count: categoryCounts[genre] ?? 0 }));
+
+    const authorMap = new Map<string, number>();
+    for (const n of visibleNovels) {
+      const names = [n.authorName, ...(n.coAuthorName ? [n.coAuthorName] : [])];
+      for (const rawName of names) {
+        const cleanName = rawName.trim();
+        if (!cleanName) continue;
+        if (normalizeSearchText(cleanName).includes(q)) {
+          authorMap.set(cleanName, (authorMap.get(cleanName) ?? 0) + 1);
+        }
+      }
+    }
+    const authors = Array.from(authorMap.entries())
+      .slice(0, 4)
+      .map(([name, count]) => ({ name, count }));
+
+    const matchedNovels = visibleNovels
+      .filter((n) => {
+        return (
+          normalizeSearchText(n.title).includes(q) ||
+          normalizeSearchText(n.authorName).includes(q) ||
+          (n.coAuthorName ? normalizeSearchText(n.coAuthorName).includes(q) : false) ||
+          (n.tropes ?? []).some((t) => normalizeSearchText(t).includes(q)) ||
+          getNovelCategories(n).some((c) => normalizeSearchText(c).includes(q))
+        );
+      })
+      .sort((a, b) => {
+        const aTitle = normalizeSearchText(a.title).startsWith(q) ? 1 : 0;
+        const bTitle = normalizeSearchText(b.title).startsWith(q) ? 1 : 0;
+        if (aTitle !== bTitle) return bTitle - aTitle;
+        return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured));
+      })
+      .slice(0, 5);
+
+    return { genres, authors, novels: matchedNovels };
+  }, [search, visibleNovels, categoryCounts]);
+
+  type PredictiveOption =
+    | { kind: 'novel'; novel: Novel }
+    | { kind: 'author'; name: string }
+    | { kind: 'genre'; genre: Exclude<NovelCategory, 'Todas'> };
+
+  const flatPredictiveOptions = useMemo<PredictiveOption[]>(() => {
+    return [
+      ...predictiveSuggestions.novels.map((novel) => ({ kind: 'novel' as const, novel })),
+      ...predictiveSuggestions.authors.map((a) => ({ kind: 'author' as const, name: a.name })),
+      ...predictiveSuggestions.genres.map((g) => ({ kind: 'genre' as const, genre: g.genre })),
+    ];
+  }, [predictiveSuggestions]);
+
+  useEffect(() => {
+    setHighlightedSuggestionIdx(-1);
+  }, [search]);
+
+  const handleSelectPredictiveOption = (option: PredictiveOption) => {
+    if (option.kind === 'novel') {
+      setShowSearchSuggestions(false);
+      handleSelectNovelToRead(option.novel, bookmarks[option.novel.id]?.chapterIndex ?? 0);
+      return;
+    }
+    if (option.kind === 'author') {
+      setSelectedCategory('Todas');
+      setActiveShelfGenres([]);
+      setSearch(option.name);
+      setShowSearchSuggestions(false);
+      return;
+    }
+    setSelectedCategory(option.genre);
+    setActiveShelfGenres([]);
+    setSearch('');
+    setShowSearchSuggestions(false);
+  };
   const publicLists = useMemo(
     () => readingLists.filter((l) => l.isPublic),
     [readingLists],
@@ -502,6 +657,150 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     );
   };
 
+  const renderShelfCard = (novel: Novel, rowGenre: string) => {
+    const isClassic = Boolean(novel.isPublicDomain);
+    const savedMark = bookmarks[novel.id];
+    const novelReviews = reviews.filter((r) => r.novelId === novel.id);
+    const isOffline = downloadedNovelIds.includes(novel.id);
+    const cardMenuKey = `${rowGenre}__${novel.id}`;
+    const menuOpen = openCardMenuId === cardMenuKey;
+
+    return (
+      <article
+        key={cardMenuKey}
+        className={`w-[268px] sm:w-[300px] shrink-0 snap-start rounded-2xl border bg-[#140F11] overflow-hidden flex flex-col transition-colors ${
+          isClassic
+            ? 'border-[#3B161E] hover:border-[#D4AF37]/45'
+            : 'border-[#D4AF37]/35 hover:border-[#D4AF37]/75'
+        }`}
+      >
+        <div className="h-44 sm:h-48 w-full bg-[#1B0D12] relative overflow-hidden">
+          <img
+            src={resolveSafeCoverUrl(
+              novel.coverUrl,
+              novel.title,
+              novel.authorName,
+              novel.category,
+            )}
+            alt={`Portada de ${novel.title}`}
+            referrerPolicy="no-referrer"
+            onError={(e) => handleImgFallback(e, getLocalCoverFallback(novel.category))}
+            className="w-full h-full object-cover"
+          />
+        </div>
+
+        <div className="p-4 flex-1 flex flex-col justify-between gap-3 min-w-0">
+          <div>
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#D4AF37] mb-1">
+              <span>{isClassic ? 'Clásico' : novel.isFeatured ? 'Destacada' : novel.category}</span>
+              {novel.isAdult && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>+18</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular">{novel.chapters.length} cap.</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-tabular">★ {novel.rating.toFixed(1).replace('.', ',')}</span>
+            </div>
+
+            <h4 className="font-display text-xl font-semibold text-[#F5EFE6] leading-snug line-clamp-1">
+              {novel.title}
+            </h4>
+
+            <p className="text-[11px] text-[#C9BFAF] mt-0.5 truncate">
+              {novel.authorName}
+              {novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}
+            </p>
+
+            <p className="mt-2 text-xs leading-relaxed text-[#A89A8E] line-clamp-2">
+              {novel.synopsis}
+            </p>
+          </div>
+
+          <div className="pt-2.5 border-t border-[#251116] space-y-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleSelectNovelToRead(novel, savedMark?.chapterIndex ?? 0)}
+                className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors whitespace-nowrap min-h-[38px]"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
+                  {!isAuthenticated
+                    ? 'Sinopsis'
+                    : savedMark
+                      ? `Cap. ${savedMark.chapterIndex + 1}`
+                      : 'Leer'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenCharacterStudio(novel.id)}
+                className="p-2 rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] text-[#F5EFE6] hover:bg-[#701B2D] min-h-[38px] min-w-[38px] flex items-center justify-center shrink-0"
+                title="Árbol de personajes"
+                aria-label={`Personajes de ${novel.title}`}
+              >
+                <GitFork className="w-3.5 h-3.5 text-[#D4AF37]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenReviews(novel)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-[11px] text-[#C9BFAF] hover:border-[#D4AF37]/50 min-h-[38px] shrink-0"
+                title={`Reseñas (${novelReviews.length})`}
+              >
+                <MessageSquareQuote className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span className="font-mono-tabular">{novelReviews.length}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setOpenCardMenuId(menuOpen ? null : cardMenuKey)}
+                aria-expanded={menuOpen}
+                aria-label="Más opciones"
+                className={`p-2 rounded-lg border min-h-[38px] min-w-[38px] flex items-center justify-center shrink-0 ${
+                  menuOpen || isOffline
+                    ? 'border-[#D4AF37]/50 bg-[#1B1014] text-[#D4AF37]'
+                    : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+            </div>
+
+            {menuOpen && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onDownloadOffline(novel)}
+                  className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium min-h-[34px] ${
+                    isOffline
+                      ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-300'
+                      : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                  }`}
+                >
+                  {isOffline ? <Check className="w-3 h-3" /> : <Download className="w-3 h-3 text-[#D4AF37]" />}
+                  <span>{isOffline ? 'Offline listo' : 'Offline'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onReportNovel(novel.id, novel.title)}
+                  className="flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-[11px] text-[#9C8D80] hover:text-red-400 min-h-[34px]"
+                >
+                  <Flag className="w-3 h-3" />
+                  <span>Denunciar</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="space-y-8 pb-8">
       {/* Franja compacta de racha nocturna + acceso rápido creador/a */}
@@ -559,52 +858,294 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             </h2>
             <p className="text-xs text-[#C9BFAF] mt-0.5 font-mono-tabular">
               {filteredNovels.length === visibleNovels.length
-                ? `${visibleNovels.length} ${visibleNovels.length === 1 ? 'obra disponible' : 'obras disponibles'}`
-                : `${filteredNovels.length} de ${visibleNovels.length} obras · ${selectedCategory}`}
+                ? `${visibleNovels.length} ${visibleNovels.length === 1 ? 'obra disponible' : 'obras disponibles'} · Por género`
+                : `${filteredNovels.length} de ${visibleNovels.length} obras · ${selectedCategory === 'Todas' ? 'Todos' : selectedCategory}`}
             </p>
           </div>
 
-          <div className="relative w-full lg:w-96">
-            <Search className="w-4 h-4 text-[#D4AF37] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div ref={searchContainerRef} className="relative w-full lg:w-[26rem]">
+            <Search className="w-4 h-4 text-[#D4AF37] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none z-10" />
             <input
               type="search"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar título, autor/a o trope..."
-              aria-label="Buscar novelas por título o autor"
+              role="combobox"
+              aria-expanded={showSearchSuggestions && search.trim().length > 0}
+              aria-autocomplete="list"
+              aria-controls="explore-predictive-suggestions"
+              onFocus={() => {
+                if (search.trim().length > 0) setShowSearchSuggestions(true);
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearch(next);
+                setShowSearchSuggestions(next.trim().length > 0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setShowSearchSuggestions(false);
+                  return;
+                }
+                if (!showSearchSuggestions || flatPredictiveOptions.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setHighlightedSuggestionIdx((prev) =>
+                    prev < flatPredictiveOptions.length - 1 ? prev + 1 : 0,
+                  );
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setHighlightedSuggestionIdx((prev) =>
+                    prev > 0 ? prev - 1 : flatPredictiveOptions.length - 1,
+                  );
+                } else if (e.key === 'Enter' && highlightedSuggestionIdx >= 0) {
+                  e.preventDefault();
+                  const chosen = flatPredictiveOptions[highlightedSuggestionIdx];
+                  if (chosen) handleSelectPredictiveOption(chosen);
+                }
+              }}
+              placeholder="Buscar novela, autor/a, género o trope..."
+              aria-label="Buscar novelas, autores y géneros"
               className="w-full rounded-xl border border-[#3B161E] bg-[#140F11] pl-10 pr-10 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6D64] focus:border-[#D4AF37] focus:outline-none min-h-[44px]"
             />
             {search.trim().length > 0 && (
               <button
                 type="button"
-                onClick={() => setSearch('')}
+                onClick={() => {
+                  setSearch('');
+                  setShowSearchSuggestions(false);
+                }}
                 aria-label="Limpiar búsqueda"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#9C8D80] hover:text-[#F5EFE6]"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#9C8D80] hover:text-[#F5EFE6] z-10"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
+
+            <AnimatePresence>
+              {showSearchSuggestions && search.trim().length > 0 && (
+                <motion.div
+                  id="explore-predictive-suggestions"
+                  role="listbox"
+                  aria-label="Sugerencias de búsqueda"
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                  className="absolute left-0 right-0 top-full mt-2 z-40 rounded-2xl border border-[#D4AF37]/45 bg-[#120D0F]/98 backdrop-blur-md shadow-2xl overflow-hidden max-h-[65vh] overflow-y-auto"
+                >
+                  {flatPredictiveOptions.length === 0 ? (
+                    <div className="px-4 py-4 text-xs text-[#C9BFAF] text-center">
+                      No encontramos sugerencias para{' '}
+                      <strong className="text-[#F5EFE6]">«{search.trim()}»</strong>.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#251116]">
+                      {/* Sugerencias de Novelas */}
+                      {predictiveSuggestions.novels.length > 0 && (
+                        <div className="p-2">
+                          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-[#D4AF37]">
+                            Novelas
+                          </p>
+                          <div className="space-y-0.5">
+                            {predictiveSuggestions.novels.map((novel, idx) => {
+                              const flatIdx = idx;
+                              const isHighlighted = highlightedSuggestionIdx === flatIdx;
+                              return (
+                                <button
+                                  key={`sug_novel_${novel.id}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isHighlighted}
+                                  onClick={() =>
+                                    handleSelectPredictiveOption({ kind: 'novel', novel })
+                                  }
+                                  className={`w-full flex items-center gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                                    isHighlighted
+                                      ? 'bg-[#5C1624] text-[#F5EFE6]'
+                                      : 'hover:bg-[#1B1014] text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <img
+                                    src={resolveSafeCoverUrl(
+                                      novel.coverUrl,
+                                      novel.title,
+                                      novel.authorName,
+                                      novel.category,
+                                    )}
+                                    alt=""
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) =>
+                                      handleImgFallback(e, getLocalCoverFallback(novel.category))
+                                    }
+                                    className="w-8 h-11 rounded object-cover border border-[#3B161E] shrink-0"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-xs font-semibold text-[#F5EFE6] truncate">
+                                      {novel.title}
+                                    </p>
+                                    <p className="text-[11px] text-[#C9BFAF] truncate">
+                                      {novel.authorName}
+                                      {novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''} ·{' '}
+                                      <span className="text-[#D4AF37]">{novel.category}</span>
+                                    </p>
+                                  </div>
+                                  <BookOpen className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Sugerencias de Autores */}
+                      {predictiveSuggestions.authors.length > 0 && (
+                        <div className="p-2">
+                          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-[#D4AF37]">
+                            Autores y Autoras
+                          </p>
+                          <div className="space-y-0.5">
+                            {predictiveSuggestions.authors.map((author, idx) => {
+                              const flatIdx = predictiveSuggestions.novels.length + idx;
+                              const isHighlighted = highlightedSuggestionIdx === flatIdx;
+                              return (
+                                <button
+                                  key={`sug_author_${author.name}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isHighlighted}
+                                  onClick={() =>
+                                    handleSelectPredictiveOption({
+                                      kind: 'author',
+                                      name: author.name,
+                                    })
+                                  }
+                                  className={`w-full flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                                    isHighlighted
+                                      ? 'bg-[#5C1624] text-[#F5EFE6]'
+                                      : 'hover:bg-[#1B1014] text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <User className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                                    <span className="text-xs font-medium truncate">
+                                      {author.name}
+                                    </span>
+                                  </span>
+                                  <span className="text-[11px] font-mono-tabular text-[#9C8D80] shrink-0">
+                                    {author.count} {author.count === 1 ? 'obra' : 'obras'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Sugerencias de Géneros */}
+                      {predictiveSuggestions.genres.length > 0 && (
+                        <div className="p-2">
+                          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-[#D4AF37]">
+                            Géneros
+                          </p>
+                          <div className="space-y-0.5">
+                            {predictiveSuggestions.genres.map((item, idx) => {
+                              const flatIdx =
+                                predictiveSuggestions.novels.length +
+                                predictiveSuggestions.authors.length +
+                                idx;
+                              const isHighlighted = highlightedSuggestionIdx === flatIdx;
+                              return (
+                                <button
+                                  key={`sug_genre_${item.genre}`}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isHighlighted}
+                                  onClick={() =>
+                                    handleSelectPredictiveOption({
+                                      kind: 'genre',
+                                      genre: item.genre,
+                                    })
+                                  }
+                                  className={`w-full flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                                    isHighlighted
+                                      ? 'bg-[#5C1624] text-[#F5EFE6]'
+                                      : 'hover:bg-[#1B1014] text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <Tag className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                                    <span className="text-xs font-medium truncate">
+                                      {item.genre}
+                                    </span>
+                                  </span>
+                                  <span className="text-[11px] font-mono-tabular text-[#D4AF37] shrink-0">
+                                    {item.count} {item.count === 1 ? 'libro' : 'libros'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="px-3 py-2 bg-[#0B090A]/80 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#9C8D80] font-mono-tabular">
+                          {filteredNovels.length}{' '}
+                          {filteredNovels.length === 1 ? 'resultado en vivo' : 'resultados en vivo'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowSearchSuggestions(false)}
+                          className="text-[11px] font-semibold text-[#D4AF37] hover:underline"
+                        >
+                          Ver resultados
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         </div>
 
-        {/* Categorías limpias en una sola fila deslizable */}
+        {/* Categorías limpias en una sola fila deslizable (Todos + géneros) */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
           {CATEGORIES.map((cat) => {
-            const active = selectedCategory === cat;
+            const isTodos = cat === 'Todas';
+            const active = isTodos
+              ? selectedCategory === 'Todas' && isOpen
+              : selectedCategory === cat;
             const count = categoryCounts[cat] ?? 0;
+            const displayLabel = isTodos ? 'Todos' : cat;
             return (
               <button
                 key={cat}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setSelectedCategory(cat)}
+                aria-expanded={isTodos ? isOpen : undefined}
+                onClick={() => {
+                  if (isTodos) {
+                    if (selectedCategory === 'Todas') {
+                      setIsOpen((prev) => !prev);
+                    } else {
+                      setSelectedCategory('Todas');
+                      setActiveShelfGenres([]);
+                      setIsOpen(true);
+                    }
+                  } else if (selectedCategory === cat) {
+                    setSelectedCategory('Todas');
+                    setIsOpen(false);
+                  } else {
+                    setSelectedCategory(cat);
+                  }
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[40px] ${
                   active
                     ? 'bg-[#D4AF37] text-[#0B090A] font-semibold'
                     : 'border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6]'
                 }`}
               >
-                <span>{cat}</span>
+                <span>{displayLabel}</span>
                 <span
                   className={`font-mono-tabular text-[11px] ${
                     active ? 'text-[#0B090A]/75' : 'text-[#8D7D72]'
@@ -612,21 +1153,29 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 >
                   {count}
                 </span>
+                {isTodos &&
+                  (isOpen && selectedCategory === 'Todas' ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  ))}
               </button>
             );
           })}
 
-          {hasActiveFilter && (
+          {(hasActiveFilter || isOpen) && (
             <button
               type="button"
               onClick={() => {
                 setSelectedCategory('Todas');
+                setActiveShelfGenres([]);
+                setIsOpen(false);
                 setSearch('');
               }}
               className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] px-3 py-2 text-xs font-medium text-[#F5EFE6] whitespace-nowrap shrink-0 min-h-[40px]"
             >
               <X className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Limpiar</span>
+              <span>{hasActiveFilter ? 'Limpiar' : 'Cerrar'}</span>
             </button>
           )}
         </div>
@@ -814,90 +1363,402 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           </div>
         ) : (
           <div className="space-y-6">
-            {/* Selector limpio de catálogo si hay originales y clásicos */}
-            {originalNovels.length > 0 && publicDomainNovels.length > 0 && (
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <div className="inline-flex items-center rounded-xl border border-[#3B161E] bg-[#140F11] p-1">
-                  {[
-                    { id: 'all', label: `Todo (${filteredNovels.length})` },
-                    { id: 'originals', label: `Originales (${originalNovels.length})` },
-                    { id: 'classics', label: `Clásicos (${publicDomainNovels.length})` },
-                  ].map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setCatalogScope(tab.id as 'all' | 'originals' | 'classics')}
-                      className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-                        catalogScope === tab.id
-                          ? 'bg-[#5C1624] text-[#D4AF37] font-semibold'
-                          : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Historias Originales */}
-            {(catalogScope === 'all' || catalogScope === 'originals') && originalNovels.length > 0 && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-                    <Crown className="w-4 h-4 fill-[#D4AF37]/25" />
-                    <span>Historias Originales · Comunidad y Fundadores</span>
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                  {originalNovels.map((novel) => renderNovelCard(novel, false))}
-                </div>
-              </div>
-            )}
-
-            {/* Clásicos de Dominio Público (compactos o desplegables cuando hay originales) */}
-            {(catalogScope === 'all' || catalogScope === 'classics') &&
-              publicDomainNovels.length > 0 && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
-                      <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>Clásicos de Dominio Público (Sin Copyright)</span>
+            {/* Vista "Todos": contenedor colapsable controlado por estado isOpen */}
+            {selectedCategory === 'Todas' ? (
+              <div className="rounded-2xl border border-[#3B161E] bg-[#140F11]/60 overflow-hidden">
+                {!search.trim() && (
+                  <button
+                    type="button"
+                    aria-expanded={isOpen}
+                    onClick={() => setIsOpen((prev) => !prev)}
+                    className={`w-full px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors min-h-[52px] ${
+                      isOpen
+                        ? 'border-b border-[#3B161E] bg-[#5C1624]/55 text-[#F5EFE6]'
+                        : 'bg-[#140F11] text-[#F5EFE6] hover:bg-[#1B1014]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
+                        Todos los géneros
+                      </p>
+                      <p className="text-xs text-[#C9BFAF] mt-0.5">
+                        {isOpen
+                          ? 'Tocá para ocultar la lista completa de filas por género'
+                          : `Tocá para explorar ${visibleNovels.length} obras ordenadas por género`}
+                      </p>
                     </div>
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#0B090A] px-3 py-1.5 text-xs font-semibold text-[#D4AF37] shrink-0 whitespace-nowrap">
+                      <span>{isOpen ? 'Ocultar géneros' : 'Abrir'}</span>
+                      {isOpen ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+                )}
 
-                    {!hasActiveFilter &&
-                      catalogScope === 'all' &&
-                      originalNovels.length > 0 && (
+                <AnimatePresence initial={false}>
+                  {(isOpen || search.trim().length > 0) && (
+                    <motion.div
+                      key="todos-collapsible-content"
+                      initial={{ opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={{ opacity: 0, height: 0 }}
+                      transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
+                      className="overflow-hidden"
+                    >
+                      <div className="p-4 sm:p-5 space-y-6">
+                    {/* Selector limpio de catálogo si hay originales y clásicos */}
+                    {originalNovels.length > 0 && publicDomainNovels.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="inline-flex items-center rounded-xl border border-[#3B161E] bg-[#140F11] p-1">
+                          {[
+                            { id: 'all', label: `Todo (${filteredNovels.length})` },
+                            { id: 'originals', label: `Originales (${originalNovels.length})` },
+                            { id: 'classics', label: `Clásicos (${publicDomainNovels.length})` },
+                          ].map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setCatalogScope(tab.id as 'all' | 'originals' | 'classics')}
+                              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                catalogScope === tab.id
+                                  ? 'bg-[#5C1624] text-[#D4AF37] font-semibold'
+                                  : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
                         <button
                           type="button"
-                          onClick={() => setShowAllClassics((prev) => !prev)}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/50 whitespace-nowrap"
+                          onClick={() => {
+                            setIsOpen(false);
+                            if (search.trim()) setSearch('');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-1.5 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/60 hover:text-[#D4AF37] whitespace-nowrap min-h-[36px]"
                         >
-                          <span>
-                            {showAllClassics
-                              ? 'Ocultar clásicos'
-                              : `Ver todos (${publicDomainNovels.length})`}
-                          </span>
-                          {showAllClassics ? (
-                            <ChevronUp className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          )}
+                          <ChevronUp className="w-3.5 h-3.5" />
+                          <span>Ocultar géneros</span>
                         </button>
-                      )}
-                  </div>
+                      </div>
+                    )}
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                    {(hasActiveFilter ||
-                    catalogScope === 'classics' ||
-                    originalNovels.length === 0 ||
-                    showAllClassics
-                      ? publicDomainNovels
-                      : publicDomainNovels.slice(0, 2)
-                    ).map((novel) => renderNovelCard(novel, true))}
+                    {genreShelves.length > 0 ? (
+                      <>
+                        <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] uppercase tracking-wider font-semibold text-[#D4AF37]">
+                              Filtrar filas en «Todos» por género
+                            </span>
+                            <div className="flex items-center gap-2.5">
+                              {activeShelfGenres.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveShelfGenres([])}
+                                  className="text-[11px] font-medium text-[#D4AF37] hover:underline"
+                                >
+                                  Mostrar todos ({genreShelves.length})
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsOpen(false);
+                                  if (search.trim()) setSearch('');
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-[11px] font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#D4AF37]"
+                              >
+                                <X className="w-3 h-3" />
+                                <span>Cerrar</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            role="group"
+                            aria-label="Etiquetas de género para filas de Todos"
+                            className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar"
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={activeShelfGenres.length === 0}
+                              onClick={() => setActiveShelfGenres([])}
+                              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+                                activeShelfGenres.length === 0
+                                  ? 'bg-[#D4AF37] text-[#0B090A] font-semibold'
+                                  : 'border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6]'
+                              }`}
+                            >
+                              <span>Todos los géneros</span>
+                              <span
+                                className={`font-mono-tabular text-[11px] ${
+                                  activeShelfGenres.length === 0 ? 'text-[#0B090A]/75' : 'text-[#8D7D72]'
+                                }`}
+                              >
+                                {genreShelves.length}
+                              </span>
+                            </button>
+
+                            {genreShelves.map(({ genre, books }) => {
+                              const isSelected = activeShelfGenres.includes(genre);
+                              return (
+                                <button
+                                  key={`shelf_tag_${genre}`}
+                                  type="button"
+                                  aria-pressed={isSelected}
+                                  onClick={() => toggleShelfGenre(genre)}
+                                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[36px] ${
+                                    isSelected
+                                      ? 'border border-[#D4AF37] bg-[#5C1624] text-[#D4AF37] font-semibold'
+                                      : 'border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <span>{genre}</span>
+                                  <span
+                                    className={`font-mono-tabular text-[11px] ${
+                                      isSelected ? 'text-[#D4AF37]' : 'text-[#8D7D72]'
+                                    }`}
+                                  >
+                                    {books.length}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <motion.div
+                          key={`${catalogScope}_${activeShelfGenres.join(',') || 'all'}`}
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                          className="space-y-7"
+                        >
+                          {visibleGenreShelves.length === 0 ? (
+                            <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-6 text-center space-y-2.5">
+                              <p className="text-xs text-[#C9BFAF]">
+                                No hay obras en los géneros seleccionados dentro de este filtro.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setActiveShelfGenres([])}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                              >
+                                Ver todos los géneros
+                              </button>
+                            </div>
+                          ) : (
+                            <AnimatePresence mode="popLayout" initial={false}>
+                              {visibleGenreShelves.map(({ genre, books }, idx) => (
+                                <motion.div
+                                  key={genre}
+                                  layout="position"
+                                  initial={{ opacity: 0, y: 12 }}
+                                  animate={{ opacity: 1, y: 0 }}
+                                  exit={{ opacity: 0, y: -8 }}
+                                  transition={{
+                                    duration: 0.24,
+                                    delay: Math.min(idx * 0.03, 0.15),
+                                    ease: [0.16, 1, 0.3, 1],
+                                  }}
+                                  className="space-y-3"
+                                >
+                                  <div className="flex items-center justify-between gap-3">
+                                    <div className="flex items-baseline gap-2 min-w-0">
+                                      <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6] truncate">
+                                        {genre}
+                                      </h3>
+                                      <span className="text-xs font-mono-tabular text-[#D4AF37] shrink-0">
+                                        · {books.length} {books.length === 1 ? 'obra' : 'obras'}
+                                      </span>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedCategory(genre)}
+                                      className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/60 whitespace-nowrap shrink-0 min-h-[36px]"
+                                    >
+                                      <span>Ver género</span>
+                                      <ChevronRight className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  <div className="flex items-stretch gap-4 overflow-x-auto pb-2 snap-x snap-mandatory no-scrollbar">
+                                    {books.map((novel) => renderShelfCard(novel, genre))}
+                                  </div>
+                                </motion.div>
+                              ))}
+                            </AnimatePresence>
+                          )}
+                        </motion.div>
+
+                        <div className="pt-2 flex justify-center border-t border-[#251116]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsOpen(false);
+                              if (search.trim()) setSearch('');
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/40 bg-[#140F11] px-4 py-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#5C1624] min-h-[40px]"
+                          >
+                            <ChevronUp className="w-4 h-4" />
+                            <span>Ocultar géneros</span>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-6 text-center space-y-2.5">
+                        <p className="text-xs text-[#C9BFAF]">
+                          No hay obras en este alcance del catálogo.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setCatalogScope('all')}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                        >
+                          Ver todo el catálogo
+                        </button>
+                      </div>
+                    )}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            ) : (
+              <motion.div
+                key={`genre_${selectedCategory}_${catalogScope}`}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                className="space-y-6"
+              >
+                {/* Selector limpio de catálogo si hay originales y clásicos */}
+                {originalNovels.length > 0 && publicDomainNovels.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <div className="inline-flex items-center rounded-xl border border-[#3B161E] bg-[#140F11] p-1">
+                      {[
+                        { id: 'all', label: `Todo (${filteredNovels.length})` },
+                        { id: 'originals', label: `Originales (${originalNovels.length})` },
+                        { id: 'classics', label: `Clásicos (${publicDomainNovels.length})` },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setCatalogScope(tab.id as 'all' | 'originals' | 'classics')}
+                          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                            catalogScope === tab.id
+                              ? 'bg-[#5C1624] text-[#D4AF37] font-semibold'
+                              : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Encabezado destacado del género seleccionado */}
+                <div className="rounded-xl border border-[#D4AF37]/40 bg-[#140F11] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-semibold uppercase tracking-wider text-[#D4AF37]">
+                      Género seleccionado: {selectedCategory}
+                    </span>
+                    <span className="text-[#9C8D80]" aria-hidden="true">·</span>
+                    <span className="font-mono-tabular text-[#C9BFAF]">
+                      {scopedFilteredNovels.length} {scopedFilteredNovels.length === 1 ? 'obra' : 'obras'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory('Todas');
+                        setIsOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-1.5 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/60 whitespace-nowrap"
+                    >
+                      <span>Ver todos los géneros</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory('Todas');
+                        setIsOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/60 hover:text-[#F5EFE6] whitespace-nowrap"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Cerrar</span>
+                    </button>
                   </div>
                 </div>
-              )}
+
+                {/* Historias Originales */}
+                {(catalogScope === 'all' || catalogScope === 'originals') && originalNovels.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
+                        <Crown className="w-4 h-4 fill-[#D4AF37]/25" />
+                        <span>Historias Originales · Comunidad y Fundadores</span>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                      {originalNovels.map((novel) => renderNovelCard(novel, false))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Clásicos de Dominio Público */}
+                {(catalogScope === 'all' || catalogScope === 'classics') &&
+                  publicDomainNovels.length > 0 && (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D4AF37]">
+                          <ShieldCheck className="w-4 h-4 shrink-0" />
+                          <span>Clásicos de Dominio Público (Sin Copyright)</span>
+                        </div>
+
+                        {!hasActiveFilter &&
+                          catalogScope === 'all' &&
+                          originalNovels.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllClassics((prev) => !prev)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/50 whitespace-nowrap"
+                            >
+                              <span>
+                                {showAllClassics
+                                  ? 'Ocultar clásicos'
+                                  : `Ver todos (${publicDomainNovels.length})`}
+                              </span>
+                              {showAllClassics ? (
+                                <ChevronUp className="w-3.5 h-3.5" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                        {(hasActiveFilter ||
+                        catalogScope === 'classics' ||
+                        originalNovels.length === 0 ||
+                        showAllClassics
+                          ? publicDomainNovels
+                          : publicDomainNovels.slice(0, 2)
+                        ).map((novel) => renderNovelCard(novel, true))}
+                      </div>
+                    </div>
+                  )}
+              </motion.div>
+            )}
           </div>
         )}
       </section>

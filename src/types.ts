@@ -1,4 +1,4 @@
-export type NavSection = 'inicio' | 'biblioteca' | 'escribir' | 'envivo' | 'perfil';
+export type NavSection = 'inicio' | 'biblioteca' | 'clubfans' | 'escribir' | 'envivo' | 'perfil';
 
 export type NovelCategory =
   | 'Todas'
@@ -39,7 +39,14 @@ export interface UserAccount {
   bio: string;
   role: string;
   createdAt: string;
-  themePreference?: 'obsidiana' | 'burdeos' | 'pergamino';
+  themePreference?:
+    | 'original'
+    | 'crema'
+    | 'borgona_suave'
+    | 'claro'
+    | 'obsidiana'
+    | 'burdeos'
+    | 'pergamino';
   notificationPreferences?: NotificationPreferences;
   readingGoal?: ReadingGoal;
   plusWaitlistJoined?: boolean;
@@ -450,14 +457,41 @@ export interface AwardCategory {
   votedNomineeId?: string;
 }
 
+export interface FanClubReply {
+  id: string;
+  authorName: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface FanClubPost {
   id: string;
-  type: 'debate' | 'adelanto' | 'encuesta';
+  type:
+    | 'debate'
+    | 'adelanto'
+    | 'encuesta'
+    | 'teoria'
+    | 'vivo_propuesta'
+    | 'trivia'
+    | 'novedad';
   authorName: string;
   title: string;
   body: string;
   createdAt: string;
+  createdAtMs?: number;
   repliesCount: number;
+  replies?: FanClubReply[];
+  bookTitle?: string;
+  chapterLabel?: string;
+  isSpoiler?: boolean;
+  likesCount?: number;
+  likedByNames?: string[];
+  scheduledDate?: string;
+  liveFormat?: 'Video' | 'Audio';
+  remindedByNames?: string[];
+  playlistLabel?: string;
+  triviaOptions?: Array<{ id: string; label: string; isCorrect?: boolean }>;
+  triviaExplanation?: string;
   pollOptions?: Array<{ id: string; label: string; votes: number }>;
   votedOptionId?: string;
 }

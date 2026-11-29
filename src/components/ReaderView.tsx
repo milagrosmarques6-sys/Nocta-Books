@@ -16,6 +16,7 @@ import {
   Flag,
   GitFork,
   Headphones,
+  Highlighter,
   Maximize2,
   MessageSquare,
   Minimize2,
@@ -63,6 +64,8 @@ import {
   type PageTurnEffect,
   PageTurnTransitionStage,
 } from './PageTurnTransitionStage';
+import { ThemeAccessibilitySelector } from './ThemeAccessibilitySelector';
+import { APP_THEME_OPTIONS, type AppThemeId } from '../utils/appTheme';
 
 interface ReaderViewProps {
   novel: Novel;
@@ -102,6 +105,8 @@ interface ReaderViewProps {
   onReportComment?: (commentId: string, authorName: string, commentExcerpt: string) => void;
   onAccountSuspended?: (law: string, reason: string) => void;
   onSaveQuoteCard?: (card: SavedQuoteCard) => void;
+  appTheme?: AppThemeId;
+  onChangeAppTheme?: (theme: AppThemeId) => void;
 }
 
 type PaperTheme = 'dark' | 'burgundy' | 'parchment' | 'ivory';
@@ -146,12 +151,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onReportComment,
   onAccountSuspended,
   onSaveQuoteCard,
+  appTheme = 'original',
+  onChangeAppTheme,
 }) => {
   const [chapterIndex, setChapterIndex] = useState(
     Math.min(initialChapterIndex, Math.max(0, novel.chapters.length - 1)),
   );
   const [marathonMode, setMarathonMode] = useState(false);
   const [immersiveMode, setImmersiveMode] = useState(false);
+  const [immersiveControlsVisible, setImmersiveControlsVisible] = useState(true);
   const [chapterTransitioning, setChapterTransitioning] = useState(false);
   const [pageTurnEffect, setPageTurnEffect] = useState<PageTurnEffect>(() => {
     if (typeof window === 'undefined') return 'realistic';
@@ -182,7 +190,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [bookmarkToast, setBookmarkToast] = useState<string | null>(null);
   const [copyGuardToast, setCopyGuardToast] = useState<string | null>(null);
   const [sessionSeconds, setSessionSeconds] = useState(0);
-  const [paperTheme, setPaperTheme] = useState<PaperTheme>('dark');
+  const [paperTheme, setPaperTheme] = useState<PaperTheme>(() => {
+    const matched = APP_THEME_OPTIONS.find((opt) => opt.id === appTheme);
+    return matched?.suggestedReaderPaper ?? 'dark';
+  });
   const [fontChoice, setFontChoice] = useState<FontChoice>('lora');
   const [fontSize, setFontSize] = useState(18);
   const [lineHeight, setLineHeight] = useState(1.85);
@@ -251,21 +262,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [commentModError, setCommentModError] = useState<string | null>(null);
   const [commentIsSpoiler, setCommentIsSpoiler] = useState(false);
 
-  // Interactive Visual Quote Card Editor draft
+  // Interactive Visual Quote Card Editor draft & quick quote picker
   const [quoteCardDraft, setQuoteCardDraft] = useState<QuoteCardDraftInput | null>(null);
+  const [quickQuoteParaIdx, setQuickQuoteParaIdx] = useState<number>(0);
+  const [quickQuoteText, setQuickQuoteText] = useState<string>('');
+  const [highlightConfirmToast, setHighlightConfirmToast] = useState<string | null>(null);
+  const readingMainRef = useRef<HTMLElement>(null);
   const immersiveScrollRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const enteredNativeFullscreenRef = useRef(false);
   const restoredScrollRef = useRef(false);
   const copyToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const immersiveHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const toggleImmersiveMode = (nextState?: boolean) => {
     const target = typeof nextState === 'boolean' ? nextState : !immersiveMode;
     setImmersiveMode(target);
     if (target) {
+      setImmersiveControlsVisible(true);
       setShowSettings(false);
       setShowAmbientMenu(false);
       setShowNightLightMenu(false);
+      showHighlightConfirm(
+        'Modo Inmersivo activado · Los controles se ocultarán en 3 s (tocá el centro para mostrarlos).',
+      );
       try {
         if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
           document.documentElement
@@ -279,6 +300,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         // Fullscreen API optional in embedded frames
       }
     } else {
+      setImmersiveControlsVisible(true);
       enteredNativeFullscreenRef.current = false;
       try {
         if (document.fullscreenElement && document.exitFullscreen) {
@@ -407,21 +429,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [novel.id, activeChapter?.number]);
 
-  // Stop audiobook and reset paragraph cursor when switching chapters
+  // Stop audiobook and reset paragraph cursor / selection when switching chapters
   useEffect(() => {
     audioPlayingRef.current = false;
     setAudioPlaying(false);
     setAudioPaused(false);
     setAudioParagraphIdx(0);
+    setSelectedQuote(null);
+    setQuickQuoteText('');
+    setQuickQuoteParaIdx(0);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
   }, [chapterIndex, novel.id]);
 
-  // Ambient sound cleanup on unmount only
+  // Ambient sound & timers cleanup on unmount
   useEffect(() => {
     return () => {
       if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
+      if (highlightToastTimerRef.current) clearTimeout(highlightToastTimerRef.current);
+      if (immersiveHideTimerRef.current) clearTimeout(immersiveHideTimerRef.current);
       ambientAudio.stop();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -435,6 +462,47 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       }
     };
   }, []);
+
+  // Modo Inmersivo: ocultar barra de estado y navegación automáticamente 3 segundos después de empezar a leer
+  useEffect(() => {
+    if (immersiveHideTimerRef.current) {
+      clearTimeout(immersiveHideTimerRef.current);
+      immersiveHideTimerRef.current = null;
+    }
+    if (!immersiveMode || !immersiveControlsVisible) return;
+    if (
+      showSettings ||
+      showAmbientMenu ||
+      showNightLightMenu ||
+      showNotebook ||
+      activeCommentTarget ||
+      quoteCardDraft ||
+      showPlusGateModal
+    ) {
+      return;
+    }
+
+    immersiveHideTimerRef.current = setTimeout(() => {
+      setImmersiveControlsVisible(false);
+    }, 3000);
+
+    return () => {
+      if (immersiveHideTimerRef.current) {
+        clearTimeout(immersiveHideTimerRef.current);
+        immersiveHideTimerRef.current = null;
+      }
+    };
+  }, [
+    immersiveMode,
+    immersiveControlsVisible,
+    showSettings,
+    showAmbientMenu,
+    showNightLightMenu,
+    showNotebook,
+    activeCommentTarget,
+    quoteCardDraft,
+    showPlusGateModal,
+  ]);
 
   // Ctrl/Cmd+A protection + Escape/smooth advance + fullscreenchange sync
   useEffect(() => {
@@ -466,6 +534,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       if (!document.fullscreenElement && enteredNativeFullscreenRef.current) {
         enteredNativeFullscreenRef.current = false;
         setImmersiveMode(false);
+        setImmersiveControlsVisible(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -725,30 +794,162 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, [novel.id, novel.chapters, chapterIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
 
-  const handleTextSelection = () => {
+  const showHighlightConfirm = (msg: string) => {
+    setHighlightConfirmToast(msg);
+    if (highlightToastTimerRef.current) clearTimeout(highlightToastTimerRef.current);
+    highlightToastTimerRef.current = setTimeout(() => setHighlightConfirmToast(null), 2600);
+  };
+
+  const getVisibleParagraphTarget = (): {
+    chapterId: string;
+    paragraphIndex: number;
+    text: string;
+  } => {
+    const fallbackChapter = activeChapter;
+    const fallbackIdx = fallbackChapter
+      ? Math.max(
+          0,
+          fallbackChapter.paragraphs.findIndex((p) => !isDividerParagraph(p)),
+        )
+      : 0;
+    const fallbackText = fallbackChapter?.paragraphs[fallbackIdx] ?? '';
+
+    const container = readingMainRef.current;
+    if (!container) {
+      return {
+        chapterId: fallbackChapter?.id ?? '',
+        paragraphIndex: Math.max(0, fallbackIdx),
+        text: fallbackText,
+      };
+    }
+
+    const nodes = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-paragraph-index]'),
+    );
+    let chosen: HTMLElement | null = null;
+    for (const node of nodes) {
+      const idx = Number(node.getAttribute('data-paragraph-index') ?? '0');
+      const cId = node.getAttribute('data-chapter-id') ?? fallbackChapter?.id ?? '';
+      const ch = novel.chapters.find((c) => c.id === cId) ?? fallbackChapter;
+      const paraRaw = ch?.paragraphs[idx] ?? '';
+      if (!paraRaw || isDividerParagraph(paraRaw)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > 110) {
+        chosen = node;
+        break;
+      }
+    }
+
+    if (!chosen) {
+      return {
+        chapterId: fallbackChapter?.id ?? '',
+        paragraphIndex: Math.max(0, fallbackIdx),
+        text: fallbackText,
+      };
+    }
+
+    const pIdx = Number(chosen.getAttribute('data-paragraph-index') ?? '0');
+    const cId = chosen.getAttribute('data-chapter-id') ?? fallbackChapter?.id ?? '';
+    const ch = novel.chapters.find((c) => c.id === cId) ?? fallbackChapter;
+    return {
+      chapterId: cId,
+      paragraphIndex: pIdx,
+      text: ch?.paragraphs[pIdx] ?? fallbackText,
+    };
+  };
+
+  const openHighlightAndQuotePanel = () => {
+    if (selectedQuote) {
+      setQuickQuoteParaIdx(selectedQuote.paragraphIndex);
+      setQuickQuoteText(selectedQuote.text);
+    } else {
+      const visible = getVisibleParagraphTarget();
+      setQuickQuoteParaIdx(visible.paragraphIndex);
+      const firstSentence =
+        visible.text.length > 220
+          ? `${visible.text.slice(0, 210).trim()}`
+          : visible.text;
+      setQuickQuoteText(firstSentence);
+    }
+    setCommandsTab('herramientas');
+    setShowSettings(true);
+    setShowAmbientMenu(false);
+    setShowNightLightMenu(false);
+  };
+
+  const handleTextSelection = (enforceMaxGuard = true) => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) return;
-    const text = sel.toString().trim();
-    if (text.length < 3) return;
-    if (text.length > 750) {
-      sel.removeAllRanges();
-      setSelectedQuote(null);
-      showCopyGuardNotice(
-        'Para proteger los derechos de autor contra copia masiva, seleccioná una frase, diálogo o párrafo (máx. 750 caracteres) para subrayar o crear tarjeta.',
-      );
+
+    const container = readingMainRef.current;
+    const anchorNode = sel.anchorNode;
+    const focusNode = sel.focusNode;
+    if (
+      container &&
+      anchorNode &&
+      !container.contains(anchorNode) &&
+      (!focusNode || !container.contains(focusNode))
+    ) {
       return;
     }
 
-    const anchorNode = sel.anchorNode;
-    const el = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
-    const paraEl = el?.closest('[data-paragraph-index]');
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')
+    ) {
+      return;
+    }
+
+    const text = sel.toString().trim();
+    if (text.length < 1) return;
+    if (text.length > 750) {
+      if (enforceMaxGuard) {
+        sel.removeAllRanges();
+        setSelectedQuote(null);
+        showCopyGuardNotice(
+          'Para proteger los derechos de autor contra copia masiva, seleccioná una frase, diálogo o párrafo (máx. 750 caracteres) para subrayar o crear tarjeta.',
+        );
+      }
+      return;
+    }
+
+    const anchorEl = anchorNode instanceof Element ? anchorNode : anchorNode?.parentElement;
+    const focusEl = focusNode instanceof Element ? focusNode : focusNode?.parentElement;
+    const paraEl =
+      anchorEl?.closest('[data-paragraph-index]') ??
+      focusEl?.closest('[data-paragraph-index]');
     const pIdx = Number(paraEl?.getAttribute('data-paragraph-index') ?? '0');
     const cId = paraEl?.getAttribute('data-chapter-id') ?? activeChapter?.id ?? '';
 
     setSelectedQuote({ text, chapterId: cId, paragraphIndex: pIdx });
   };
 
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onSelectionChange = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed) return;
+        handleTextSelection(false);
+      }, 120);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [activeChapter?.id]);
+
   const handleReaderCopy = (e: React.ClipboardEvent<HTMLElement>) => {
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')
+    ) {
+      return;
+    }
     const selText = window.getSelection()?.toString().trim() ?? '';
     if (!selText) return;
     e.preventDefault();
@@ -768,6 +969,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const applyHighlightColor = (color: HighlightColor) => {
     if (!selectedQuote) return;
+    const swatch = HIGHLIGHT_SWATCHES.find((s) => s.color === color);
     onAddHighlight({
       id: `hl_${Date.now()}`,
       novelId: novel.id,
@@ -779,6 +981,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     });
     window.getSelection()?.removeAllRanges();
     setSelectedQuote(null);
+    showHighlightConfirm(`Frase subrayada en ${swatch?.label ?? 'color'}.`);
+  };
+
+  const handleApplyQuickHighlight = (color: HighlightColor) => {
+    if (!activeChapter) return;
+    const cleanText = quickQuoteText.trim();
+    if (!cleanText) return;
+    const swatch = HIGHLIGHT_SWATCHES.find((s) => s.color === color);
+    onAddHighlight({
+      id: `hl_${Date.now()}`,
+      novelId: novel.id,
+      chapterId: activeChapter.id,
+      paragraphIndex: quickQuoteParaIdx,
+      text: cleanText.slice(0, 750),
+      color,
+      createdAt: new Date().toISOString(),
+    });
+    showHighlightConfirm(`Subrayado guardado en ${swatch?.label ?? 'color'}.`);
   };
 
   const handleOpenCommentFromQuote = () => {
@@ -792,19 +1012,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     setSelectedQuote(null);
   };
 
-  const handleOpenQuoteCardEditor = () => {
-    if (!selectedQuote) return;
+  const openQuoteCardWithText = (text: string, targetChapterId?: string) => {
+    const clean = text.trim();
+    if (!clean) return;
     const targetChapter =
-      novel.chapters.find((c) => c.id === selectedQuote.chapterId) ?? activeChapter;
+      novel.chapters.find((c) => c.id === targetChapterId) ?? activeChapter;
     const authorCredit = `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`;
     setQuoteCardDraft({
       novelId: novel.id,
       chapterId: targetChapter?.id,
-      quoteText: selectedQuote.text,
+      quoteText: clean,
       novelTitle: novel.title,
       chapterTitle: targetChapter?.title ?? 'Capítulo',
       authorName: authorCredit,
     });
+  };
+
+  const handleOpenQuoteCardEditor = () => {
+    if (!selectedQuote) return;
+    openQuoteCardWithText(selectedQuote.text, selectedQuote.chapterId);
     window.getSelection()?.removeAllRanges();
     setSelectedQuote(null);
   };
@@ -874,7 +1100,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return (
         <mark
           key={i}
-          className={`${swatch?.bg ?? 'bg-[#D4AF37]/30'} text-inherit rounded px-0.5`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSelectedQuote({
+              text: p.content,
+              chapterId: chapter.id,
+              paragraphIndex: pIdx,
+            });
+          }}
+          className={`${swatch?.bg ?? 'bg-[#D4AF37]/30'} text-inherit rounded px-0.5 cursor-pointer hover:ring-1 hover:ring-[#D4AF37]`}
+          title="Tocá para cambiar color o compartir en tarjeta de cita"
         >
           {p.content}
         </mark>
@@ -916,6 +1151,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   return (
     <div
       ref={immersiveScrollRef}
+      onClick={(e) => {
+        if (!immersiveMode) return;
+        const target = e.target as HTMLElement | null;
+        if (
+          target?.closest(
+            'header, [data-immersive-controls], [role="dialog"], button, a, input, textarea, select, mark',
+          )
+        ) {
+          return;
+        }
+        const sel = window.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+
+        const vw = window.innerWidth || 1;
+        const vh = window.innerHeight || 1;
+        const inHorizontalCenter = e.clientX >= vw * 0.12 && e.clientX <= vw * 0.88;
+        const inVerticalCenter = e.clientY >= vh * 0.16 && e.clientY <= vh * 0.84;
+        if (inHorizontalCenter && inVerticalCenter) {
+          setImmersiveControlsVisible((prev) => !prev);
+        }
+      }}
       className={`${
         immersiveMode
           ? 'fixed inset-0 z-[70] overflow-y-auto scroll-smooth overscroll-y-contain pb-20'
@@ -932,23 +1188,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         />
       )}
 
-      {/* Control discreto flotante para salir de Modo Inmersivo */}
-      {immersiveMode && (
-        <button
-          type="button"
-          onClick={() => toggleImmersiveMode(false)}
-          className="fixed top-4 right-4 z-[80] min-h-[44px] flex items-center gap-1.5 rounded-full border border-[#D4AF37]/40 bg-[#0B090A]/75 backdrop-blur-md px-3.5 py-2 text-xs font-medium text-[#E3D8CA] opacity-70 hover:opacity-100 hover:border-[#D4AF37] hover:text-[#D4AF37] focus-visible:opacity-100 transition-opacity shadow-lg whitespace-nowrap"
-          aria-label="Salir de Modo Inmersivo"
-          title="Salir de Modo Inmersivo (Esc)"
-        >
-          <Minimize2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-          <span>Salir</span>
-        </button>
-      )}
-
-      {/* Sticky Clean Reader Header (oculto en Modo Inmersivo) */}
-      {!immersiveMode && (
-      <header className="sticky top-0 z-40 border-b border-[#3B161E] bg-[#0B090A]/95 backdrop-blur-md text-[#F5EFE6]">
+      {/* Sticky Clean Reader Header & Status Bar (se oculta tras 3s en Modo Inmersivo y vuelve al tocar el centro) */}
+      <header
+        aria-hidden={immersiveMode && !immersiveControlsVisible}
+        className={`${
+          immersiveMode
+            ? `fixed top-0 left-0 right-0 z-[78] transition-all duration-300 ${
+                immersiveControlsVisible
+                  ? 'translate-y-0 opacity-100'
+                  : '-translate-y-full opacity-0 pointer-events-none'
+              }`
+            : 'sticky top-0 z-40'
+        } border-b border-[#3B161E] bg-[#0B090A]/95 backdrop-blur-md text-[#F5EFE6]`}
+      >
         <div className="max-w-4xl mx-auto px-3 sm:px-6 pt-2 pb-2.5 space-y-2">
           {/* Fila superior: Volver + Título de la novela y capítulo */}
           <div className="flex items-center justify-between gap-2">
@@ -1008,30 +1260,52 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
 
-          {/* Botón único debajo del título del capítulo para desplegar/ocultar barra de comandos */}
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setShowSettings((prev) => !prev);
-                setShowAmbientMenu(false);
-                setShowNightLightMenu(false);
-              }}
-              aria-expanded={showSettings}
-              className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
-                showSettings
-                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                  : 'border-[#3B161E] bg-[#140F11] text-[#D4AF37] hover:border-[#D4AF37]/60'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Ajustes / Comandos</span>
-              {showSettings ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
-              )}
-            </button>
+          {/* Botones debajo del título del capítulo para desplegar barra de comandos, subrayar o crear tarjeta de cita */}
+          <div className="flex items-center justify-between gap-2 pt-0.5 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettings((prev) => !prev);
+                  setShowAmbientMenu(false);
+                  setShowNightLightMenu(false);
+                }}
+                aria-expanded={showSettings}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
+                  showSettings
+                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                    : 'border-[#3B161E] bg-[#140F11] text-[#D4AF37] hover:border-[#D4AF37]/60'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Ajustes / Comandos</span>
+                {showSettings ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (showSettings && commandsTab === 'herramientas') {
+                    setShowSettings(false);
+                  } else {
+                    openHighlightAndQuotePanel();
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
+                  showSettings && commandsTab === 'herramientas'
+                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37]'
+                    : 'border-[#D4AF37]/45 bg-[#140F11] text-[#F5EFE6] hover:border-[#D4AF37]'
+                }`}
+                title="Subrayar en 5 colores o crear tarjeta de cita para WhatsApp e Historias"
+              >
+                <Highlighter className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>Subrayar / Cita</span>
+              </button>
+            </div>
 
             <div className="flex items-center gap-1.5">
               {isOfflineDownloaded && (
@@ -1042,62 +1316,29 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               )}
               <button
                 type="button"
-                onClick={() => toggleImmersiveMode(true)}
+                onClick={() => toggleImmersiveMode(!immersiveMode)}
                 aria-pressed={immersiveMode}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37] transition-colors min-h-[40px] whitespace-nowrap"
-                title="Lectura a pantalla completa"
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
+                  immersiveMode
+                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37]'
+                    : 'border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37]'
+                }`}
+                title={
+                  immersiveMode
+                    ? 'Salir de Modo Inmersivo (Esc)'
+                    : 'Activar Modo Inmersivo (oculta barra y controles en 3s)'
+                }
               >
-                <Maximize2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span className="hidden sm:inline">Pantalla completa</span>
+                {immersiveMode ? (
+                  <Minimize2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                )}
+                <span>{immersiveMode ? 'Salir Inmersivo' : 'Modo Inmersivo'}</span>
               </button>
             </div>
           </div>
         </div>
-
-        {/* Barra contextual al seleccionar texto para subrayar o crear cita */}
-        {selectedQuote && (
-          <div className="border-t border-[#D4AF37]/40 bg-[#5C1624] px-4 py-2.5 shadow-lg">
-            <div className="max-w-4xl mx-auto flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-[#F5EFE6] mr-1">Subrayar:</span>
-                {HIGHLIGHT_SWATCHES.map((sw) => (
-                  <button
-                    key={sw.color}
-                    onClick={() => applyHighlightColor(sw.color)}
-                    className="w-7 h-7 rounded-full border-2 border-[#F5EFE6]/80 hover:scale-110 transition-transform"
-                    style={{ backgroundColor: sw.hex }}
-                    title={sw.label}
-                    aria-label={`Subrayar en ${sw.label}`}
-                  />
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={handleOpenCommentFromQuote}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#0B090A] border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-medium text-[#F5EFE6] hover:border-[#D4AF37]"
-                >
-                  <MessageSquare className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Comentar</span>
-                </button>
-                <button
-                  onClick={handleOpenQuoteCardEditor}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>Crear Tarjeta / Cita</span>
-                </button>
-                <button
-                  onClick={() => setSelectedQuote(null)}
-                  className="p-1.5 text-[#F5EFE6]/70 hover:text-white"
-                  aria-label="Cerrar barra de selección"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Panel Desplegable Unificado de Ajustes y Comandos del Lector */}
         {showSettings && (
@@ -1275,6 +1516,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       })}
                     </div>
                   </div>
+
+                  {/* Tonalidad y accesibilidad visual de toda la aplicación */}
+                  {onChangeAppTheme && (
+                    <div className="pt-3 border-t border-[#2A1318]">
+                      <ThemeAccessibilitySelector
+                        value={appTheme}
+                        onChange={(nextTheme) => {
+                          onChangeAppTheme(nextTheme);
+                          const matched = APP_THEME_OPTIONS.find((opt) => opt.id === nextTheme);
+                          if (matched) {
+                            setPaperTheme(matched.suggestedReaderPaper);
+                          }
+                        }}
+                        variant="compact"
+                        title="Tonalidad visual de toda la app (Accesibilidad)"
+                      />
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1543,22 +1802,111 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                     )}
                   </div>
 
-                  {/* Subrayado y Citas del capítulo */}
+                  {/* Subrayado en 5 colores y Citas del capítulo */}
                   {(() => {
                     const chapterHighlights = highlights.filter(
                       (h) => h.novelId === novel.id && (!activeChapter || h.chapterId === activeChapter.id),
                     );
+                    const selectableParas = (activeChapter?.paragraphs ?? [])
+                      .map((text, idx) => ({ text, idx }))
+                      .filter((item) => !isDividerParagraph(item.text));
+                    const activeQuickValue =
+                      quickQuoteText ||
+                      selectedQuote?.text ||
+                      selectableParas.find((p) => p.idx === quickQuoteParaIdx)?.text ||
+                      selectableParas[0]?.text ||
+                      '';
+
                     return (
-                      <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-2.5">
+                      <div className="rounded-xl border border-[#D4AF37]/35 bg-[#0B090A] p-3.5 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
                             <Quote className="w-3.5 h-3.5" />
-                            <span>Subrayado y Tarjetas de Citas ({chapterHighlights.length})</span>
+                            <span>Subrayado en 5 colores y Tarjetas de Citas ({chapterHighlights.length})</span>
                           </span>
                           <span className="text-[11px] text-[#9C8D80]">
-                            Seleccioná una frase en el texto para subrayar en 5 colores o crear tarjeta
+                            Seleccioná palabras en el texto o elegí un fragmento abajo
                           </span>
                         </div>
+
+                        {/* Estudio rápido desde la barra superior para subrayar o crear tarjeta para Historias y WhatsApp */}
+                        {selectableParas.length > 0 && (
+                          <div className="rounded-xl border border-[#2B141A] bg-[#140F11] p-3 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="flex items-center gap-2 text-[11px] text-[#C9BFAF]">
+                                <span>Párrafo:</span>
+                                <select
+                                  value={quickQuoteParaIdx}
+                                  onChange={(e) => {
+                                    const nextIdx = Number(e.target.value);
+                                    setQuickQuoteParaIdx(nextIdx);
+                                    const nextPara = activeChapter?.paragraphs[nextIdx] ?? '';
+                                    setQuickQuoteText(
+                                      nextPara.length > 220 ? nextPara.slice(0, 210).trim() : nextPara,
+                                    );
+                                  }}
+                                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1 text-[11px] text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                                >
+                                  {selectableParas.map((p, order) => (
+                                    <option key={p.idx} value={p.idx}>
+                                      Párrafo {order + 1}: {p.text.slice(0, 42)}…
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const full = activeChapter?.paragraphs[quickQuoteParaIdx] ?? '';
+                                  setQuickQuoteText(full.slice(0, 750));
+                                }}
+                                className="text-[11px] text-[#D4AF37] hover:underline"
+                              >
+                                Usar párrafo completo
+                              </button>
+                            </div>
+
+                            <textarea
+                              rows={2}
+                              value={activeQuickValue}
+                              onChange={(e) => setQuickQuoteText(e.target.value)}
+                              placeholder="Escribí o ajustá aquí la palabra o frase que querés subrayar o compartir..."
+                              className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none resize-none"
+                            />
+
+                            <div className="flex flex-wrap items-center justify-between gap-2.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-[11px] font-medium text-[#E3D8CA]">Subrayar:</span>
+                                {HIGHLIGHT_SWATCHES.map((sw) => (
+                                  <button
+                                    key={sw.color}
+                                    type="button"
+                                    onClick={() => handleApplyQuickHighlight(sw.color)}
+                                    className="w-7 h-7 rounded-full border-2 border-[#F5EFE6]/85 hover:scale-110 transition-transform"
+                                    style={{ backgroundColor: sw.hex }}
+                                    title={`Subrayar en ${sw.label}`}
+                                    aria-label={`Subrayar frase en ${sw.label}`}
+                                  />
+                                ))}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const textToUse = activeQuickValue.trim();
+                                  if (!textToUse) return;
+                                  openQuoteCardWithText(textToUse, activeChapter?.id);
+                                  setShowSettings(false);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] min-h-[38px]"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                                <span>Crear Tarjeta / Compartir (Historias y WhatsApp)</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {chapterHighlights.length > 0 && (
                           <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
@@ -1581,15 +1929,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      const authorCredit = `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`;
-                                      setQuoteCardDraft({
-                                        novelId: novel.id,
-                                        chapterId: hl.chapterId,
-                                        quoteText: hl.text,
-                                        novelTitle: novel.title,
-                                        chapterTitle: activeChapter?.title ?? 'Capítulo',
-                                        authorName: authorCredit,
-                                      });
+                                      openQuoteCardWithText(hl.text, hl.chapterId);
                                       setShowSettings(false);
                                     }}
                                     className="rounded-md bg-[#D4AF37] px-2.5 py-1 text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C] whitespace-nowrap shrink-0"
@@ -1610,7 +1950,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
       </header>
-      )}
 
       {/* Auto-bookmark restored notification */}
       {bookmarkToast && (
@@ -1624,20 +1963,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Copy / Right-click copyright protection toast */}
       {copyGuardToast && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md rounded-xl border border-[#D4AF37]/60 bg-[#140F11]/95 px-4 py-3 text-xs text-[#F5EFE6] shadow-2xl flex items-center gap-2.5">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[88] w-[92vw] max-w-md rounded-xl border border-[#D4AF37]/60 bg-[#140F11]/95 px-4 py-3 text-xs text-[#F5EFE6] shadow-2xl flex items-center gap-2.5">
           <ShieldCheck className="w-4 h-4 text-[#D4AF37] shrink-0" />
           <span>{copyGuardToast}</span>
         </div>
       )}
 
+      {/* Highlight saved toast */}
+      {highlightConfirmToast && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-[88] w-[90vw] max-w-sm rounded-xl border border-[#D4AF37]/70 bg-[#140F11]/95 px-4 py-2.5 text-xs text-[#D4AF37] shadow-2xl flex items-center justify-center gap-2">
+          <Check className="w-4 h-4 shrink-0" />
+          <span>{highlightConfirmToast}</span>
+        </div>
+      )}
+
       {/* Main Reading Canvas (protected against right-click & bulk copying) */}
       <main
+        ref={readingMainRef}
         className={`relative max-w-2xl mx-auto px-5 sm:px-8 ${
-          immersiveMode ? 'pt-14 sm:pt-16 pb-16' : 'pt-10'
+          isLightPaper ? 'reader-prose-light' : 'reader-prose-dark'
+        } ${
+          immersiveMode ? 'pt-20 sm:pt-24 pb-24' : 'pt-10'
         } space-y-14 transition-opacity duration-200 ${
           chapterTransitioning ? 'opacity-50' : 'opacity-100'
         }`}
-        onMouseUp={handleTextSelection}
+        style={{ color: isLightPaper ? '#231B16' : '#F5EFE6' }}
+        onMouseUp={() => handleTextSelection(true)}
         onTouchStart={(e) => {
           const t = e.touches[0];
           if (t) {
@@ -1660,10 +2011,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             }
           }
           touchStartRef.current = null;
-          setTimeout(() => handleTextSelection(), 60);
+          setTimeout(() => handleTextSelection(true), 90);
         }}
         onCopy={handleReaderCopy}
         onContextMenu={(e) => {
+          const sel = window.getSelection();
+          if (sel && !sel.isCollapsed && sel.toString().trim().length >= 1) {
+            // Preserve active selection so user can tap the highlight / quote bar without disruption
+            handleTextSelection(true);
+            return;
+          }
           e.preventDefault();
           showCopyGuardNotice(
             'Clic derecho deshabilitado para proteger los derechos de autor. Seleccioná frases cortas para subrayar o compartir cita.',
@@ -1798,7 +2155,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                           paragraphIndex: pIdx,
                         })
                       }
-                      className={`absolute right-0 top-1 flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-opacity ${
+                      className={`select-none absolute right-0 top-1 flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-opacity ${
                         paraCommentCount > 0
                           ? 'opacity-100 text-[#D4AF37] bg-[#5C1624]/40'
                           : 'opacity-40 group-hover:opacity-100 text-[#9C8D80] hover:text-[#D4AF37]'
@@ -1930,30 +2287,64 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
         </motion.div>
 
-        {/* Navegación de capítulos y progreso (oculta en Modo Inmersivo) */}
-        {!immersiveMode && !marathonMode && novel.chapters.length > 1 && (
-          <div className="flex items-center justify-between gap-4 pt-6 border-t border-[#3B161E]">
-            <button
-              disabled={chapterIndex === 0}
-              onClick={() => smoothSwitchChapter(chapterIndex - 1)}
-              className="flex items-center gap-2 rounded-xl border border-[#3B161E] bg-[#140F11] px-4 py-2.5 text-xs font-medium text-[#F5EFE6] disabled:opacity-35 min-h-[44px]"
-            >
-              <ChevronLeft className="w-4 h-4 text-[#D4AF37]" />
-              <span>Anterior</span>
-            </button>
+        {/* Navegación de capítulos y progreso (en Modo Inmersivo se oculta tras 3s y reaparece al tocar el centro) */}
+        {(immersiveMode || (!marathonMode && novel.chapters.length > 1)) && (
+          <div
+            data-immersive-controls="bottom-nav"
+            aria-hidden={immersiveMode && !immersiveControlsVisible}
+            className={
+              immersiveMode
+                ? `fixed bottom-0 left-0 right-0 z-[78] border-t border-[#3B161E] bg-[#0B090A]/95 backdrop-blur-md px-4 py-3 transition-all duration-300 ${
+                    immersiveControlsVisible
+                      ? 'translate-y-0 opacity-100'
+                      : 'translate-y-full opacity-0 pointer-events-none'
+                  }`
+                : 'pt-6 border-t border-[#3B161E]'
+            }
+          >
+            {!marathonMode && novel.chapters.length > 1 ? (
+              <div className="max-w-2xl mx-auto flex items-center justify-between gap-4">
+                <button
+                  type="button"
+                  disabled={chapterIndex === 0}
+                  onClick={() => smoothSwitchChapter(chapterIndex - 1)}
+                  className="flex items-center gap-2 rounded-xl border border-[#3B161E] bg-[#140F11] px-4 py-2.5 text-xs font-medium text-[#F5EFE6] disabled:opacity-35 min-h-[44px]"
+                >
+                  <ChevronLeft className="w-4 h-4 text-[#D4AF37]" />
+                  <span>Anterior</span>
+                </button>
 
-            <span className="font-mono-tabular text-xs text-[#C9BFAF]">
-              Cap. {chapterIndex + 1} / {novel.chapters.length}
-            </span>
+                <span className="font-mono-tabular text-xs text-[#C9BFAF]">
+                  Cap. {chapterIndex + 1} / {novel.chapters.length}
+                </span>
 
-            <button
-              disabled={chapterIndex >= novel.chapters.length - 1}
-              onClick={() => smoothSwitchChapter(chapterIndex + 1)}
-              className="flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] disabled:opacity-35 min-h-[44px]"
-            >
-              <span>Siguiente capítulo</span>
-              <ChevronRight className="w-4 h-4" />
-            </button>
+                <button
+                  type="button"
+                  disabled={chapterIndex >= novel.chapters.length - 1}
+                  onClick={() => smoothSwitchChapter(chapterIndex + 1)}
+                  className="flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] disabled:opacity-35 min-h-[44px]"
+                >
+                  <span>Siguiente capítulo</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="max-w-2xl mx-auto flex items-center justify-between gap-4 text-xs">
+                <span className="font-mono-tabular text-[#C9BFAF]">
+                  {marathonMode
+                    ? `Modo Maratón · ${novel.chapters.length} capítulos`
+                    : `Cap. ${chapterIndex + 1} / ${Math.max(1, novel.chapters.length)}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleImmersiveMode(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#140F11] px-3.5 py-2 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37] min-h-[40px]"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>Salir Inmersivo</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -2009,7 +2400,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Libreta Privada por Novela (Drawer lateral) */}
       {showNotebook && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[82] flex justify-end bg-black/75 backdrop-blur-xs">
           <div className="w-full max-w-md h-full bg-[#120D0F] border-l border-[#5C1624] flex flex-col text-[#F5EFE6]">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#3B161E]">
               <div>
@@ -2050,7 +2441,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Diccionario / Glosario Flotante sin perder el lugar de lectura */}
       {activeGlossaryEntry && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md rounded-2xl border border-[#D4AF37]/60 bg-[#140F11]/98 p-4 shadow-2xl backdrop-blur-md text-[#F5EFE6]">
+        <div role="dialog" className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[82] w-[92vw] max-w-md rounded-2xl border border-[#D4AF37]/60 bg-[#140F11]/98 p-4 shadow-2xl backdrop-blur-md text-[#F5EFE6]">
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-[#D4AF37]">
@@ -2078,7 +2469,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Panel lateral de comentarios por párrafo */}
       {activeCommentTarget && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/70 backdrop-blur-xs">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[82] flex justify-end bg-black/70 backdrop-blur-xs">
           <div className="w-full max-w-md h-full bg-[#120D0F] border-l border-[#3B161E] flex flex-col text-[#F5EFE6]">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#3B161E]">
               <div>
@@ -2247,7 +2638,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Reproductor Flotante Minimalista de Audiolibro (Exclusivo Noctabooks Plus) */}
       {isPlusUser && showAudioPlayer && activeChapter && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-2xl rounded-2xl border border-[#D4AF37]/60 bg-[#120B0E]/96 backdrop-blur-md p-4 shadow-2xl text-[#F5EFE6] space-y-3">
+        <div data-immersive-controls="audio-player" className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[80] w-[94vw] max-w-2xl rounded-2xl border border-[#D4AF37]/60 bg-[#120B0E]/96 backdrop-blur-md p-4 shadow-2xl text-[#F5EFE6] space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] shrink-0">
@@ -2419,7 +2810,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* Modal Invitación Noctabooks Plus cuando una usuaria gratuita toca Audiolibro */}
       {showPlusGateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[82] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#140F11] p-6 sm:p-7 shadow-2xl space-y-5 text-[#F5EFE6]">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
@@ -2477,6 +2868,68 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 <span>
                   {plusWaitlistJoined ? 'Ya estás en la lista de espera' : 'Unirme a la lista de espera'}
                 </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Barra flotante inferior al seleccionar palabras/frases (visible en modo normal e inmersivo, sin quedar tapada por menús del navegador) */}
+      {selectedQuote && (
+        <div
+          onMouseDown={(e) => e.preventDefault()}
+          className="fixed bottom-4 left-3 right-3 z-[85] mx-auto max-w-2xl rounded-2xl border border-[#D4AF37]/70 bg-[#190A0F]/96 backdrop-blur-md px-3.5 py-3 shadow-2xl text-[#F5EFE6]"
+          style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <p className="text-[11px] italic text-[#E3D8CA] truncate flex-1">
+              «{selectedQuote.text}»
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                window.getSelection()?.removeAllRanges();
+                setSelectedQuote(null);
+              }}
+              className="p-1 text-[#C9BFAF] hover:text-white shrink-0"
+              aria-label="Cerrar barra de selección"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-[#D4AF37]">Subrayar:</span>
+              {HIGHLIGHT_SWATCHES.map((sw) => (
+                <button
+                  key={sw.color}
+                  type="button"
+                  onClick={() => applyHighlightColor(sw.color)}
+                  className="w-8 h-8 rounded-full border-2 border-[#F5EFE6]/85 hover:scale-110 transition-transform shadow-sm"
+                  style={{ backgroundColor: sw.hex }}
+                  title={sw.label}
+                  aria-label={`Subrayar en ${sw.label}`}
+                />
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleOpenCommentFromQuote}
+                className="flex items-center gap-1.5 rounded-lg bg-[#0B090A] border border-[#D4AF37]/40 px-3 py-2 text-xs font-medium text-[#F5EFE6] hover:border-[#D4AF37] min-h-[38px]"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>Comentar</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleOpenQuoteCardEditor}
+                className="flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] min-h-[38px]"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Crear Tarjeta / Compartir</span>
               </button>
             </div>
           </div>

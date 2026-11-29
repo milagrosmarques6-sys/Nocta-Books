@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
+  BellRing,
   BookOpen,
+  CalendarClock,
   Crown,
   Flag,
+  Lightbulb,
   Lock,
   MessageCircleQuestion,
   Mic,
@@ -31,7 +35,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { db } from '../firebase';
-import type { LiveMessage, LiveRoom, Novel } from '../types';
+import type { FanClubPost, LiveMessage, LiveRoom, Novel } from '../types';
 import {
   cleanupLiveRoomInFirestore,
   COLLECTIONS,
@@ -44,6 +48,54 @@ import {
   COMMENT_MODERATION_REMINDER,
   moderateCommentText,
 } from '../utils/commentModeration';
+
+interface LiveIdeaTemplate {
+  id: string;
+  title: string;
+  mode: 'Video' | 'Audio';
+  badge: string;
+  description: string;
+  defaultTopic: string;
+}
+
+const LIVE_IDEA_TEMPLATES: LiveIdeaTemplate[] = [
+  {
+    id: 'idea_lectura',
+    title: 'Lectura nocturna en voz alta',
+    mode: 'Audio',
+    badge: 'Audio · Intimista',
+    description:
+      'Leé tus capítulos favoritos o escenas clave con ambientación sonora y comentarios en vivo.',
+    defaultTopic: 'Lectura en voz alta de capítulos favoritos con charla junto a lectores/as.',
+  },
+  {
+    id: 'idea_qa',
+    title: 'Ronda de Q&A con autores y autoras',
+    mode: 'Video',
+    badge: 'Video · Preguntas',
+    description:
+      'Respondé preguntas de la cola sobre procesos de escritura, personajes y próximos giros.',
+    defaultTopic: 'Preguntas y respuestas en vivo sobre personajes, inspiración y escritura.',
+  },
+  {
+    id: 'idea_teorias',
+    title: 'Debate de teorías y finales',
+    mode: 'Audio',
+    badge: 'Audio · Fandom',
+    description:
+      'Reunite con el Club de Fans para analizar pistas ocultas, romances y teorías del fandom.',
+    defaultTopic: 'Debate abierto de teorías, pistas ocultas y predicciones del Club de Fans.',
+  },
+  {
+    id: 'idea_club',
+    title: 'Noche de Club de Fans y recomendaciones',
+    mode: 'Video',
+    badge: 'Video · Comunidad',
+    description:
+      'Elegí lecturas conjuntas del mes, compartí reseñas y armá listas nocturnas en tiempo real.',
+    defaultTopic: 'Encuentro del Club de Fans para recomendar lecturas y elegir el libro del mes.',
+  },
+];
 
 const RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -61,8 +113,19 @@ interface LiveViewProps {
   userEmail?: string;
   userIsFounder?: boolean;
   isCreator?: boolean;
+  fanClubLiveProposals?: FanClubPost[];
   onCreateRoom: (room: LiveRoom) => void;
   onEndRoom?: (roomId: string) => void;
+  onProposeLive?: (proposal: {
+    title: string;
+    bookTitle?: string;
+    topic: string;
+    mode: 'Video' | 'Audio';
+    scheduledDate: string;
+  }) => void;
+  onToggleProposalReminder?: (postId: string) => void;
+  onOpenFanClub?: () => void;
+  onReportRoom?: (room: LiveRoom) => void;
   onReportComment?: (msgId: string, authorName: string, excerpt: string) => void;
   onAccountSuspended?: (law: string, reason: string) => void;
 }
@@ -75,17 +138,39 @@ export const LiveView: React.FC<LiveViewProps> = ({
   userEmail = '',
   userIsFounder = false,
   isCreator = false,
+  fanClubLiveProposals = [],
   onCreateRoom,
   onEndRoom,
+  onProposeLive,
+  onToggleProposalReminder,
+  onOpenFanClub,
+  onReportRoom,
   onReportComment,
   onAccountSuspended,
 }) => {
+  const triggerRoomReport = (room: LiveRoom) => {
+    if (onReportRoom) {
+      onReportRoom(room);
+    } else if (onReportComment) {
+      onReportComment(room.id, room.hostName, `Sala En Vivo: ${room.title}`);
+    }
+  };
   const activeRooms = useMemo(
     () =>
       rooms
         .filter((r) => r.status !== 'Finalizada')
         .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0)),
     [rooms],
+  );
+
+  const liveNowRooms = useMemo(
+    () => activeRooms.filter((r) => r.status === 'En Vivo'),
+    [activeRooms],
+  );
+
+  const scheduledRooms = useMemo(
+    () => activeRooms.filter((r) => r.status === 'Programada'),
+    [activeRooms],
   );
 
   const [enteredRoomId, setEnteredRoomId] = useState<string | null>(null);
@@ -102,6 +187,17 @@ export const LiveView: React.FC<LiveViewProps> = ({
   const [newTopic, setNewTopic] = useState('');
   const [newMode, setNewMode] = useState<'Video' | 'Audio'>('Video');
   const [newPrivacy, setNewPrivacy] = useState<'Pública' | 'Club de Fans'>('Pública');
+  const [newStatusMode, setNewStatusMode] = useState<'En Vivo' | 'Programada'>('En Vivo');
+  const [newScheduledTime, setNewScheduledTime] = useState('');
+
+  // Propose a live (synced with Club de Fans) form state
+  const [showProposeForm, setShowProposeForm] = useState(false);
+  const [propTitle, setPropTitle] = useState('');
+  const [propBookTitle, setPropBookTitle] = useState('');
+  const [propTopic, setPropTopic] = useState('');
+  const [propMode, setPropMode] = useState<'Video' | 'Audio'>('Audio');
+  const [propDate, setPropDate] = useState('Este viernes · 22:00 hs');
+  const [propNotice, setPropNotice] = useState<string | null>(null);
 
   // WebRTC Host & Spectator state
   const [camEnabled, setCamEnabled] = useState(true);
@@ -824,6 +920,254 @@ export const LiveView: React.FC<LiveViewProps> = ({
     }
   };
 
+  const applyIdeaToCreateRoom = (idea: LiveIdeaTemplate) => {
+    setNewTitle(idea.title);
+    setNewTopic(idea.defaultTopic);
+    setNewMode(idea.mode);
+    setShowProposeForm(false);
+    setShowNewRoom(true);
+  };
+
+  const applyIdeaToProposal = (idea: LiveIdeaTemplate) => {
+    setPropTitle(idea.title);
+    setPropTopic(idea.defaultTopic);
+    setPropMode(idea.mode);
+    setShowNewRoom(false);
+    setShowProposeForm(true);
+  };
+
+  const renderDiscoveryBlocks = () => (
+    <div className="space-y-6">
+      {/* Próximos Vivos Programados y Propuestas del Club de Fans */}
+      <section className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold inline-flex items-center gap-1.5">
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>Agenda &amp; Propuestas del Club de Fans</span>
+            </p>
+            <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+              Próximos Vivos programados
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenFanClub && (
+              <button
+                type="button"
+                onClick={onOpenFanClub}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37]"
+              >
+                Ver en Club de Fans
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewRoom(false);
+                setShowProposeForm(true);
+              }}
+              className="rounded-lg border border-[#D4AF37]/50 bg-[#5C1624]/40 px-3.5 py-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#5C1624]/70"
+            >
+              + Proponer un Vivo
+            </button>
+          </div>
+        </div>
+
+        {scheduledRooms.length === 0 && fanClubLiveProposals.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#3B161E] bg-[#0B090A]/80 p-5 text-center space-y-2">
+            <p className="text-xs text-[#C9BFAF]">
+              Todavía no hay vivos programados ni propuestas pendientes para esta semana. ¡Sugerí una lectura en voz alta o una ronda de preguntas con el Club de Fans!
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {scheduledRooms.map((room) => (
+              <div
+                key={room.id}
+                className="rounded-xl border border-[#D4AF37]/35 bg-[#0B090A] p-4 flex flex-col justify-between gap-3"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-semibold text-[#D4AF37] inline-flex items-center gap-1">
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      <span>Programada · {room.mode}</span>
+                    </span>
+                    <span className="text-[#C9BFAF]">
+                      {room.scheduledTime || 'Próximamente'}
+                    </span>
+                  </div>
+                  <h4 className="font-display text-xl font-semibold text-[#F5EFE6]">
+                    {room.title}
+                  </h4>
+                  {room.bookTitle && (
+                    <p className="text-xs text-[#D4AF37] font-medium">
+                      Libro: {room.bookTitle}
+                    </p>
+                  )}
+                  <p className="text-xs text-[#C9BFAF]">{room.topic}</p>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#251116]">
+                  <span className="text-xs text-[#C9BFAF]">
+                    Anfitrión/a: <strong className="text-[#F5EFE6]">{room.hostName}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => enterRoom(room.id)}
+                    className="rounded-lg bg-[#5C1624] border border-[#D4AF37]/40 px-3 py-1.5 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D]"
+                  >
+                    {isRoomHost(room) ? 'Abrir sala' : 'Entrar a sala'}
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {fanClubLiveProposals.map((proposal) => {
+              const reminded = proposal.remindedByNames?.includes(userName) ?? false;
+              const interestedCount = proposal.remindedByNames?.length ?? 0;
+              return (
+                <div
+                  key={proposal.id}
+                  className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-[#D4AF37] inline-flex items-center gap-1">
+                        {proposal.liveFormat === 'Audio' ? (
+                          <Mic className="w-3.5 h-3.5" />
+                        ) : (
+                          <Video className="w-3.5 h-3.5" />
+                        )}
+                        <span>Sugerido · {proposal.liveFormat || 'Video'}</span>
+                      </span>
+                      <span className="text-[#C9BFAF]">
+                        {proposal.scheduledDate || 'Por coordinar'}
+                      </span>
+                    </div>
+                    <h4 className="font-display text-xl font-semibold text-[#F5EFE6]">
+                      {proposal.title}
+                    </h4>
+                    {proposal.bookTitle && (
+                      <p className="text-xs text-[#D4AF37] font-medium">
+                        Libro: {proposal.bookTitle}
+                      </p>
+                    )}
+                    <p className="text-xs text-[#C9BFAF] line-clamp-2">{proposal.body}</p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#251116]">
+                    <span className="text-[11px] text-[#9C8D80]">
+                      Propuesto por <strong className="text-[#F5EFE6]">{proposal.authorName}</strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {onToggleProposalReminder && (
+                        <button
+                          type="button"
+                          onClick={() => onToggleProposalReminder(proposal.id)}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                            reminded
+                              ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
+                              : 'border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]'
+                          }`}
+                        >
+                          {reminded ? (
+                            <BellRing className="w-3.5 h-3.5" />
+                          ) : (
+                            <Bell className="w-3.5 h-3.5" />
+                          )}
+                          <span>{reminded ? 'Anotado/a' : 'Me interesa'}</span>
+                          {interestedCount > 0 && (
+                            <span className="font-mono-tabular">({interestedCount})</span>
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewTitle(proposal.title);
+                          setNewBookTitle(proposal.bookTitle || '');
+                          setNewTopic(proposal.body);
+                          setNewMode(proposal.liveFormat || 'Video');
+                          setShowProposeForm(false);
+                          setShowNewRoom(true);
+                        }}
+                        className="rounded-lg bg-[#D4AF37] px-2.5 py-1.5 text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                      >
+                        Transmitir
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Ideas de Vivos */}
+      <section className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold inline-flex items-center gap-1.5">
+              <Lightbulb className="w-3.5 h-3.5" />
+              <span>Ideas para tu próximo Vivo</span>
+            </p>
+            <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+              Dinámicas sugeridas para transmitir o proponer
+            </h3>
+          </div>
+          {onOpenFanClub && (
+            <button
+              type="button"
+              onClick={onOpenFanClub}
+              className="rounded-lg border border-[#D4AF37]/40 bg-[#5C1624]/40 px-3 py-2 text-xs font-medium text-[#D4AF37] hover:bg-[#5C1624]/70"
+            >
+              Organizar en Club de Fans
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {LIVE_IDEA_TEMPLATES.map((idea) => (
+            <div
+              key={idea.id}
+              className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-4 flex flex-col justify-between gap-3 hover:border-[#D4AF37]/60 transition-colors"
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#D4AF37]">
+                    {idea.badge}
+                  </span>
+                </div>
+                <h4 className="font-display text-lg font-semibold text-[#F5EFE6]">
+                  {idea.title}
+                </h4>
+                <p className="text-xs leading-relaxed text-[#C9BFAF]">
+                  {idea.description}
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => applyIdeaToCreateRoom(idea)}
+                  className="rounded-lg bg-[#D4AF37] px-3 py-1.5 text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                >
+                  Usar en Sala
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyIdeaToProposal(idea)}
+                  className="rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-1.5 text-[11px] font-medium text-[#F5EFE6] hover:border-[#D4AF37]"
+                >
+                  Proponer idea
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+
   return (
     <div className="space-y-6 pb-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -835,15 +1179,148 @@ export const LiveView: React.FC<LiveViewProps> = ({
             Salas En Vivo
           </h2>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowNewRoom(!showNewRoom)}
-          className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] min-h-[44px]"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Crear Sala En Vivo</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setShowNewRoom(false);
+              setShowProposeForm((prev) => !prev);
+            }}
+            className="flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-4 py-2.5 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] min-h-[44px]"
+          >
+            <CalendarClock className="w-4 h-4 text-[#D4AF37]" />
+            <span>Proponer un Vivo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowProposeForm(false);
+              setShowNewRoom((prev) => !prev);
+            }}
+            className="flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] min-h-[44px]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Crear Sala En Vivo</span>
+          </button>
+        </div>
       </div>
+
+      {propNotice && (
+        <div className="rounded-xl border border-[#D4AF37]/45 bg-[#140F11] px-4 py-3 text-xs text-[#F5EFE6] flex items-center justify-between gap-3">
+          <span>{propNotice}</span>
+          {onOpenFanClub && (
+            <button
+              type="button"
+              onClick={onOpenFanClub}
+              className="text-xs font-semibold text-[#D4AF37] hover:underline shrink-0"
+            >
+              Ver en Club de Fans →
+            </button>
+          )}
+        </div>
+      )}
+
+      {showProposeForm && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setErrorMsg(null);
+            if (!propTitle.trim()) return;
+            const topicText =
+              propTopic.trim() ||
+              `Encuentro sugerido para charlar sobre ${propBookTitle.trim() || 'nuestras lecturas nocturnas'}.`;
+            const check = moderateCommentText(
+              `${propTitle.trim()} ${propBookTitle.trim()} ${topicText}`,
+            );
+            if (!check.allowed) {
+              setErrorMsg(check.reason);
+              if (check.severity === 'zero_tolerance' && onAccountSuspended) {
+                onAccountSuspended(check.violatedLaw, check.reason);
+              }
+              return;
+            }
+            onProposeLive?.({
+              title: propTitle.trim(),
+              bookTitle: propBookTitle.trim() || undefined,
+              topic: topicText,
+              mode: propMode,
+              scheduledDate: propDate.trim() || 'A confirmar con el Club',
+            });
+            setPropTitle('');
+            setPropBookTitle('');
+            setPropTopic('');
+            setShowProposeForm(false);
+            setPropNotice('Tu propuesta de vivo ya quedó publicada aquí y en Club de Fans.');
+          }}
+          className="rounded-2xl border border-[#D4AF37]/45 bg-[#140F11] p-5 space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-xl font-semibold text-[#F5EFE6]">
+              Proponer un Vivo para el Club de Fans
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowProposeForm(false)}
+              className="text-xs text-[#C9BFAF] hover:text-[#F5EFE6]"
+            >
+              Cerrar
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input
+              type="text"
+              value={propTitle}
+              onChange={(e) => setPropTitle(e.target.value)}
+              placeholder="Idea o título del vivo sugerido..."
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+              required
+            />
+            <input
+              type="text"
+              list="noctabooks-live-books"
+              value={propBookTitle}
+              onChange={(e) => setPropBookTitle(e.target.value)}
+              placeholder="Libro relacionado (opcional)..."
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <input
+              type="text"
+              value={propTopic}
+              onChange={(e) => setPropTopic(e.target.value)}
+              placeholder="¿De qué trataría? (lectura, Q&A, teorías...)"
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={propDate}
+              onChange={(e) => setPropDate(e.target.value)}
+              placeholder="Día y horario sugerido..."
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            />
+            <div className="flex gap-2">
+              <select
+                value={propMode}
+                onChange={(e) => setPropMode(e.target.value as 'Video' | 'Audio')}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6]"
+              >
+                <option value="Audio">Audio</option>
+                <option value="Video">Video</option>
+              </select>
+              <button
+                type="submit"
+                className="flex-1 rounded-lg bg-[#D4AF37] py-2.5 px-4 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+              >
+                Publicar propuesta
+              </button>
+            </div>
+          </div>
+          {errorMsg && (
+            <p className="text-xs text-red-300">{errorMsg}</p>
+          )}
+        </form>
+      )}
 
       {showNewRoom && (
         <form
@@ -860,8 +1337,12 @@ export const LiveView: React.FC<LiveViewProps> = ({
               hostIsFounder: userIsFounder,
               mode: newMode,
               privacy: newPrivacy,
-              status: 'En Vivo',
-              viewersCount: 1,
+              status: newStatusMode,
+              scheduledTime:
+                newStatusMode === 'Programada'
+                  ? newScheduledTime.trim() || 'Próximamente'
+                  : undefined,
+              viewersCount: newStatusMode === 'En Vivo' ? 1 : 0,
               topic:
                 newTopic.trim() ||
                 (newBookTitle.trim()
@@ -873,8 +1354,13 @@ export const LiveView: React.FC<LiveViewProps> = ({
             setNewTitle('');
             setNewBookTitle('');
             setNewTopic('');
+            setNewScheduledTime('');
             setShowNewRoom(false);
-            enterRoom(created.id);
+            if (created.status === 'En Vivo') {
+              enterRoom(created.id);
+            } else {
+              setPropNotice(`Tu sala "${created.title}" quedó programada en Próximos Vivos.`);
+            }
           }}
           className="rounded-2xl border border-[#D4AF37]/40 bg-[#140F11] p-5 space-y-3"
         >
@@ -906,13 +1392,13 @@ export const LiveView: React.FC<LiveViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <input
               type="text"
               value={newTopic}
               onChange={(e) => setNewTopic(e.target.value)}
-              placeholder="Tema de la charla (ej. Capítulos nuevos, Q&A, spoilers)..."
-              className="sm:col-span-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+              placeholder="Tema de la charla (ej. Capítulos nuevos, Q&A)..."
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
             />
             <select
               value={`${newMode}|${newPrivacy}`}
@@ -928,120 +1414,223 @@ export const LiveView: React.FC<LiveViewProps> = ({
               <option value="Video|Club de Fans">Video · Club de Fans</option>
               <option value="Audio|Club de Fans">Audio · Club de Fans</option>
             </select>
+            <select
+              value={newStatusMode}
+              onChange={(e) => setNewStatusMode(e.target.value as 'En Vivo' | 'Programada')}
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6]"
+            >
+              <option value="En Vivo">Iniciar ahora (En Vivo)</option>
+              <option value="Programada">Programar para después</option>
+            </select>
             <button
               type="submit"
               className="rounded-lg bg-[#D4AF37] py-2.5 px-4 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
             >
-              Iniciar Sala En Vivo
+              {newStatusMode === 'En Vivo' ? 'Iniciar Sala En Vivo' : 'Guardar Programación'}
             </button>
           </div>
+
+          {newStatusMode === 'Programada' && (
+            <input
+              type="text"
+              value={newScheduledTime}
+              onChange={(e) => setNewScheduledTime(e.target.value)}
+              placeholder="Fecha y hora estimada (ej. Sábado 21:30 hs Argentina)"
+              className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            />
+          )}
         </form>
       )}
 
-      {/* Active Live Rooms Grid */}
-      {activeRooms.length === 0 ? (
-        <div className="rounded-2xl border border-[#D4AF37]/35 bg-[#140F11] p-10 text-center space-y-3">
-          <Radio className="w-8 h-8 text-[#D4AF37] mx-auto" />
-          <p className="font-mono-tabular text-xs uppercase tracking-widest text-[#D4AF37]">
-            0 salas activas
-          </p>
-          <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6]">
-            Inaugurá el primer Vivo literario de Noctabooks
-          </h3>
-          <p className="text-xs leading-relaxed text-[#C9BFAF] max-w-lg mx-auto">
-            Aún no hay transmisiones activas. Cuando alguien inicie un vivo desde cualquier teléfono, aparecerá aquí al instante para toda la comunidad.
-          </p>
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowNewRoom(true)}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Crear Sala En Vivo</span>
-            </button>
-          </div>
+      {/* Active Live Rooms Grid or Rich Explanation & Discovery View */}
+      {liveNowRooms.length === 0 ? (
+        <div className="space-y-6">
+          {/* Qué es Noctabooks Live */}
+          <section className="rounded-2xl border border-[#D4AF37]/35 bg-gradient-to-br from-[#1B0D11] via-[#140F11] to-[#0B090A] p-6 sm:p-8 space-y-6">
+            <div className="text-center space-y-3">
+              <div className="w-12 h-12 rounded-2xl border border-[#D4AF37]/40 bg-[#5C1624] flex items-center justify-center mx-auto">
+                <Radio className="w-6 h-6 text-[#D4AF37]" />
+              </div>
+              <p className="font-mono-tabular text-xs uppercase tracking-widest text-[#D4AF37]">
+                Sin transmisiones activas ahora · 0 salas en curso
+              </p>
+              <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6]">
+                Qué es Noctabooks Live
+              </h3>
+              <p className="text-xs sm:text-sm leading-relaxed text-[#C9BFAF] max-w-2xl mx-auto">
+                <strong className="text-[#F5EFE6]">Noctabooks Live</strong> es el punto de encuentro en tiempo real entre autores, autoras y su comunidad: abrí transmisiones en video o vivos solo de audio para leer capítulos en voz alta, responder preguntas y debatir teorías junto al Club de Fans.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-left">
+              <div className="rounded-xl border border-[#3B161E] bg-[#0B090A]/85 p-4 space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
+                  <Video className="w-4 h-4" />
+                  <span>Video o Vivos de Audio</span>
+                </div>
+                <p className="text-xs leading-relaxed text-[#C9BFAF]">
+                  Elegí transmitir con cámara o crear un vivo íntimo solo con tu voz para lecturas nocturnas cómodas.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#3B161E] bg-[#0B090A]/85 p-4 space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
+                  <MessageCircleQuestion className="w-4 h-4" />
+                  <span>Chat y Cola de Preguntas</span>
+                </div>
+                <p className="text-xs leading-relaxed text-[#C9BFAF]">
+                  Destacá hasta 30 preguntas del público en pantalla para responder dudas sobre personajes y giros.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[#3B161E] bg-[#0B090A]/85 p-4 space-y-1.5">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
+                  <Sparkles className="w-4 h-4" />
+                  <span>Conectado al Club de Fans</span>
+                </div>
+                <p className="text-xs leading-relaxed text-[#C9BFAF]">
+                  Cada vivo propuesto se sincroniza con el Club de Fans para sumar interesados y recibir avisos antes de empezar.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProposeForm(false);
+                  setShowNewRoom(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-5 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] min-h-[44px]"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Crear Sala En Vivo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowNewRoom(false);
+                  setShowProposeForm(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-5 py-2.5 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] min-h-[44px]"
+              >
+                <CalendarClock className="w-4 h-4 text-[#D4AF37]" />
+                <span>Proponer un Vivo</span>
+              </button>
+              {onOpenFanClub && (
+                <button
+                  type="button"
+                  onClick={onOpenFanClub}
+                  className="inline-flex items-center gap-2 rounded-lg border border-[#3B161E] bg-[#0B090A] px-4 py-2.5 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37] min-h-[44px]"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Ir a Club de Fans</span>
+                </button>
+              )}
+            </div>
+          </section>
+
+          {renderDiscoveryBlocks()}
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {activeRooms.map((room) => {
-            const hostCard = isRoomHost(room);
-            return (
-              <div
-                key={room.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => enterRoom(room.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    enterRoom(room.id);
-                  }
-                }}
-                className="group cursor-pointer text-left rounded-2xl border border-[#3B161E] bg-[#140F11] hover:border-[#D4AF37] hover:bg-[#5C1624]/25 p-5 transition-all flex flex-col justify-between gap-4"
-              >
-                <div>
-                  <div className="flex items-center justify-between gap-2 text-xs mb-2">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#D4AF37]">
-                      <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
-                      {room.mode === 'Video' ? (
-                        <Video className="w-3.5 h-3.5" />
-                      ) : (
-                        <Mic className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {room.status} · {room.mode}
-                      </span>
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-[#C9BFAF]">
-                      {room.privacy === 'Club de Fans' && (
-                        <Lock className="w-3 h-3 text-[#D4AF37]" />
-                      )}
-                      {room.privacy}
-                    </span>
-                  </div>
-
-                  <h3 className="font-display text-2xl font-semibold text-[#F5EFE6] group-hover:text-[#D4AF37] transition-colors">
-                    {room.title}
-                  </h3>
-
-                  {room.bookTitle && (
-                    <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-[#D4AF37]">
-                      <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                      <span>Libro: {room.bookTitle}</span>
-                    </p>
-                  )}
-
-                  <p className="mt-1.5 text-xs text-[#C9BFAF] line-clamp-2">{room.topic}</p>
-                </div>
-
-                <div className="pt-3 border-t border-[#3B161E]/80 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 text-xs text-[#C9BFAF]">
-                    <span className="inline-flex items-center gap-1 font-medium text-[#F5EFE6]">
-                      {room.hostName}
-                      {room.hostIsFounder && <Crown className="w-3.5 h-3.5 text-[#D4AF37]" />}
-                    </span>
-                    <span className="font-mono-tabular inline-flex items-center gap-1 text-[#C9BFAF]">
-                      <Users className="w-3.5 h-3.5 text-[#D4AF37]" />
-                      {room.viewersCount}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {liveNowRooms.map((room) => {
+              const hostCard = isRoomHost(room);
+              return (
+                <div
+                  key={room.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => enterRoom(room.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
                       enterRoom(room.id);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] shrink-0"
-                  >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>{hostCard ? 'Entrar a mi sala' : 'Entrar al vivo'}</span>
-                  </button>
+                    }
+                  }}
+                  className="group cursor-pointer text-left rounded-2xl border border-[#3B161E] bg-[#140F11] hover:border-[#D4AF37] hover:bg-[#5C1624]/25 p-5 transition-all flex flex-col justify-between gap-4"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 text-xs mb-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#D4AF37]">
+                        <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
+                        {room.mode === 'Video' ? (
+                          <Video className="w-3.5 h-3.5" />
+                        ) : (
+                          <Mic className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {room.status} · {room.mode}
+                        </span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[#C9BFAF]">
+                        {room.privacy === 'Club de Fans' && (
+                          <Lock className="w-3 h-3 text-[#D4AF37]" />
+                        )}
+                        {room.privacy}
+                      </span>
+                    </div>
+
+                    <h3 className="font-display text-2xl font-semibold text-[#F5EFE6] group-hover:text-[#D4AF37] transition-colors">
+                      {room.title}
+                    </h3>
+
+                    {room.bookTitle && (
+                      <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-[#D4AF37]">
+                        <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                        <span>Libro: {room.bookTitle}</span>
+                      </p>
+                    )}
+
+                    <p className="mt-1.5 text-xs text-[#C9BFAF] line-clamp-2">{room.topic}</p>
+                  </div>
+
+                  <div className="pt-3 border-t border-[#3B161E]/80 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 text-xs text-[#C9BFAF]">
+                      <span className="inline-flex items-center gap-1 font-medium text-[#F5EFE6]">
+                        {room.hostName}
+                        {room.hostIsFounder && <Crown className="w-3.5 h-3.5 text-[#D4AF37]" />}
+                      </span>
+                      <span className="font-mono-tabular inline-flex items-center gap-1 text-[#C9BFAF]">
+                        <Users className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        {room.viewersCount}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {(onReportRoom || onReportComment) && !hostCard && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerRoomReport(room);
+                          }}
+                          title="Reportar Sala al equipo de moderación"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-[11px] font-medium text-[#9C8D80] hover:border-[#D4AF37]/60 hover:text-[#D4AF37] transition-colors shrink-0"
+                        >
+                          <Flag className="w-3 h-3" />
+                          <span>Reportar Sala</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          enterRoom(room.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{hostCard ? 'Entrar a mi sala' : 'Entrar al vivo'}</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+
+          {renderDiscoveryBlocks()}
         </div>
       )}
 
@@ -1103,12 +1692,24 @@ export const LiveView: React.FC<LiveViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2 shrink-0">
                   <div className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#0B090A] px-3 py-1.5 text-xs font-mono-tabular text-[#F5EFE6]">
                     <Users className="w-3.5 h-3.5 text-[#D4AF37]" />
                     <span>{liveViewerCount ?? enteredRoom.viewersCount}</span>
                     <span className="hidden sm:inline text-[#C9BFAF]">espectadores</span>
                   </div>
+
+                  {(onReportRoom || onReportComment) && (
+                    <button
+                      type="button"
+                      onClick={() => triggerRoomReport(enteredRoom)}
+                      title="Reportar Sala al equipo de moderación"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-[11px] font-medium text-[#9C8D80] hover:border-[#D4AF37]/60 hover:text-[#D4AF37] transition-colors"
+                    >
+                      <Flag className="w-3 h-3" />
+                      <span>Reportar Sala</span>
+                    </button>
+                  )}
 
                   {canModerateRoom(enteredRoom) && onEndRoom && (
                     <button
