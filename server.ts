@@ -210,7 +210,27 @@ function isGmailAddress(email: string): boolean {
 
 type VerificationPurpose = 'register' | 'recover';
 
-const VERIFICATION_HMAC_SECRET = crypto.randomBytes(32).toString('hex');
+const VERIFICATION_SECRET_FILE = path.join(os.tmpdir(), 'noctabooks-auth-secret.txt');
+function loadOrCreateVerificationSecret(): string {
+  try {
+    if (fs.existsSync(VERIFICATION_SECRET_FILE)) {
+      const existing = fs.readFileSync(VERIFICATION_SECRET_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+  } catch {
+    // Regenerate below
+  }
+  const secret = crypto.randomBytes(32).toString('hex');
+  try {
+    fs.writeFileSync(VERIFICATION_SECRET_FILE, secret, { mode: 0o600 });
+  } catch {
+    // Keep in memory
+  }
+  return secret;
+}
+
+const VERIFICATION_HMAC_SECRET = loadOrCreateVerificationSecret();
+const CHALLENGES_FILE = path.join(os.tmpdir(), 'noctabooks-email-challenges.json');
 
 interface EmailVerificationChallenge {
   codeHash: string;
@@ -223,6 +243,36 @@ interface EmailVerificationChallenge {
 }
 
 const emailVerificationChallenges = new Map<string, EmailVerificationChallenge>();
+
+try {
+  if (fs.existsSync(CHALLENGES_FILE)) {
+    const raw = JSON.parse(fs.readFileSync(CHALLENGES_FILE, 'utf8')) as Array<
+      [string, EmailVerificationChallenge]
+    >;
+    if (Array.isArray(raw)) {
+      const now = Date.now();
+      for (const [key, item] of raw) {
+        if (key && item?.codeHash && item?.expiresAt > now) {
+          emailVerificationChallenges.set(key, item);
+        }
+      }
+    }
+  }
+} catch {
+  // Start with empty challenges map
+}
+
+function saveChallengesToDisk() {
+  try {
+    const now = Date.now();
+    const active = Array.from(emailVerificationChallenges.entries()).filter(
+      ([, item]) => item.expiresAt > now,
+    );
+    fs.writeFileSync(CHALLENGES_FILE, JSON.stringify(active), { mode: 0o600 });
+  } catch {
+    // Keep in memory if disk write fails
+  }
+}
 
 function getChallengeKey(email: string, purpose: VerificationPurpose): string {
   return `${purpose}:${email.trim().toLowerCase()}`;
@@ -786,64 +836,71 @@ async function startServer() {
 
   // Issue unique 6-digit Gmail verification code (client dispatches via hidden FormSubmit form+iframe and shows backup notice)
   app.post('/api/auth/send-verification-code', (req, res) => {
-    const { email, purpose } = req.body ?? {};
-    const cleanEmail = String(email || '').trim().toLowerCase();
-    const resolvedPurpose: VerificationPurpose = purpose === 'recover' ? 'recover' : 'register';
+    try {
+      const { email, purpose } = req.body ?? {};
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      const resolvedPurpose: VerificationPurpose = purpose === 'recover' ? 'recover' : 'register';
 
-    if (!cleanEmail || !isGmailAddress(cleanEmail)) {
-      return res.status(400).json({
-        error: 'Ingresá una dirección de Gmail válida (@gmail.com) para recibir tu código único de 6 dígitos.',
+      if (!cleanEmail || !isGmailAddress(cleanEmail)) {
+        return res.status(400).json({
+          error: 'Ingresá una dirección de Gmail válida (@gmail.com) para recibir tu código único de 6 dígitos.',
+        });
+      }
+
+      if (
+        resolvedPurpose === 'register' &&
+        !platformSettings.publicRegistrationEnabled &&
+        !isAuthorizedCreatorEmail(cleanEmail)
+      ) {
+        return res.status(503).json({
+          error: platformSettings.maintenanceMessage,
+          maintenance: true,
+        });
+      }
+
+      if (suspendedAccounts.has(cleanEmail)) {
+        return res.status(403).json({
+          error: 'Esta cuenta fue cerrada permanentemente por infringir las Leyes de Noctabooks.',
+          suspended: true,
+        });
+      }
+
+      const key = getChallengeKey(cleanEmail, resolvedPurpose);
+      const existing = emailVerificationChallenges.get(key);
+      const now = Date.now();
+      const cooldownMs = 20 * 1000;
+      if (existing && now - existing.lastSentAt < cooldownMs) {
+        const waitSec = Math.ceil((cooldownMs - (now - existing.lastSentAt)) / 1000);
+        return res.status(429).json({
+          error: `Esperá ${waitSec} segundos antes de solicitar un nuevo código.`,
+          cooldownSec: waitSec,
+        });
+      }
+
+      const code = String(crypto.randomInt(100000, 1000000));
+      const salt = crypto.randomBytes(16).toString('hex');
+      emailVerificationChallenges.set(key, {
+        codeHash: hashVerificationCode(cleanEmail, resolvedPurpose, code, salt),
+        salt,
+        expiresAt: now + 10 * 60 * 1000,
+        lastSentAt: now,
+        attempts: 0,
+        verified: false,
+      });
+      saveChallengesToDisk();
+
+      return res.json({
+        ok: true,
+        code,
+        expiresInMinutes: 10,
+        cooldownSec: 20,
+        message: `Generamos tu código único de 6 dígitos para ${cleanEmail}. Revisá tu Gmail o usá el aviso interno de respaldo abajo (vence en 10 minutos).`,
+      });
+    } catch {
+      return res.status(500).json({
+        error: 'Error interno temporal al emitir el código.',
       });
     }
-
-    if (
-      resolvedPurpose === 'register' &&
-      !platformSettings.publicRegistrationEnabled &&
-      !isAuthorizedCreatorEmail(cleanEmail)
-    ) {
-      return res.status(503).json({
-        error: platformSettings.maintenanceMessage,
-        maintenance: true,
-      });
-    }
-
-    if (suspendedAccounts.has(cleanEmail)) {
-      return res.status(403).json({
-        error: 'Esta cuenta fue cerrada permanentemente por infringir las Leyes de Noctabooks.',
-        suspended: true,
-      });
-    }
-
-    const key = getChallengeKey(cleanEmail, resolvedPurpose);
-    const existing = emailVerificationChallenges.get(key);
-    const now = Date.now();
-    const cooldownMs = 20 * 1000;
-    if (existing && now - existing.lastSentAt < cooldownMs) {
-      const waitSec = Math.ceil((cooldownMs - (now - existing.lastSentAt)) / 1000);
-      return res.status(429).json({
-        error: `Esperá ${waitSec} segundos antes de solicitar un nuevo código.`,
-        cooldownSec: waitSec,
-      });
-    }
-
-    const code = String(crypto.randomInt(100000, 1000000));
-    const salt = crypto.randomBytes(16).toString('hex');
-    emailVerificationChallenges.set(key, {
-      codeHash: hashVerificationCode(cleanEmail, resolvedPurpose, code, salt),
-      salt,
-      expiresAt: now + 10 * 60 * 1000,
-      lastSentAt: now,
-      attempts: 0,
-      verified: false,
-    });
-
-    return res.json({
-      ok: true,
-      code,
-      expiresInMinutes: 10,
-      cooldownSec: 20,
-      message: `Enviamos tu código único de 6 dígitos a ${cleanEmail} y también te lo mostramos en el aviso interno de respaldo (vence en 10 minutos).`,
-    });
   });
 
   // Verify 6-digit Gmail code for registration or password recovery

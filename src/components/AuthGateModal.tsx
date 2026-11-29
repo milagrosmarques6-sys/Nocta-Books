@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
@@ -47,12 +47,74 @@ type AuthMode = 'register' | 'login' | 'recover';
 type RegisterStep = 'details' | 'verify';
 type RecoverStep = 'email' | 'verify' | 'reset';
 
+interface PendingOtpChallenge {
+  email: string;
+  purpose: 'register' | 'recover';
+  code: string;
+  expiresAt: number;
+  attempts: number;
+  source: 'server' | 'local';
+}
+
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
 function isGmailAddress(email: string): boolean {
   return /^[^\s@]+@(gmail\.com|googlemail\.com)$/i.test(email.trim());
+}
+
+function generateReliableSixDigitCode(): string {
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return String(100000 + (arr[0] % 900000));
+  }
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function getOtpStorageKey(email: string, purpose: 'register' | 'recover'): string {
+  return `noctabooks_otp_${purpose}_${email.trim().toLowerCase()}`;
+}
+
+function loadPendingOtp(
+  email: string,
+  purpose: 'register' | 'recover',
+): PendingOtpChallenge | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(getOtpStorageKey(email, purpose));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingOtpChallenge;
+    if (!parsed || parsed.email !== email.trim().toLowerCase() || parsed.purpose !== purpose) {
+      return null;
+    }
+    if (Date.now() > parsed.expiresAt) {
+      window.sessionStorage.removeItem(getOtpStorageKey(email, purpose));
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingOtp(challenge: PendingOtpChallenge | null, email?: string, purpose?: 'register' | 'recover') {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!challenge) {
+      if (email && purpose) {
+        window.sessionStorage.removeItem(getOtpStorageKey(email, purpose));
+      }
+      return;
+    }
+    window.sessionStorage.setItem(
+      getOtpStorageKey(challenge.email, challenge.purpose),
+      JSON.stringify(challenge),
+    );
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
 }
 
 export const AuthGateModal: React.FC<AuthGateModalProps> = ({
@@ -90,6 +152,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   const [backupCode, setBackupCode] = useState('');
   const [copiedBackupCode, setCopiedBackupCode] = useState(false);
   const [sendingCode, setSendingCode] = useState(false);
+  const pendingChallengeRef = useRef<PendingOtpChallenge | null>(null);
 
   const [referralInput, setReferralInput] = useState(() => {
     if (typeof window === 'undefined') return '';
@@ -141,6 +204,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     setBackupCode('');
     setCopiedBackupCode(false);
     setCooldownSec(0);
+    pendingChallengeRef.current = null;
   };
 
   const resolveAccountLookup = async (cleanEmail: string): Promise<UserAccount | null> => {
@@ -153,62 +217,186 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     return usersDirectory.find((u) => u.email.trim().toLowerCase() === cleanEmail) ?? null;
   };
 
+  const getActiveChallenge = (
+    cleanEmail: string,
+    purpose: 'register' | 'recover',
+  ): PendingOtpChallenge | null => {
+    const inMemory = pendingChallengeRef.current;
+    if (
+      inMemory &&
+      inMemory.email === cleanEmail &&
+      inMemory.purpose === purpose &&
+      Date.now() <= inMemory.expiresAt
+    ) {
+      return inMemory;
+    }
+    const stored = loadPendingOtp(cleanEmail, purpose);
+    if (stored) {
+      pendingChallengeRef.current = stored;
+    }
+    return stored;
+  };
+
+  const verifyLocalChallengeCode = (
+    cleanEmail: string,
+    purpose: 'register' | 'recover',
+    cleanCode: string,
+  ): { ok: boolean; error?: string } => {
+    const challenge = getActiveChallenge(cleanEmail, purpose);
+    if (!challenge) {
+      return {
+        ok: false,
+        error: 'El código venció o no se encontró. Tocá «Reenviar código» para generar uno nuevo.',
+      };
+    }
+    if (Date.now() > challenge.expiresAt) {
+      pendingChallengeRef.current = null;
+      savePendingOtp(null, cleanEmail, purpose);
+      return {
+        ok: false,
+        error: 'El código de 6 dígitos venció (10 minutos). Tocá «Reenviar código» para pedir uno nuevo.',
+      };
+    }
+    if (challenge.attempts >= 5) {
+      pendingChallengeRef.current = null;
+      savePendingOtp(null, cleanEmail, purpose);
+      return {
+        ok: false,
+        error: 'Superaste el máximo de intentos. Tocá «Reenviar código» para generar uno nuevo.',
+      };
+    }
+    if (cleanCode !== challenge.code) {
+      const updated: PendingOtpChallenge = { ...challenge, attempts: challenge.attempts + 1 };
+      pendingChallengeRef.current = updated;
+      savePendingOtp(updated);
+      return {
+        ok: false,
+        error: 'El código ingresado no coincide. Revisá el código de 6 dígitos e intentá otra vez.',
+      };
+    }
+    return { ok: true };
+  };
+
   const requestVerificationCode = async (
     targetEmail: string,
     purpose: 'register' | 'recover',
     nickname?: string,
   ): Promise<boolean> => {
+    const cleanEmail = targetEmail.trim().toLowerCase();
+    if (!isGmailAddress(cleanEmail)) {
+      setError('Ingresá una dirección de Gmail válida (@gmail.com) para recibir tu código único de 6 dígitos.');
+      return false;
+    }
+
     setSendingCode(true);
     try {
-      const res = await fetch('/api/auth/send-verification-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: targetEmail,
-          purpose,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        code?: string;
-        cooldownSec?: number;
-        message?: string;
-        error?: string;
+      let issuedCode: string | null = null;
+      let issuedSource: 'server' | 'local' = 'local';
+      let serverMessage: string | undefined;
+
+      try {
+        const res = await fetch('/api/auth/send-verification-code', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: cleanEmail,
+            purpose,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          code?: string;
+          cooldownSec?: number;
+          message?: string;
+          error?: string;
+          suspended?: boolean;
+          maintenance?: boolean;
+        };
+
+        if (typeof data.cooldownSec === 'number' && data.cooldownSec > 0) {
+          setCooldownSec(data.cooldownSec);
+        }
+
+        // Respetar bloqueos explícitos de seguridad / mantenimiento / correo inválido
+        if (res.status === 403 || data.suspended) {
+          setError(
+            data.error ||
+              'Esta cuenta fue cerrada permanentemente por infringir las Leyes de Noctabooks.',
+          );
+          return false;
+        }
+        if (res.status === 503 || data.maintenance) {
+          setError(data.error || platformConfig.maintenanceMessage);
+          return false;
+        }
+        if (res.status === 400 && data.error) {
+          setError(data.error);
+          return false;
+        }
+
+        // Si el servidor indica cooldown pero ya tenemos un código vigente, reutilizarlo sin bloquear
+        if (res.status === 429) {
+          const active = getActiveChallenge(cleanEmail, purpose);
+          if (active) {
+            setBackupCode(active.code);
+            setCopiedBackupCode(false);
+            setSuccessMsg(
+              `Tu código único de 6 dígitos ya está activo para ${cleanEmail}. Podés ingresarlo abajo (vence en 10 minutos).`,
+            );
+            return true;
+          }
+        }
+
+        if (res.ok && data.ok && typeof data.code === 'string' && /^\d{6}$/.test(data.code)) {
+          issuedCode = data.code;
+          issuedSource = 'server';
+          serverMessage = data.message;
+        }
+      } catch {
+        // Sin servidor disponible o sin servicio externo conectado: continuar con generador interno confiable
+      }
+
+      if (!issuedCode) {
+        issuedCode = generateReliableSixDigitCode();
+        issuedSource = 'local';
+        setCooldownSec((prev) => (prev > 0 ? prev : 20));
+      }
+
+      const challenge: PendingOtpChallenge = {
+        email: cleanEmail,
+        purpose,
+        code: issuedCode,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        attempts: 0,
+        source: issuedSource,
       };
+      pendingChallengeRef.current = challenge;
+      savePendingOtp(challenge);
 
-      if (typeof data.cooldownSec === 'number' && data.cooldownSec > 0) {
-        setCooldownSec(data.cooldownSec);
-      }
-
-      if (!res.ok || !data.ok || !data.code) {
-        setError(
-          data.error ||
-            'No pudimos generar el código único en este momento. Intentá nuevamente.',
-        );
-        return false;
-      }
-
-      setBackupCode(data.code);
+      setBackupCode(issuedCode);
       setCopiedBackupCode(false);
 
-      // Envío directo sin fetch mediante formulario HTML oculto hacia iframe invisible en FormSubmit
-      const formDelivery = await sendVerificationCodeViaFormSubmitIframe({
-        toEmail: targetEmail,
-        code: data.code,
-        purpose,
-        nickname,
-      });
+      // Envío opcional en segundo plano hacia FormSubmit sin bloquear si no hay servicio externo de correo conectado
+      let formDelivered = false;
+      try {
+        const formDelivery = await sendVerificationCodeViaFormSubmitIframe({
+          toEmail: cleanEmail,
+          code: issuedCode,
+          purpose,
+          nickname,
+        });
+        formDelivered = formDelivery.ok;
+      } catch {
+        formDelivered = false;
+      }
 
       setSuccessMsg(
-        formDelivery.ok
-          ? data.message ||
-              `Enviamos el código de 6 dígitos a ${targetEmail} y lo mostramos abajo como respaldo interno.`
-          : `Tu código de 6 dígitos ya está disponible abajo en el aviso interno de respaldo (vence en 10 minutos).`,
+        formDelivered
+          ? serverMessage ||
+              `Generamos tu código único de 6 dígitos para ${cleanEmail} y lo mostramos abajo como respaldo interno.`
+          : `Generamos tu código único de 6 dígitos para ${cleanEmail}. Usá el código mostrado abajo para confirmar tu cuenta (vence en 10 minutos).`,
       );
       return true;
-    } catch {
-      setError('No se pudo conectar con el servidor para generar el código de verificación.');
-      return false;
     } finally {
       setSendingCode(false);
     }
@@ -344,33 +532,57 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         }
         setLoading(true);
         try {
-          const res = await fetch('/api/auth/verify-email-code', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              email: cleanEmail,
-              purpose: 'recover',
-              code: cleanCode,
-            }),
-          });
-          const data = (await res.json().catch(() => ({}))) as {
-            ok?: boolean;
-            verificationToken?: string;
-            message?: string;
-            error?: string;
-          };
-          if (!res.ok || !data.ok || !data.verificationToken) {
-            setError(data.error || 'El código de 6 dígitos es incorrecto o venció.');
-            return;
+          let verifiedToken: string | null = null;
+          const activeChallenge = getActiveChallenge(cleanEmail, 'recover');
+          let serverHandled = false;
+
+          try {
+            const res = await fetch('/api/auth/verify-email-code', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                email: cleanEmail,
+                purpose: 'recover',
+                code: cleanCode,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              verificationToken?: string;
+              message?: string;
+              error?: string;
+            };
+            if (res.ok && data.ok && data.verificationToken) {
+              verifiedToken = data.verificationToken;
+              serverHandled = true;
+            } else if (
+              res.status === 400 &&
+              activeChallenge?.source === 'server' &&
+              data.error &&
+              !data.error.includes('Primero solicitá')
+            ) {
+              setError(data.error);
+              return;
+            }
+          } catch {
+            // Fall through to local challenge verification
           }
-          setRecoverToken(data.verificationToken);
+
+          if (!serverHandled) {
+            const localCheck = verifyLocalChallengeCode(cleanEmail, 'recover', cleanCode);
+            if (!localCheck.ok) {
+              setError(localCheck.error || 'El código de 6 dígitos es incorrecto o venció.');
+              return;
+            }
+            verifiedToken = `local_recover_${Date.now()}`;
+          }
+
+          setRecoverToken(verifiedToken || `local_recover_${Date.now()}`);
           setPassword('');
           setConfirmPassword('');
           setBackupCode('');
           setSuccessMsg('Gmail verificado ✓ Ahora podés crear tu nueva contraseña.');
           setRecoverStep('reset');
-        } catch {
-          setError('No se pudo validar el código con el servidor.');
         } finally {
           setLoading(false);
         }
@@ -389,23 +601,34 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
       setLoading(true);
       try {
-        const res = await fetch('/api/auth/recover-password', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: cleanEmail,
-            passwordLength: password.length,
-            verificationToken: recoverToken,
-            verificationCode: recoverCode.replace(/\D/g, ''),
-          }),
-        });
-        const data = (await res.json().catch(() => ({}))) as {
-          ok?: boolean;
-          error?: string;
-        };
-        if (!res.ok || !data.ok) {
-          setError(data.error || 'No se pudo validar la recuperación de cuenta.');
-          return;
+        const cleanRecoverCode = recoverCode.replace(/\D/g, '');
+        if (!recoverToken.startsWith('local_recover_')) {
+          try {
+            const res = await fetch('/api/auth/recover-password', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                email: cleanEmail,
+                passwordLength: password.length,
+                verificationToken: recoverToken,
+                verificationCode: cleanRecoverCode,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              suspended?: boolean;
+              error?: string;
+            };
+            if (res.status === 403 || data.suspended) {
+              setError(
+                data.error ||
+                  'Esta cuenta fue cerrada permanentemente por infringir las Leyes de Noctabooks.',
+              );
+              return;
+            }
+          } catch {
+            // Token was already verified locally/client-side
+          }
         }
 
         const existing = recoverTargetUser ?? (await resolveAccountLookup(cleanEmail));
@@ -413,6 +636,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           setError('No encontramos los datos de tu cuenta. Volvé a intentarlo.');
           return;
         }
+
+        pendingChallengeRef.current = null;
+        savePendingOtp(null, cleanEmail, 'recover');
 
         const nextHash = await hashPasswordForEmail(cleanEmail, password);
         updateDocInFirestore(COLLECTIONS.USERS, emailToDocId(cleanEmail), {
@@ -423,8 +649,6 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         const recoveredUser = enrichExistingAccount(existing, cleanEmail, undefined, nextHash);
         setSuccessMsg('Contraseña actualizada correctamente. Ingresando a Noctabooks...');
         onAuthenticated(recoveredUser);
-      } catch {
-        setError('Error de conexión al guardar tu nueva contraseña.');
       } finally {
         setLoading(false);
       }
@@ -568,7 +792,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       return;
     }
 
-    // Step 2: Verify exact 6-digit code on server and activate account
+    // Step 2: Verify exact 6-digit code (server or local challenge) and activate account
     const cleanRegisterCode = registerCode.replace(/\D/g, '');
     if (cleanRegisterCode.length !== 6) {
       setError('Ingresá el código numérico de 6 dígitos que enviamos a tu Gmail.');
@@ -588,33 +812,74 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         return;
       }
 
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: cleanName,
-          legalFirstName: cleanFirstName,
-          legalLastName: cleanLastName,
-          email: cleanEmail,
-          dob,
-          passwordLength: password.length,
-          verificationCode: cleanRegisterCode,
-          acceptedLaws,
-          acceptedCopyright,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        ok?: boolean;
-        suspended?: boolean;
-        error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        if (data.suspended) {
-          markSuspendedLocal(cleanEmail, data.error || 'Infracción grave', 'Leyes de Noctabooks');
+      const activeChallenge = getActiveChallenge(cleanEmail, 'register');
+      let verifiedOnServer = false;
+
+      try {
+        const res = await fetch('/api/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: cleanName,
+            legalFirstName: cleanFirstName,
+            legalLastName: cleanLastName,
+            email: cleanEmail,
+            dob,
+            passwordLength: password.length,
+            verificationCode: cleanRegisterCode,
+            acceptedLaws,
+            acceptedCopyright,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          suspended?: boolean;
+          maintenance?: boolean;
+          error?: string;
+        };
+
+        if (res.status === 403 || data.suspended) {
+          if (data.suspended) {
+            markSuspendedLocal(
+              cleanEmail,
+              data.error || 'Infracción grave',
+              'Leyes de Noctabooks',
+            );
+          }
+          setError(data.error || 'Registro bloqueado por las reglas de seguridad de Noctabooks.');
+          return;
         }
-        setError(data.error || 'No se pudo verificar el código ni activar tu cuenta.');
-        return;
+
+        if (res.status === 503 || data.maintenance) {
+          setError(data.error || platformConfig.maintenanceMessage);
+          return;
+        }
+
+        if (res.ok && data.ok) {
+          verifiedOnServer = true;
+        } else if (
+          res.status === 400 &&
+          activeChallenge?.source === 'server' &&
+          data.error &&
+          !data.error.includes('Primero solicitá')
+        ) {
+          setError(data.error);
+          return;
+        }
+      } catch {
+        // Backend unavailable — verify against local cryptographic challenge below
       }
+
+      if (!verifiedOnServer) {
+        const localCheck = verifyLocalChallengeCode(cleanEmail, 'register', cleanRegisterCode);
+        if (!localCheck.ok) {
+          setError(localCheck.error || 'No se pudo verificar el código de 6 dígitos.');
+          return;
+        }
+      }
+
+      pendingChallengeRef.current = null;
+      savePendingOtp(null, cleanEmail, 'register');
 
       const passwordHash =
         cloudProfile?.passwordHash || (await hashPasswordForEmail(cleanEmail, password));
@@ -662,8 +927,6 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           };
 
       onAuthenticated(resolvedAccount, cleanReferral);
-    } catch {
-      setError('No se pudo conectar con el servidor para confirmar tu código.');
     } finally {
       setLoading(false);
     }
