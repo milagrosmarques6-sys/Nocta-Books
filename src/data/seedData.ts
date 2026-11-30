@@ -894,6 +894,9 @@ export const INITIAL_READING_STREAK: ReadingStreakState = {
   midnightMinutes: 0,
   totalReadingMinutes: 0,
   unlockedBadges: [],
+  dailyMinutes: {},
+  monthlyMinutes: {},
+  trackingVersion: 2,
 };
 
 export const CHAPTER_REACTION_META: Array<{

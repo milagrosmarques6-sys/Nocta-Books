@@ -179,6 +179,7 @@ export interface ReadingStreakState {
   unlockedBadges: string[];
   dailyMinutes?: Record<string, number>;
   monthlyMinutes?: Record<string, number>;
+  trackingVersion?: number;
 }
 
 export interface ReadingBookmark {

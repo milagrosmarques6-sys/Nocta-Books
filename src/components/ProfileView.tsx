@@ -82,6 +82,7 @@ interface ProfileViewProps {
   onRedeemFounderCode: (code: string) => { ok: boolean; message: string };
   onLogout: () => void;
   onOpenFanClub?: () => void;
+  onResetReadingStats?: () => void;
   appTheme?: AppThemeId;
   onChangeAppTheme?: (theme: AppThemeId) => void;
 }
@@ -106,11 +107,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onRedeemFounderCode,
   onLogout,
   onOpenFanClub,
+  onResetReadingStats,
   appTheme,
   onChangeAppTheme,
 }) => {
   const [editingBio, setEditingBio] = useState(false);
   const [bioDraft, setBioDraft] = useState(user.bio);
+  const [confirmingStatsReset, setConfirmingStatsReset] = useState(false);
+  const [statsResetMsg, setStatsResetMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setBioDraft(user.bio);
@@ -399,18 +403,68 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        {readingStreak.unlockedBadges.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {readingStreak.unlockedBadges.map((badge) => (
-              <span
-                key={badge}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#0B090A] px-2.5 py-1 font-semibold text-[#D4AF37]"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                {badge}
-              </span>
-            ))}
-          </div>
+        <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+          {readingStreak.unlockedBadges.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {readingStreak.unlockedBadges.map((badge) => (
+                <span
+                  key={badge}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#0B090A] px-2.5 py-1 font-semibold text-[#D4AF37]"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {badge}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {onResetReadingStats && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {confirmingStatsReset ? (
+                <>
+                  <span className="text-[11px] text-[#E3D8CA]">¿Poner en 0 min y 0 noches?</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onResetReadingStats();
+                      setConfirmingStatsReset(false);
+                      setStatsResetMsg('Estadísticas de lectura reiniciadas a 0.');
+                      window.setTimeout(() => setStatsResetMsg(null), 3500);
+                    }}
+                    className="rounded-lg border border-red-500/45 bg-red-950/40 px-2.5 py-1 text-[11px] font-semibold text-red-200 hover:bg-red-900/50 transition-colors"
+                  >
+                    Sí, reiniciar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmingStatsReset(false)}
+                    className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-[11px] font-medium text-[#C9BFAF] hover:text-[#F5EFE6] transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatsResetMsg(null);
+                    setConfirmingStatsReset(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A]/80 px-2.5 py-1.5 text-[11px] font-medium text-[#9C8D80] hover:border-[#D4AF37]/45 hover:text-[#D4AF37] transition-colors"
+                  title="Reiniciar tiempo de lectura y racha nocturna a cero"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Reiniciar estadísticas de lectura</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {statsResetMsg && (
+          <p className="w-full text-[11px] text-[#D4AF37] font-medium pt-1 border-t border-[#251116]">
+            {statsResetMsg}
+          </p>
         )}
       </section>
 

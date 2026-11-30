@@ -242,6 +242,10 @@ export default function App() {
 
   // Active overlays
   const [readerTarget, setReaderTarget] = useState<{ novel: Novel; chapterIdx: number } | null>(null);
+  const readerTargetRef = React.useRef<{ novel: Novel; chapterIdx: number } | null>(null);
+  useEffect(() => {
+    readerTargetRef.current = readerTarget;
+  }, [readerTarget]);
   const [studioNovelId, setStudioNovelId] = useState<string | null>(null);
   const [reviewsTargetNovel, setReviewsTargetNovel] = useState<Novel | null>(null);
   const [sharedListTarget, setSharedListTarget] = useState<ReadingList | null>(null);
@@ -852,15 +856,28 @@ export default function App() {
           );
         }
         if (ws.readingStreak && typeof ws.readingStreak === 'object') {
-          setReadingStreak({
-            ...INITIAL_READING_STREAK,
-            ...ws.readingStreak,
-            unlockedBadges: Array.isArray(ws.readingStreak.unlockedBadges)
-              ? ws.readingStreak.unlockedBadges
-              : [],
-            dailyMinutes: ws.readingStreak.dailyMinutes ?? {},
-            monthlyMinutes: ws.readingStreak.monthlyMinutes ?? {},
-          });
+          if (ws.readingStreak.trackingVersion === 2) {
+            setReadingStreak({
+              ...INITIAL_READING_STREAK,
+              ...ws.readingStreak,
+              unlockedBadges: Array.isArray(ws.readingStreak.unlockedBadges)
+                ? ws.readingStreak.unlockedBadges
+                : [],
+              dailyMinutes: ws.readingStreak.dailyMinutes ?? {},
+              monthlyMinutes: ws.readingStreak.monthlyMinutes ?? {},
+              trackingVersion: 2,
+            });
+          } else {
+            const resetStreak: ReadingStreakState = {
+              ...INITIAL_READING_STREAK,
+              trackingVersion: 2,
+            };
+            setReadingStreak(resetStreak);
+            saveUserWorkspace(cleanEmail, {
+              ...ws,
+              readingStreak: resetStreak,
+            }).catch(() => {});
+          }
         }
         if (ws.bookmarks && typeof ws.bookmarks === 'object') setBookmarks(ws.bookmarks);
         if (ws.privateNotes && typeof ws.privateNotes === 'object') setPrivateNotes(ws.privateNotes);
@@ -1404,6 +1421,12 @@ export default function App() {
   }, []);
 
   const handleRecordReadingMinutes = useCallback((minutes: number, isMidnight: boolean) => {
+    if (!readerTargetRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
+    const safeMinutes = Math.min(1, Math.floor(minutes));
+    if (safeMinutes <= 0) return;
+
     const today = new Date().toISOString().slice(0, 10);
     const monthKey = today.slice(0, 7);
     setReadingStreak((prev) => {
@@ -1414,15 +1437,15 @@ export default function App() {
         const diffDays = Number.isFinite(lastMs) ? Math.round((todayMs - lastMs) / 86400000) : 0;
         nextNights = diffDays === 1 ? prev.consecutiveNights + 1 : 1;
       }
-      const nextMidnight = prev.midnightMinutes + (isMidnight ? minutes : 0);
-      const nextTotal = prev.totalReadingMinutes + minutes;
+      const nextMidnight = prev.midnightMinutes + (isMidnight ? safeMinutes : 0);
+      const nextTotal = prev.totalReadingMinutes + safeMinutes;
       const nextDaily = {
         ...(prev.dailyMinutes ?? {}),
-        [today]: (prev.dailyMinutes?.[today] ?? 0) + minutes,
+        [today]: (prev.dailyMinutes?.[today] ?? 0) + safeMinutes,
       };
       const nextMonthly = {
         ...(prev.monthlyMinutes ?? {}),
-        [monthKey]: (prev.monthlyMinutes?.[monthKey] ?? 0) + minutes,
+        [monthKey]: (prev.monthlyMinutes?.[monthKey] ?? 0) + safeMinutes,
       };
       const badgeSet = new Set(prev.unlockedBadges);
       if (nextMidnight >= 60) badgeSet.add('Búho de Medianoche');
@@ -1436,7 +1459,34 @@ export default function App() {
         unlockedBadges: Array.from(badgeSet),
         dailyMinutes: nextDaily,
         monthlyMinutes: nextMonthly,
+        trackingVersion: 2,
       };
+    });
+  }, []);
+
+  const handleResetReadingStats = useCallback(() => {
+    const cleanStreak: ReadingStreakState = {
+      ...INITIAL_READING_STREAK,
+      trackingVersion: 2,
+    };
+    setReadingStreak(cleanStreak);
+    setUser((prev) => {
+      if (!prev.readingGoal?.lastCelebratedPeriodKey) return prev;
+      const updatedUser: UserAccount = {
+        ...prev,
+        readingGoal: {
+          ...prev.readingGoal,
+          lastCelebratedPeriodKey: undefined,
+        },
+      };
+      if (updatedUser.email) {
+        saveDocToFirestore(
+          COLLECTIONS.USERS,
+          emailToDocId(updatedUser.email),
+          updatedUser as unknown as Record<string, unknown>,
+        ).catch(() => {});
+      }
+      return updatedUser;
     });
   }, []);
 
@@ -3627,6 +3677,7 @@ export default function App() {
             library={library}
             appTheme={appTheme}
             onChangeAppTheme={handleChangeAppTheme}
+            onResetReadingStats={handleResetReadingStats}
             onUpdateUser={(updated) => {
               setUser(updated);
               if (updated.themePreference) {
@@ -3771,6 +3822,54 @@ export default function App() {
             return {
               ...prev,
               [activeUserEmailKey]: nextList,
+            };
+          });
+        }}
+        onMarkNotificationRead={(id) => {
+          if (!activeUserEmailKey) return;
+          setUserNotificationsMap((prev) => {
+            const nextList = (prev[activeUserEmailKey] ?? []).map((n) =>
+              n.id === id ? { ...n, read: true } : n,
+            );
+            saveUserNotifications(activeUserEmailKey, nextList).catch(() => {});
+            return {
+              ...prev,
+              [activeUserEmailKey]: nextList,
+            };
+          });
+        }}
+        onDeleteNotification={(id) => {
+          if (!activeUserEmailKey) return;
+          setUserNotificationsMap((prev) => {
+            const nextList = (prev[activeUserEmailKey] ?? []).filter((n) => n.id !== id);
+            saveUserNotifications(activeUserEmailKey, nextList).catch(() => {});
+            return {
+              ...prev,
+              [activeUserEmailKey]: nextList,
+            };
+          });
+        }}
+        onClearCategory={(typesToClear) => {
+          if (!activeUserEmailKey) return;
+          const typeSet = new Set(typesToClear);
+          setUserNotificationsMap((prev) => {
+            const nextList = (prev[activeUserEmailKey] ?? []).filter(
+              (n) => !typeSet.has(n.type),
+            );
+            saveUserNotifications(activeUserEmailKey, nextList).catch(() => {});
+            return {
+              ...prev,
+              [activeUserEmailKey]: nextList,
+            };
+          });
+        }}
+        onClearAll={() => {
+          if (!activeUserEmailKey) return;
+          setUserNotificationsMap((prev) => {
+            saveUserNotifications(activeUserEmailKey, []).catch(() => {});
+            return {
+              ...prev,
+              [activeUserEmailKey]: [],
             };
           });
         }}

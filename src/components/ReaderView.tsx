@@ -689,17 +689,49 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  // Nocturnal reading timer: tracks live reading session & commits every minute
+  // Nocturnal reading timer: counts ONLY when an active chapter is open AND the tab/screen is visible
   const lastRecordedMinuteRef = useRef(0);
+  const [isReaderTabVisible, setIsReaderTabVisible] = useState<boolean>(() =>
+    typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+  );
+
   useEffect(() => {
-    lastRecordedMinuteRef.current = 0;
+    const syncVisibility = () => {
+      setIsReaderTabVisible(document.visibilityState === 'visible');
+    };
+    const handlePageHide = () => {
+      setIsReaderTabVisible(false);
+    };
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', syncVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', syncVisibility);
+    };
+  }, []);
+
+  const hasOpenChapter = Boolean(activeChapter && activeChapter.id);
+
+  useEffect(() => {
+    if (!hasOpenChapter || !isReaderTabVisible) {
+      return;
+    }
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        setIsReaderTabVisible(false);
+        return;
+      }
       setSessionSeconds((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [hasOpenChapter, isReaderTabVisible]);
 
   useEffect(() => {
+    if (!hasOpenChapter || !isReaderTabVisible) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
     const completedMinutes = Math.floor(sessionSeconds / 60);
     if (completedMinutes > lastRecordedMinuteRef.current) {
       lastRecordedMinuteRef.current = completedMinutes;
@@ -707,7 +739,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       const isNightOrMidnight = hour >= 22 || hour < 6;
       onRecordReadingMinutes(1, isNightOrMidnight);
     }
-  }, [sessionSeconds, onRecordReadingMinutes]);
+  }, [sessionSeconds, hasOpenChapter, isReaderTabVisible, onRecordReadingMinutes]);
 
   // Restore exact paragraph / scroll bookmark when opening a novel
   useEffect(() => {
