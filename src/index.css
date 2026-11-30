@@ -9,11 +9,21 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
+  html {
+    overscroll-behavior-y: none;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #0B090A;
     color: #F5EFE6;
     overflow-x: hidden;
+    overscroll-behavior-y: contain;
+  }
+
+  #root,
+  .nb-main-container {
+    overscroll-behavior-y: none;
   }
 }
 

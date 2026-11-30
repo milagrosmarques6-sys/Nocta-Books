@@ -153,7 +153,204 @@ const PRIMARY_CREATOR_EMAILS = new Set([
   'milagrosmarques6@gmail.com',
 ]);
 const SESSION_EMAIL_KEY = 'noctabooks_session_email_v3';
+const CACHED_USER_KEY = 'noctabooks_cached_session_user_v1';
+const ACTIVE_NAV_KEY = 'noctabooks_active_nav_v1';
+const OPEN_READER_KEY = 'noctabooks_open_reader_v1';
+const NOVELS_CACHE_KEY = 'noctabooks_novels_cache_v1';
+const WRITING_DRAFT_KEY_PREFIX = 'noctabooks_live_writing_project_v1_';
 const MY_REACTIONS_STORAGE_KEY = 'noctabooks_my_chapter_reactions_v1';
+
+const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set<NavSection>([
+  'inicio',
+  'biblioteca',
+  'clubfans',
+  'escribir',
+  'envivo',
+  'perfil',
+]);
+
+function readInitialSessionEmail(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const saved = window.localStorage.getItem(SESSION_EMAIL_KEY);
+    return saved && saved.includes('@') ? saved.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function readCachedSessionUser(email: string | null): UserAccount | null {
+  if (typeof window === 'undefined' || !email) return null;
+  try {
+    const raw = window.localStorage.getItem(CACHED_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as UserAccount;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof parsed.email === 'string' &&
+      parsed.email.trim().toLowerCase() === email.trim().toLowerCase()
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedSessionUser(account: UserAccount | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (account && account.email) {
+      window.localStorage.setItem(CACHED_USER_KEY, JSON.stringify(account));
+    } else {
+      window.localStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getWritingDraftStorageKey(email?: string | null): string {
+  const clean = (email || '').trim().toLowerCase();
+  return `${WRITING_DRAFT_KEY_PREFIX}${clean || 'guest'}`;
+}
+
+function readSavedWritingDraft(
+  email?: string | null,
+): { project: WritingProject; updatedAtMs: number } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(getWritingDraftStorageKey(email));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      project?: WritingProject;
+      updatedAtMs?: number;
+    };
+    if (
+      parsed &&
+      parsed.project &&
+      typeof parsed.project === 'object' &&
+      Array.isArray(parsed.project.chapters) &&
+      parsed.project.chapters.length > 0
+    ) {
+      return {
+        project: parsed.project,
+        updatedAtMs: typeof parsed.updatedAtMs === 'number' ? parsed.updatedAtMs : 0,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSavedWritingDraft(
+  email: string | null | undefined,
+  project: WritingProject,
+  updatedAtMs = Date.now(),
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      getWritingDraftStorageKey(email),
+      JSON.stringify({ updatedAtMs, project }),
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readSavedActiveNav(): NavSection {
+  if (typeof window === 'undefined') return 'inicio';
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_NAV_KEY) as NavSection | null;
+    return raw && VALID_NAV_SECTIONS.has(raw) ? raw : 'inicio';
+  } catch {
+    return 'inicio';
+  }
+}
+
+function readInitialNovels(): Novel[] {
+  if (typeof window === 'undefined') return INITIAL_NOVELS;
+  try {
+    const raw = window.localStorage.getItem(NOVELS_CACHE_KEY);
+    if (!raw) return INITIAL_NOVELS;
+    const parsed = JSON.parse(raw) as Novel[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return INITIAL_NOVELS;
+    const merged = [...parsed];
+    INITIAL_NOVELS.forEach((local) => {
+      if (!merged.some((m) => m && m.id === local.id)) {
+        merged.push(local);
+      }
+    });
+    return merged.filter((n): n is Novel => Boolean(n && n.id && Array.isArray(n.chapters)));
+  } catch {
+    return INITIAL_NOVELS;
+  }
+}
+
+function readInitialReaderTarget(
+  availableNovels: Novel[],
+): { novel: Novel; chapterIdx: number } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(OPEN_READER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      novelId?: string;
+      chapterIdx?: number;
+      novelSnapshot?: Novel;
+    };
+    if (!parsed || typeof parsed.novelId !== 'string' || !parsed.novelId) return null;
+    const matched =
+      availableNovels.find((n) => n.id === parsed.novelId) ??
+      (parsed.novelSnapshot && parsed.novelSnapshot.id === parsed.novelId
+        ? parsed.novelSnapshot
+        : null);
+    if (!matched || !Array.isArray(matched.chapters) || matched.chapters.length === 0) {
+      return null;
+    }
+    const rawIdx = typeof parsed.chapterIdx === 'number' && Number.isFinite(parsed.chapterIdx)
+      ? Math.floor(parsed.chapterIdx)
+      : 0;
+    const clampedIdx = Math.max(0, Math.min(rawIdx, matched.chapters.length - 1));
+    return { novel: matched, chapterIdx: clampedIdx };
+  } catch {
+    return null;
+  }
+}
+
+function writeOpenReaderState(target: { novel: Novel; chapterIdx: number } | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!target) {
+      window.localStorage.removeItem(OPEN_READER_KEY);
+      return;
+    }
+    try {
+      window.localStorage.setItem(
+        OPEN_READER_KEY,
+        JSON.stringify({
+          novelId: target.novel.id,
+          chapterIdx: target.chapterIdx,
+          novelSnapshot: target.novel,
+        }),
+      );
+    } catch {
+      window.localStorage.setItem(
+        OPEN_READER_KEY,
+        JSON.stringify({
+          novelId: target.novel.id,
+          chapterIdx: target.chapterIdx,
+        }),
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function isCreatorEmailMatch(
   email?: string | null,
@@ -193,28 +390,54 @@ const GUEST_USER: UserAccount = {
   referredEmails: [],
 };
 
+function buildProvisionalSessionUser(email: string): UserAccount {
+  const cleanEmail = email.trim().toLowerCase();
+  const isCreatorAccount = isCreatorEmailMatch(cleanEmail, DEFAULT_CREATOR_EMAIL);
+  return {
+    ...GUEST_USER,
+    id: `usr_${emailToDocId(cleanEmail)}`,
+    name: cleanEmail.split('@')[0] || 'Lector/a Nocturno/a',
+    email: cleanEmail,
+    acceptedLaws: true,
+    acceptedCopyrightDeclaration: true,
+    isCreator: isCreatorAccount,
+    isFounder: isCreatorAccount,
+    hasPlus: isCreatorAccount,
+    hasAdminDelegation: isCreatorAccount,
+    role: isCreatorAccount ? 'Creador/a de Noctabooks' : 'Lector/a y Escritor/a',
+    referralCode: generateReferralCode(cleanEmail.split('@')[0] || 'Nocta'),
+  };
+}
+
 export default function App() {
-  const [activeNav, setActiveNav] = useState<NavSection>('inicio');
+  const initialSessionEmailRef = React.useRef<string | null>(readInitialSessionEmail());
+  const initialNovelsRef = React.useRef<Novel[]>(readInitialNovels());
+
+  const [activeNav, setActiveNav] = useState<NavSection>(() => readSavedActiveNav());
   const [exploreSearchQuery, setExploreSearchQuery] = useState('');
-  const [sessionEmail, setSessionEmail] = useState<string | null>(() => {
-    if (typeof window === 'undefined') return null;
-    try {
-      const saved = window.localStorage.getItem(SESSION_EMAIL_KEY);
-      return saved && saved.includes('@') ? saved.trim().toLowerCase() : null;
-    } catch {
-      return null;
-    }
+  const [sessionEmail, setSessionEmail] = useState<string | null>(() => initialSessionEmailRef.current);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() =>
+    Boolean(initialSessionEmailRef.current),
+  );
+  const [user, setUser] = useState<UserAccount>(() => {
+    const email = initialSessionEmailRef.current;
+    if (!email) return GUEST_USER;
+    return readCachedSessionUser(email) ?? buildProvisionalSessionUser(email);
   });
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [user, setUser] = useState<UserAccount>(GUEST_USER);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [suspendedInfo, setSuspendedInfo] = useState<{ law: string; reason: string } | null>(null);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
-  const [novels, setNovels] = useState<Novel[]>(INITIAL_NOVELS);
+  const [novels, setNovels] = useState<Novel[]>(() => initialNovelsRef.current);
   const [founders, setFounders] = useState<FounderAuthor[]>(FOUNDER_AUTHORS);
   const [library, setLibrary] = useState<LibraryEntry[]>(INITIAL_LIBRARY);
-  const [writingProject, setWritingProject] = useState<WritingProject>(INITIAL_WRITING_PROJECT);
+  const [writingProject, setWritingProject] = useState<WritingProject>(() => {
+    const saved = readSavedWritingDraft(initialSessionEmailRef.current);
+    return saved?.project ?? INITIAL_WRITING_PROJECT;
+  });
+  const localWritingDraftTsRef = React.useRef<number>(
+    readSavedWritingDraft(initialSessionEmailRef.current)?.updatedAtMs ?? 0,
+  );
   const [schedule, setSchedule] = useState<ScheduledRelease[]>(INITIAL_SCHEDULE);
   const [liveRooms, setLiveRooms] = useState<LiveRoom[]>(INITIAL_LIVE_ROOMS);
   const [userNotificationsMap, setUserNotificationsMap] = useState<Record<string, AppNotification[]>>({});
@@ -242,11 +465,16 @@ export default function App() {
   const [helpMessages, setHelpMessages] = useState<HelpInboxMessage[]>([]);
 
   // Active overlays
-  const [readerTarget, setReaderTarget] = useState<{ novel: Novel; chapterIdx: number } | null>(null);
+  const [readerTarget, setReaderTarget] = useState<{ novel: Novel; chapterIdx: number } | null>(() =>
+    initialSessionEmailRef.current ? readInitialReaderTarget(initialNovelsRef.current) : null,
+  );
   const readerTargetRef = React.useRef<{ novel: Novel; chapterIdx: number } | null>(null);
   useEffect(() => {
     readerTargetRef.current = readerTarget;
-  }, [readerTarget]);
+    if (isAuthenticated) {
+      writeOpenReaderState(readerTarget);
+    }
+  }, [readerTarget, isAuthenticated]);
   const [studioNovelId, setStudioNovelId] = useState<string | null>(null);
   const [reviewsTargetNovel, setReviewsTargetNovel] = useState<Novel | null>(null);
   const [sharedListTarget, setSharedListTarget] = useState<ReadingList | null>(null);
@@ -507,6 +735,11 @@ export default function App() {
           .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''));
 
         setNovels(normalized);
+        try {
+          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(normalized));
+        } catch {
+          // ignore localStorage quota errors
+        }
         setReaderTarget((prev) => {
           if (!prev) return prev;
           const updated = normalized.find((n) => n.id === prev.novel.id);
@@ -780,6 +1013,7 @@ export default function App() {
         };
         setUser(syncedUser);
         setIsAuthenticated(true);
+        writeCachedSessionUser(syncedUser);
         if (
           cloudUser.themePreference === 'original' ||
           cloudUser.themePreference === 'crema' ||
@@ -887,7 +1121,18 @@ export default function App() {
           setReadingProgress(ws.readingProgress);
         }
         if (ws.writingProject && typeof ws.writingProject === 'object') {
-          setWritingProject(ws.writingProject);
+          const cloudUpdatedAtMs = Date.parse(ws.updatedAt || '') || 0;
+          const savedLocalDraft = readSavedWritingDraft(cleanEmail);
+          const localDraftMs = Math.max(
+            localWritingDraftTsRef.current,
+            savedLocalDraft?.updatedAtMs ?? 0,
+          );
+          if (savedLocalDraft && localDraftMs > cloudUpdatedAtMs) {
+            setWritingProject(savedLocalDraft.project);
+          } else {
+            setWritingProject(ws.writingProject);
+            writeSavedWritingDraft(cleanEmail, ws.writingProject, cloudUpdatedAtMs || Date.now());
+          }
         }
         if (Array.isArray(ws.followingFounderIds)) {
           setFollowingFounderIds(ws.followingFounderIds);
@@ -1041,17 +1286,79 @@ export default function App() {
     savedQuoteCards,
   ]);
 
+  // Persist active navigation tab, authenticated session user, and live writing drafts to localStorage
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ACTIVE_NAV_KEY, activeNav);
+    } catch {
+      // ignore
+    }
+  }, [activeNav]);
+
+  useEffect(() => {
+    if (isAuthenticated && user.email) {
+      writeCachedSessionUser(user);
+    }
+  }, [isAuthenticated, user]);
+
+  const handleUpdateWritingProject = useCallback(
+    (updated: WritingProject) => {
+      const nowMs = Date.now();
+      localWritingDraftTsRef.current = nowMs;
+      writeSavedWritingDraft(user.email || sessionEmail, updated, nowMs);
+      setWritingProject(updated);
+    },
+    [sessionEmail, user.email],
+  );
+
+  useEffect(() => {
+    const flushSessionAndDraftState = () => {
+      try {
+        window.localStorage.setItem(ACTIVE_NAV_KEY, activeNav);
+      } catch {
+        // ignore
+      }
+      if (isAuthenticated && user.email) {
+        writeCachedSessionUser(user);
+      }
+      if (readerTargetRef.current && isAuthenticated) {
+        writeOpenReaderState(readerTargetRef.current);
+      }
+      if (localWritingDraftTsRef.current > 0) {
+        writeSavedWritingDraft(
+          user.email || sessionEmail,
+          writingProject,
+          localWritingDraftTsRef.current,
+        );
+      }
+    };
+    window.addEventListener('pagehide', flushSessionAndDraftState);
+    window.addEventListener('beforeunload', flushSessionAndDraftState);
+    return () => {
+      window.removeEventListener('pagehide', flushSessionAndDraftState);
+      window.removeEventListener('beforeunload', flushSessionAndDraftState);
+    };
+  }, [activeNav, isAuthenticated, sessionEmail, user, writingProject]);
+
   const isPrimaryCreator =
     isAuthenticated && isCreatorEmailMatch(user.email, creatorEmail);
   const canAccessCreatorPanel =
     isPrimaryCreator || (isAuthenticated && Boolean(user.hasAdminDelegation));
 
   const handleLogout = () => {
+    const prevEmail = user.email || sessionEmail;
     try {
       window.localStorage.removeItem(SESSION_EMAIL_KEY);
+      window.localStorage.removeItem(CACHED_USER_KEY);
+      window.localStorage.removeItem(ACTIVE_NAV_KEY);
+      window.localStorage.removeItem(OPEN_READER_KEY);
+      if (prevEmail) {
+        window.localStorage.removeItem(getWritingDraftStorageKey(prevEmail));
+      }
     } catch {
       // ignore
     }
+    localWritingDraftTsRef.current = 0;
     setFirestoreErrorSessionEmail(null);
     setSessionEmail(null);
     setIsAuthenticated(false);
@@ -3105,7 +3412,7 @@ export default function App() {
   // Fullscreen Reader Mode (solo usuarias autenticadas +18)
   if (readerTarget && isAuthenticated) {
     return (
-      <div className="min-h-screen bg-[#0B090A] text-[#F5EFE6]">
+      <div className="nb-main-container overscroll-y-none min-h-screen bg-[#0B090A] text-[#F5EFE6]">
         <OfflineIndicator />
         <ReaderView
           novel={readerTarget.novel}
@@ -3161,6 +3468,11 @@ export default function App() {
               const chIdx = Math.max(
                 0,
                 targetNovel.chapters.findIndex((c) => c.number === chNum),
+              );
+              setReaderTarget((prev) =>
+                prev && prev.novel.id === nId && prev.chapterIdx !== chIdx
+                  ? { ...prev, chapterIdx: chIdx }
+                  : prev,
               );
               const matchedBm = bookmarks[nId];
               persistReadingState(
@@ -3233,7 +3545,7 @@ export default function App() {
   }
 
   return (
-    <div className={`min-h-screen ${themeAccentBg} text-[#F5EFE6] pb-24 transition-colors`}>
+    <div className={`nb-main-container overscroll-y-none min-h-screen ${themeAccentBg} text-[#F5EFE6] pb-24 transition-colors`}>
       <OfflineIndicator />
 
       {/* Minimalist Top Bar (3 zones) */}
@@ -3621,7 +3933,7 @@ export default function App() {
             project={writingProject}
             authorName={user.name}
             authorEmail={user.email}
-            onUpdateProject={setWritingProject}
+            onUpdateProject={handleUpdateWritingProject}
             onPublishChapter={handlePublishChapter}
             onScheduleRelease={(rel) => {
               setSchedule((prev) => [rel, ...prev]);

@@ -1085,36 +1085,75 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   }, [sessionSeconds, hasOpenChapter, isReaderTabVisible, onRecordReadingMinutes]);
 
-  // Restore exact paragraph / scroll bookmark when opening a novel
+  // Restore exact scroll / paragraph position when opening or reloading a novel
   useEffect(() => {
     if (restoredScrollRef.current) return;
-    if (!savedBookmark || savedBookmark.novelId !== novel.id) {
-      restoredScrollRef.current = true;
-      return;
+    const scrollStorageKey = `noctabooks_reader_scroll_v1_${novel.id}`;
+    interface SavedReaderScroll {
+      chapterIndex?: number;
+      chapterId?: string;
+      paragraphIndex?: number;
+      scrollY?: number;
     }
-    restoredScrollRef.current = true;
-    const timer = setTimeout(() => {
-      const targetEl = document.querySelector(
-        `[data-chapter-id="${savedBookmark.chapterId}"][data-paragraph-index="${savedBookmark.paragraphIndex}"]`,
-      );
-      if (targetEl) {
-        targetEl.scrollIntoView({ behavior: 'auto', block: 'center' });
-      } else if (savedBookmark.scrollY > 0) {
-        window.scrollTo({ top: savedBookmark.scrollY, behavior: 'auto' });
+    let localSaved: SavedReaderScroll | null = null;
+    try {
+      const raw = window.localStorage.getItem(scrollStorageKey);
+      if (raw) {
+        localSaved = JSON.parse(raw) as SavedReaderScroll;
       }
-      setBookmarkToast(
-        `Retomando donde dejaste · Párrafo ${savedBookmark.paragraphIndex + 1}`,
-      );
-      setTimeout(() => setBookmarkToast(null), 3200);
-    }, 80);
-    return () => clearTimeout(timer);
-  }, [novel.id, savedBookmark]);
+    } catch {
+      localSaved = null;
+    }
 
-  // Automatic exact line/paragraph bookmarking on scroll & close
+    const candidate =
+      localSaved && localSaved.chapterIndex === chapterIndex
+        ? localSaved
+        : savedBookmark &&
+            savedBookmark.novelId === novel.id &&
+            savedBookmark.chapterIndex === chapterIndex
+          ? savedBookmark
+          : null;
+
+    if (!candidate) return;
+    restoredScrollRef.current = true;
+
+    const timer = window.setTimeout(() => {
+      const targetScrollY = typeof candidate.scrollY === 'number' ? candidate.scrollY : 0;
+      if (targetScrollY > 0) {
+        if (immersiveMode && immersiveScrollRef.current) {
+          immersiveScrollRef.current.scrollTo({ top: targetScrollY, behavior: 'auto' });
+        } else {
+          window.scrollTo({ top: targetScrollY, behavior: 'auto' });
+        }
+      } else if (
+        typeof candidate.paragraphIndex === 'number' &&
+        candidate.chapterId
+      ) {
+        const targetEl = document.querySelector(
+          `[data-chapter-id="${candidate.chapterId}"][data-paragraph-index="${candidate.paragraphIndex}"]`,
+        );
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: 'auto', block: 'center' });
+        }
+      }
+      const paraNum =
+        typeof candidate.paragraphIndex === 'number' ? candidate.paragraphIndex + 1 : 1;
+      setBookmarkToast(`Retomando donde dejaste · Párrafo ${paraNum}`);
+      window.setTimeout(() => setBookmarkToast(null), 3200);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [novel.id, chapterIndex, savedBookmark, immersiveMode]);
+
+  // Automatic exact line/paragraph & scroll-position bookmarking on scroll & close/reload
   useEffect(() => {
     let throttleTimer: ReturnType<typeof setTimeout> | null = null;
+    const scrollStorageKey = `noctabooks_reader_scroll_v1_${novel.id}`;
 
     const captureBookmark = () => {
+      const currentScrollY =
+        immersiveMode && immersiveScrollRef.current
+          ? immersiveScrollRef.current.scrollTop
+          : window.scrollY;
       const nodes = Array.from(document.querySelectorAll<HTMLElement>('[data-paragraph-index]'));
       if (nodes.length === 0) return;
 
@@ -1129,18 +1168,32 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       const pIdx = Number(chosen.getAttribute('data-paragraph-index') ?? '0');
       const cId = chosen.getAttribute('data-chapter-id') ?? activeChapter?.id ?? '';
-      const resolvedChapterIndex = Math.max(
-        0,
-        novel.chapters.findIndex((c) => c.id === cId),
-      );
+      const foundIdx = novel.chapters.findIndex((c) => c.id === cId);
+      const resolvedChapterIndex = foundIdx >= 0 ? foundIdx : chapterIndex;
       const excerptText = chosen.querySelector('p')?.textContent?.trim().slice(0, 72) ?? '';
+
+      try {
+        window.localStorage.setItem(
+          scrollStorageKey,
+          JSON.stringify({
+            novelId: novel.id,
+            chapterIndex: resolvedChapterIndex,
+            chapterId: cId,
+            paragraphIndex: pIdx,
+            scrollY: Math.max(0, Math.round(currentScrollY)),
+            updatedAtMs: Date.now(),
+          }),
+        );
+      } catch {
+        // ignore storage quota errors
+      }
 
       onSaveBookmark({
         novelId: novel.id,
-        chapterIndex: resolvedChapterIndex >= 0 ? resolvedChapterIndex : chapterIndex,
+        chapterIndex: resolvedChapterIndex,
         chapterId: cId,
         paragraphIndex: pIdx,
-        scrollY: immersiveMode && immersiveScrollRef.current ? immersiveScrollRef.current.scrollTop : window.scrollY,
+        scrollY: currentScrollY,
         excerpt: excerptText,
         updatedAt: new Date().toISOString(),
       });
@@ -1151,7 +1204,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       throttleTimer = setTimeout(() => {
         throttleTimer = null;
         captureBookmark();
-      }, 350);
+      }, 180);
     };
 
     const onVisibilityOrUnload = () => {
@@ -1162,6 +1215,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     window.addEventListener('scroll', onScroll, { passive: true });
     scrollContainer?.addEventListener('scroll', onScroll, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityOrUnload);
+    window.addEventListener('pagehide', onVisibilityOrUnload);
     window.addEventListener('beforeunload', onVisibilityOrUnload);
 
     return () => {
@@ -1170,6 +1224,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.removeEventListener('scroll', onScroll);
       scrollContainer?.removeEventListener('scroll', onScroll);
       document.removeEventListener('visibilitychange', onVisibilityOrUnload);
+      window.removeEventListener('pagehide', onVisibilityOrUnload);
       window.removeEventListener('beforeunload', onVisibilityOrUnload);
     };
   }, [novel.id, novel.chapters, chapterIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
@@ -1596,7 +1651,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       className={`${
         immersiveMode
           ? 'fixed inset-0 z-[70] overflow-y-auto scroll-smooth overscroll-y-contain pb-20'
-          : 'min-h-screen pb-24 relative'
+          : 'min-h-screen overscroll-y-contain pb-24 relative'
       } ${themeClass} transition-colors duration-300`}
     >
       {/* Capa CSS de Filtro de Luz Roja (Modo Lectura Nocturna) */}
@@ -3140,7 +3195,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               audioGender,
               selectedDeviceVoiceURI,
             );
-            const showFallbackVoicePicker =
+            const isUsingDeviceFallbackNotice =
               availableVoices.length > 0 && !voiceResolution.hasExactCountryVoice;
             const deviceVoiceChoices =
               voiceResolution.availableSpanishVoices.length > 0
@@ -3254,38 +3309,38 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   </label>
                 </div>
 
-                {/* Aviso discreto + Desplegable de voces reales disponibles si falta el acento regional en el dispositivo */}
-                {showFallbackVoicePicker && (
+                {/* Selector de voces reales del dispositivo + aviso discreto si falta el acento regional exacto */}
+                {deviceVoiceChoices.length > 0 && (
                   <div className="rounded-xl border border-[#3B161E] bg-[#0B090A]/90 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
                     <span className="text-[#C9BFAF]">
-                      Usando voz en español disponible en este dispositivo
+                      {isUsingDeviceFallbackNotice
+                        ? 'Usando voz en español disponible en este dispositivo'
+                        : 'Voz real del dispositivo'}
                     </span>
-                    {deviceVoiceChoices.length > 0 && (
-                      <select
-                        aria-label="Voces disponibles en este dispositivo"
-                        value={
-                          selectedDeviceVoiceURI ||
-                          voiceResolution.voice?.voiceURI ||
-                          deviceVoiceChoices[0]?.voiceURI ||
-                          ''
+                    <select
+                      aria-label="Voces disponibles en este dispositivo"
+                      value={selectedDeviceVoiceURI}
+                      onChange={(e) => {
+                        const nextUri = e.target.value;
+                        setSelectedDeviceVoiceURI(nextUri);
+                        selectedDeviceVoiceURIRef.current = nextUri;
+                        if (audioPlaying && !audioPaused) {
+                          speakParagraphAt(audioParagraphIdx, { customVoiceURI: nextUri });
                         }
-                        onChange={(e) => {
-                          const nextUri = e.target.value;
-                          setSelectedDeviceVoiceURI(nextUri);
-                          selectedDeviceVoiceURIRef.current = nextUri;
-                          if (audioPlaying && !audioPaused) {
-                            speakParagraphAt(audioParagraphIdx, { customVoiceURI: nextUri });
-                          }
-                        }}
-                        className="rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1 text-[11px] text-[#E3D8CA] focus:border-[#D4AF37] focus:outline-none max-w-full sm:max-w-[260px]"
-                      >
-                        {deviceVoiceChoices.map((v) => (
-                          <option key={v.voiceURI} value={v.voiceURI}>
-                            {v.name} ({v.lang})
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                      }}
+                      className="rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1 text-[11px] text-[#E3D8CA] focus:border-[#D4AF37] focus:outline-none max-w-full sm:max-w-[290px]"
+                    >
+                      <option value="">
+                        {voiceResolution.voice
+                          ? `Automática (${voiceResolution.voice.name})`
+                          : `Automática (${audioAccent})`}
+                      </option>
+                      {deviceVoiceChoices.map((v) => (
+                        <option key={v.voiceURI} value={v.voiceURI}>
+                          {v.name} ({v.lang})
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 )}
               </>

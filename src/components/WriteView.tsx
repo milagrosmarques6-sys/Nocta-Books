@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -77,6 +77,41 @@ type WriteSubTab =
   | 'beta'
   | 'estreno';
 
+const VALID_WRITE_SUB_TABS: ReadonlySet<WriteSubTab> = new Set<WriteSubTab>([
+  'editor',
+  'detalles',
+  'escaleta',
+  'universo',
+  'versiones',
+  'estadisticas',
+  'beta',
+  'estreno',
+]);
+
+function getWriteUiStorageKey(email?: string): string {
+  return `noctabooks_write_ui_v1_${(email || 'guest').trim().toLowerCase()}`;
+}
+
+function readSavedWriteUiState(email?: string): {
+  subTab?: WriteSubTab;
+  activeChapterId?: string;
+} {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getWriteUiStorageKey(email));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { subTab?: WriteSubTab; activeChapterId?: string };
+    return {
+      subTab:
+        parsed.subTab && VALID_WRITE_SUB_TABS.has(parsed.subTab) ? parsed.subTab : undefined,
+      activeChapterId:
+        typeof parsed.activeChapterId === 'string' ? parsed.activeChapterId : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
 export const WriteView: React.FC<WriteViewProps> = ({
   project,
   authorName,
@@ -86,11 +121,19 @@ export const WriteView: React.FC<WriteViewProps> = ({
   onScheduleRelease,
   onAccountSuspended,
 }) => {
-  const [subTab, setSubTab] = useState<WriteSubTab>('editor');
+  const [subTab, setSubTab] = useState<WriteSubTab>(
+    () => readSavedWriteUiState(authorEmail).subTab ?? 'editor',
+  );
   const [showStudioTools, setShowStudioTools] = useState(false);
   const [showMobileChapters, setShowMobileChapters] = useState(false);
   const [showChapterOptions, setShowChapterOptions] = useState(false);
-  const [activeChapterId, setActiveChapterId] = useState(project.chapters[0]?.id ?? '');
+  const [activeChapterId, setActiveChapterId] = useState(() => {
+    const savedId = readSavedWriteUiState(authorEmail).activeChapterId;
+    if (savedId && project.chapters.some((c) => c.id === savedId)) {
+      return savedId;
+    }
+    return project.chapters[0]?.id ?? '';
+  });
   const [distractionFree, setDistractionFree] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
@@ -116,6 +159,21 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
   const activeChapter =
     project.chapters.find((c) => c.id === activeChapterId) ?? project.chapters[0];
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(
+        getWriteUiStorageKey(authorEmail),
+        JSON.stringify({
+          subTab,
+          activeChapterId: activeChapter?.id ?? activeChapterId,
+        }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [authorEmail, subTab, activeChapterId, activeChapter?.id]);
 
   const currentWordCount = useMemo(() => {
     if (!activeChapter) return 0;
