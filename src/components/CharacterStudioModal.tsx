@@ -1,18 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   Eye,
   GitFork,
+  Image as ImageIcon,
   Link2,
   Loader2,
   Lock,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Sparkles,
+  SwitchCamera,
   Unlock,
   Upload,
   UserPlus,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
@@ -29,26 +34,142 @@ import {
   CharacterCompositePortrait,
 } from './CharacterCompositePortrait';
 import {
-  buildOpenverseSearchQuery,
+  bakePhotorealisticPortraitDataUrl,
+  rankPhotorealisticBases,
+} from '../utils/photorealisticPortrait';
+import {
   getLocalPortraitFallback,
-  getRankedPortraitCandidates,
   handleImgFallback,
   resolveSafePortraitUrl,
 } from '../utils/fallbackImages';
+
+interface CharacterSaveResult {
+  ok: boolean;
+  error?: string;
+}
 
 interface CharacterStudioModalProps {
   novel: Novel;
   currentReadingChapter: number;
   onClose: () => void;
-  onAddCharacter: (novelId: string, char: CharacterProfile, relation?: CharacterRelation) => void;
+  onAddCharacter: (
+    novelId: string,
+    char: CharacterProfile,
+    relation?: CharacterRelation,
+  ) => Promise<CharacterSaveResult> | void;
   onAddRelation: (novelId: string, rel: CharacterRelation) => void;
   onUpdateCharacterPortraits: (
     novelId: string,
     characterId: string,
     frontalUrl?: string,
     profileUrl?: string,
-  ) => void;
+  ) => Promise<CharacterSaveResult> | void;
 }
+
+const AI_PORTRAIT_GALLERY: Array<{ id: string; label: string; tag: string; url: string }> = [
+  {
+    id: 'ai_studio_w_slim',
+    label: 'Delgada Editorial',
+    tag: 'Mujer · Vestido tintable',
+    url: '/src/assets/images/studio_woman_slim_1796014405408.jpg',
+  },
+  {
+    id: 'ai_studio_w_ath',
+    label: 'Atlética Gótica',
+    tag: 'Mujer · Corsé y abrigo',
+    url: '/src/assets/images/studio_woman_athletic_1796014406068.jpg',
+  },
+  {
+    id: 'ai_studio_w_curvy',
+    label: 'Curvy / Robusta',
+    tag: 'Mujer · Satén romántico',
+    url: '/src/assets/images/studio_woman_curvy_1796014404760.jpg',
+  },
+  {
+    id: 'ai_studio_m_slim',
+    label: 'Delgado Nocturno',
+    tag: 'Hombre · Dark Academia',
+    url: '/src/assets/images/studio_man_slim_1796014406499.jpg',
+  },
+  {
+    id: 'ai_studio_m_ath',
+    label: 'Atlético Cuero',
+    tag: 'Hombre · Musculoso',
+    url: '/src/assets/images/studio_man_athletic_1796014406647.jpg',
+  },
+  {
+    id: 'ai_studio_m_rob',
+    label: 'Robusto con Barba',
+    tag: 'Hombre · Luz de vela',
+    url: '/src/assets/images/studio_man_robust_1796014407912.jpg',
+  },
+  {
+    id: 'ai_camila',
+    label: 'Carmesí y Terciopelo',
+    tag: 'Mujer · Dark Romance',
+    url: '/src/assets/images/char_camila_delgado_1795758693849.jpg',
+  },
+  {
+    id: 'ai_dante',
+    label: 'Dante Nocturno',
+    tag: 'Hombre · Ojos grises',
+    url: '/src/assets/images/char_dante_alvarez_1795758693217.jpg',
+  },
+  {
+    id: 'ai_lyra',
+    label: 'Lyra del Farol',
+    tag: 'Mujer · Gótico',
+    url: '/src/assets/images/char_lyra_sombra_1795758695715.jpg',
+  },
+  {
+    id: 'ai_kael',
+    label: 'Kael Guerrero',
+    tag: 'Hombre · Fantasía',
+    url: '/src/assets/images/char_kael_valkor_1795758695103.jpg',
+  },
+  {
+    id: 'ai_olive_red',
+    label: 'Gala Escarlata',
+    tag: 'Mujer · Pelo negro',
+    url: '/src/assets/images/portrait_olive_red_dress_1795770238033.jpg',
+  },
+  {
+    id: 'ai_blonde_w',
+    label: 'Rubia Clásica',
+    tag: 'Mujer · Ojos azules',
+    url: '/src/assets/images/portrait_blonde_woman_1795770222377.jpg',
+  },
+  {
+    id: 'ai_redhead_w',
+    label: 'Pelirroja Gótica',
+    tag: 'Mujer · Ojos verdes',
+    url: '/src/assets/images/portrait_redhead_woman_1795770224305.jpg',
+  },
+  {
+    id: 'ai_silver_w',
+    label: 'Fantasía Plateada',
+    tag: 'Fantasía · Élfica',
+    url: '/src/assets/images/portrait_silver_fantasy_1795770223390.jpg',
+  },
+  {
+    id: 'ai_black_w',
+    label: 'Morena Imperial',
+    tag: 'Mujer · Terciopelo',
+    url: '/src/assets/images/portrait_black_woman_1795770238496.jpg',
+  },
+  {
+    id: 'ai_blonde_m',
+    label: 'Rubio Aristócrata',
+    tag: 'Hombre · Ojos azules',
+    url: '/src/assets/images/portrait_blonde_man_1795770237090.jpg',
+  },
+  {
+    id: 'ai_black_m',
+    label: 'Moreno con Barba',
+    tag: 'Hombre · Ojos ámbar',
+    url: '/src/assets/images/portrait_black_man_1795770223823.jpg',
+  },
+];
 
 const RELATION_COLORS: Record<RelationType, string> = {
   Padres: '#93C5FD',
@@ -70,20 +191,67 @@ const STEP_TABS = [
 
 const INITIAL_ATTRS: CharacterAttributes = {
   gender: 'Mujer',
-  build: 'Esbelta',
+  build: 'Delgada',
   ageGroup: '24-27 años',
   skinTone: 'Oliva clara',
   faceShape: 'Ovalada',
   expression: 'Serena y enigmática',
-  hairStyle: 'Ondas sueltas',
+  hairStyle: 'Ondulado',
   hairLength: 'Largo',
   hairColor: 'Negro azabache',
   eyeShape: 'Almendrados',
   eyeColor: 'Ámbar dorado',
   specialTraits: [],
-  wardrobe: 'Camisa blanca clásica',
+  wardrobe: 'Vestido rojo',
   atmosphere: 'Dark Romance',
 };
+
+const SKIN_SWATCHES: Array<{ label: string; hex: string }> = [
+  { label: 'Porcelana fría', hex: '#FBE3D6' },
+  { label: 'Oliva clara', hex: '#E7BC9B' },
+  { label: 'Trigueña cálida', hex: '#C58962' },
+  { label: 'Morena profunda', hex: '#78442D' },
+];
+
+const HAIR_COLOR_SWATCHES: Array<{ label: string; hex: string }> = [
+  { label: 'Negro azabache', hex: '#16141A' },
+  { label: 'Castaño oscuro', hex: '#4E2D1E' },
+  { label: 'Rubio ceniza', hex: '#D8BD7C' },
+  { label: 'Plata / Blanco', hex: '#E3E6EE' },
+  { label: 'Cobrizo oscuro', hex: '#9C381E' },
+];
+
+const EYE_COLOR_SWATCHES: Array<{ label: string; hex: string }> = [
+  { label: 'Ámbar dorado', hex: '#B87721' },
+  { label: 'Gris tormenta', hex: '#5C6B78' },
+  { label: 'Azul acero', hex: '#2B5C8F' },
+  { label: 'Verde esmeralda', hex: '#1F7A53' },
+  { label: 'Violeta plateado', hex: '#6D4C92' },
+  { label: 'Negro profundo', hex: '#1A171C' },
+];
+
+const WARDROBE_PRESETS: string[] = [
+  'Vestido rojo',
+  'Vestido negro',
+  'Traje negro',
+  'Camisa blanca clásica',
+  'Corsé borgoña',
+  'Capa de fantasía',
+  'Vestido de gala dorado',
+  'Chaqueta de cuero',
+];
+
+const CLOTHING_COLOR_SWATCHES: Array<{ label: string; word: string; hex: string }> = [
+  { label: 'Rojo', word: 'rojo', hex: '#9B111E' },
+  { label: 'Carmesí', word: 'carmesí', hex: '#C1121F' },
+  { label: 'Borgoña', word: 'borgoña', hex: '#6A1525' },
+  { label: 'Negro', word: 'negro', hex: '#1B191C' },
+  { label: 'Blanco', word: 'blanco', hex: '#F1ECE4' },
+  { label: 'Azul', word: 'azul', hex: '#254E8A' },
+  { label: 'Esmeralda', word: 'verde esmeralda', hex: '#1E563B' },
+  { label: 'Dorado', word: 'dorado', hex: '#C59B27' },
+  { label: 'Violeta', word: 'violeta', hex: '#5B2B72' },
+];
 
 async function readPortraitFileAsDataUrl(file: File): Promise<string> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -96,12 +264,12 @@ async function readPortraitFileAsDataUrl(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  if (rawDataUrl.length <= 450_000) return rawDataUrl;
+  if (rawDataUrl.length <= 220_000) return rawDataUrl;
 
   return new Promise<string>((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxDim = 768;
+      const maxDim = 640;
       let width = img.naturalWidth || maxDim;
       let height = img.naturalHeight || maxDim;
       if (width > maxDim || height > maxDim) {
@@ -119,7 +287,7 @@ async function readPortraitFileAsDataUrl(file: File): Promise<string> {
       }
       ctx.drawImage(img, 0, 0, width, height);
       try {
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
       } catch {
         resolve(rawDataUrl);
       }
@@ -127,6 +295,31 @@ async function readPortraitFileAsDataUrl(file: File): Promise<string> {
     img.onerror = () => resolve(rawDataUrl);
     img.src = rawDataUrl;
   });
+}
+
+function captureVideoFrameAsDataUrl(videoEl: HTMLVideoElement): string | null {
+  const vw = videoEl.videoWidth || 640;
+  const vh = videoEl.videoHeight || 640;
+  if (vw <= 0 || vh <= 0) return null;
+  const maxDim = 640;
+  let width = vw;
+  let height = vh;
+  if (width > maxDim || height > maxDim) {
+    const scale = Math.min(maxDim / width, maxDim / height);
+    width = Math.max(1, Math.round(width * scale));
+    height = Math.max(1, Math.round(height * scale));
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.drawImage(videoEl, 0, 0, width, height);
+  try {
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } catch {
+    return null;
+  }
 }
 
 export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
@@ -143,11 +336,27 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   const [zoomLevel, setZoomLevel] = useState(1);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<string[]>([]);
 
-  // Existing character photo edit controls
+  // Existing character photo edit controls & Profile Image Selector
   const treeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const treeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const [treeUrlInput, setTreeUrlInput] = useState('');
   const [treeTraitsInput, setTreeTraitsInput] = useState('');
   const [treeCandidateIdx, setTreeCandidateIdx] = useState(0);
+  const [treeSelectorTab, setTreeSelectorTab] = useState<'ia' | 'camara' | 'archivo'>('ia');
+  const [stagedPortraits, setStagedPortraits] = useState<{
+    charId: string;
+    frontal?: string;
+    perfil?: string;
+  } | null>(null);
+  const [savingPortraitFirestore, setSavingPortraitFirestore] = useState(false);
+  const [portraitSaveMsg, setPortraitSaveMsg] = useState<string | null>(null);
+
+  // Camera live viewfinder state (works on mobile & desktop with native capture fallback)
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<'tree' | 'creator' | null>(null);
+  const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
+  const [cameraOpening, setCameraOpening] = useState(false);
 
   // Relation builder in tree
   const [relFrom, setRelFrom] = useState(novel.characters[0]?.id ?? '');
@@ -155,8 +364,11 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   const [relType, setRelType] = useState<RelationType>('Aliados');
   const [relLabel, setRelLabel] = useState('');
 
-  // 7-step Creator state + Smart Trait Search + Custom Upload/URL
+  // 7-step Creator state + Smart Trait Search + Custom Upload/Camera/AI
   const creatorFileInputRef = useRef<HTMLInputElement | null>(null);
+  const creatorCameraInputRef = useRef<HTMLInputElement | null>(null);
+  const [creatorSelectorTab, setCreatorSelectorTab] = useState<'ia' | 'camara' | 'archivo'>('ia');
+  const [savingNewChar, setSavingNewChar] = useState(false);
   const [creatorStep, setCreatorStep] = useState(0);
   const [charName, setCharName] = useState('');
   const [charRole, setCharRole] = useState('Protagonista');
@@ -177,7 +389,6 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   const [generatingImg, setGeneratingImg] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [candidateIndex, setCandidateIndex] = useState(0);
-  const [remoteSearchCache, setRemoteSearchCache] = useState<Record<string, string[]>>({});
 
   const currentAttrsSignature = JSON.stringify({
     attrs,
@@ -185,6 +396,32 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     framing,
     customTraitsQuery,
   });
+
+  const stopCameraStream = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+    setCameraTarget(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+        cameraStreamRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cameraTarget || !cameraVideoRef.current || !cameraStreamRef.current) return;
+    cameraVideoRef.current.srcObject = cameraStreamRef.current;
+    cameraVideoRef.current.play().catch(() => {});
+  }, [cameraTarget]);
 
   useEffect(() => {
     setPreviewMode('composite');
@@ -195,8 +432,15 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     setTreeCandidateIdx(0);
     setTreeTraitsInput('');
     setTreeUrlInput('');
+    setStagedPortraits(null);
+    setPortraitSaveMsg(null);
     setGenError(null);
+    stopCameraStream();
   }, [selectedCharId]);
+
+  useEffect(() => {
+    stopCameraStream();
+  }, [studioTab]);
 
   const selectedChar = novel.characters.find((c) => c.id === selectedCharId) ?? novel.characters[0];
 
@@ -400,37 +644,6 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     return `wearing ${singularArticle}${phrase}`.replace(/\s+/g, ' ').trim();
   };
 
-  const fetchSmartPortraitPool = async (
-    targetAttrs: CharacterAttributes,
-    extraTraits: string,
-  ): Promise<string[]> => {
-    const localRanked = getRankedPortraitCandidates(targetAttrs, extraTraits);
-    const openverseQuery = buildOpenverseSearchQuery(targetAttrs, extraTraits);
-    let remoteCandidates = remoteSearchCache[openverseQuery];
-
-    if (!remoteCandidates) {
-      try {
-        const res = await fetch('/api/characters/portrait-search', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: openverseQuery }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { candidates?: string[] };
-          remoteCandidates = Array.isArray(data.candidates) ? data.candidates : [];
-          setRemoteSearchCache((prev) => ({ ...prev, [openverseQuery]: remoteCandidates || [] }));
-        } else {
-          remoteCandidates = [];
-        }
-      } catch {
-        remoteCandidates = [];
-      }
-    }
-
-    const merged = Array.from(new Set([...localRanked, ...(remoteCandidates || [])]));
-    return merged.length > 0 ? merged : [getLocalPortraitFallback(targetAttrs.gender)];
-  };
-
   const buildSpanishTraitsSummary = (
     targetAttrs: CharacterAttributes,
     targetView: 'frontal' | 'perfil',
@@ -464,10 +677,102 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
       .join(', ');
   };
 
-  const handleGeneratePortrait = async (
+  const stageTreePortrait = (charId: string, view: 'frontal' | 'perfil', imageUrl: string) => {
+    setPortraitSaveMsg(null);
+    setGenError(null);
+    setStagedPortraits((prev) => {
+      const base = prev && prev.charId === charId ? prev : { charId };
+      return {
+        ...base,
+        frontal: view === 'frontal' ? imageUrl : base.frontal,
+        perfil: view === 'perfil' ? imageUrl : base.perfil,
+      };
+    });
+  };
+
+  const handleSaveStagedPortraitsToFirestore = async () => {
+    if (!selectedChar || !stagedPortraits || stagedPortraits.charId !== selectedChar.id) return;
+    if (!stagedPortraits.frontal && !stagedPortraits.perfil) return;
+    setSavingPortraitFirestore(true);
+    setGenError(null);
+    setPortraitSaveMsg(null);
+    try {
+      const result = await onUpdateCharacterPortraits(
+        novel.id,
+        selectedChar.id,
+        stagedPortraits.frontal,
+        stagedPortraits.perfil,
+      );
+      if (result && result.ok === false) {
+        setGenError(result.error || 'No se pudo guardar la imagen en Firestore.');
+        return;
+      }
+      setStagedPortraits(null);
+      setPortraitSaveMsg('Imagen de perfil guardada en Firestore ✓');
+    } finally {
+      setSavingPortraitFirestore(false);
+    }
+  };
+
+  const openCameraCapture = async (
+    target: 'tree' | 'creator',
+    facing: 'user' | 'environment' = cameraFacingMode,
+  ) => {
+    setGenError(null);
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      if (target === 'tree') treeCameraInputRef.current?.click();
+      else creatorCameraInputRef.current?.click();
+      return;
+    }
+
+    stopCameraStream();
+    setCameraOpening(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing, width: { ideal: 720 }, height: { ideal: 960 } },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      setCameraFacingMode(facing);
+      setCameraTarget(target);
+    } catch {
+      // Fallback to native device camera file input when live camera permission is denied/unavailable
+      if (target === 'tree') treeCameraInputRef.current?.click();
+      else creatorCameraInputRef.current?.click();
+    } finally {
+      setCameraOpening(false);
+    }
+  };
+
+  const handleCaptureCameraPhoto = () => {
+    if (!cameraVideoRef.current || !cameraTarget) return;
+    const dataUrl = captureVideoFrameAsDataUrl(cameraVideoRef.current);
+    if (!dataUrl) {
+      setGenError('No se pudo capturar la foto desde la cámara. Probá nuevamente.');
+      return;
+    }
+    const target = cameraTarget;
+    stopCameraStream();
+    if (target === 'tree' && selectedChar) {
+      stageTreePortrait(selectedChar.id, portraitView, dataUrl);
+    } else if (target === 'creator') {
+      if (genView === 'frontal') {
+        setGeneratedFrontal(dataUrl);
+      } else {
+        setGeneratedPerfil(dataUrl);
+      }
+      setPreviewMode('ai');
+    }
+  };
+
+  const handleApplyInternalPhotorealisticPortrait = async (
     targetView: 'frontal' | 'perfil',
     existingChar?: CharacterProfile,
-    regenerate = false,
+    advanceBase = false,
   ) => {
     if (generatingImg) return;
     setGeneratingImg(true);
@@ -476,27 +781,25 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     const extraTraits = existingChar ? treeTraitsInput : customTraitsQuery;
 
     try {
-      const pool = await fetchSmartPortraitPool(targetAttrs, extraTraits);
+      const ranked = rankPhotorealisticBases(targetAttrs, extraTraits);
       const currentIdx = existingChar ? treeCandidateIdx : candidateIndex;
-      const nextIdx = regenerate ? (currentIdx + 1) % pool.length : currentIdx % pool.length;
-      const imageUrl = pool[nextIdx] || buildCompositePortraitDataUrl(targetAttrs, targetView, framing, extraTraits, nextIdx);
+      const nextIdx = advanceBase
+        ? (currentIdx + 1) % Math.max(1, ranked.length)
+        : currentIdx % Math.max(1, ranked.length);
+      const bakedUrl = await bakePhotorealisticPortraitDataUrl(
+        targetAttrs,
+        targetView,
+        framing,
+        extraTraits,
+        nextIdx,
+      );
 
       if (existingChar) {
         setTreeCandidateIdx(nextIdx);
-        onUpdateCharacterPortraits(
-          novel.id,
-          existingChar.id,
-          targetView === 'frontal' ? imageUrl : undefined,
-          targetView === 'perfil' ? imageUrl : undefined,
-        );
+        stageTreePortrait(existingChar.id, targetView, bakedUrl);
       } else {
         setCandidateIndex(nextIdx);
-        if (targetView === 'frontal') {
-          setGeneratedFrontal(imageUrl);
-        } else {
-          setGeneratedPerfil(imageUrl);
-        }
-        setPreviewMode('ai');
+        setPreviewMode('composite');
       }
     } finally {
       setGeneratingImg(false);
@@ -553,12 +856,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     setGenError(null);
     try {
       const dataUrl = await readPortraitFileAsDataUrl(file);
-      onUpdateCharacterPortraits(
-        novel.id,
-        selectedChar.id,
-        portraitView === 'frontal' ? dataUrl : undefined,
-        portraitView === 'perfil' ? dataUrl : undefined,
-      );
+      stageTreePortrait(selectedChar.id, portraitView, dataUrl);
     } catch {
       setGenError('No se pudo cargar la imagen desde tu dispositivo.');
     }
@@ -573,73 +871,102 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
       return;
     }
     setGenError(null);
-    onUpdateCharacterPortraits(
-      novel.id,
-      selectedChar.id,
-      portraitView === 'frontal' ? clean : undefined,
-      portraitView === 'perfil' ? clean : undefined,
-    );
+    stageTreePortrait(selectedChar.id, portraitView, clean);
     setTreeUrlInput('');
   };
 
-  const handleSaveNewCharacter = (e: React.FormEvent) => {
+  const handleSaveNewCharacter = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingNewChar) return;
     if (!charName.trim()) {
       setGenError('Asignale un nombre al personaje antes de guardarlo.');
       return;
     }
-    const idx = novel.characters.length;
-    const newChar: CharacterProfile = {
-      id: `char_${Date.now()}`,
-      novelId: novel.id,
-      name: charName.trim(),
-      role: charRole.trim() || 'Personaje',
-      age: charAge,
-      height: charHeight,
-      personality: charPersonality.trim() || 'Carácter complejo forjado en las sombras de la historia.',
-      portraitUrl:
-        generatedFrontal ||
-        generatedPerfil ||
-        buildCompositePortraitDataUrl(attrs, 'frontal', framing, customTraitsQuery, candidateIndex),
-      profilePortraitUrl:
-        generatedPerfil ||
-        generatedFrontal ||
-        buildCompositePortraitDataUrl(attrs, 'perfil', framing, customTraitsQuery, candidateIndex),
-      attributes: attrs,
-      secrets: charSecretTitle.trim()
-        ? [
-            {
-              id: `sec_${Date.now()}`,
-              unlockChapter: charSecretChapter,
-              title: charSecretTitle.trim(),
-              description: charSecretDesc.trim() || 'Secreto clave de la trama.',
-            },
-          ]
-        : [],
-      position: {
-        x: 160 + (idx % 3) * 230,
-        y: 120 + Math.floor(idx / 3) * 190,
-      },
-    };
-    const defaultRel: CharacterRelation | undefined = novel.characters[0]
-      ? {
-          id: `rel_${Date.now()}`,
-          fromId: novel.characters[0].id,
-          toId: newChar.id,
-          type: 'Aliados',
-          label: 'Vínculo en la trama',
-        }
-      : undefined;
+    setSavingNewChar(true);
+    setGenError(null);
+    try {
+      const idx = novel.characters.length;
+      const useCustomMedia = previewMode === 'ai' && (generatedFrontal || generatedPerfil);
+      const [bakedFrontal, bakedPerfil] = await Promise.all([
+        bakePhotorealisticPortraitDataUrl(
+          attrs,
+          'frontal',
+          framing,
+          customTraitsQuery,
+          candidateIndex,
+        ),
+        bakePhotorealisticPortraitDataUrl(
+          attrs,
+          'perfil',
+          framing,
+          customTraitsQuery,
+          candidateIndex,
+        ),
+      ]);
+      const defaultFrontal =
+        bakedFrontal ||
+        buildCompositePortraitDataUrl(attrs, 'frontal', framing, customTraitsQuery, candidateIndex);
+      const defaultPerfil =
+        bakedPerfil ||
+        buildCompositePortraitDataUrl(attrs, 'perfil', framing, customTraitsQuery, candidateIndex);
 
-    onAddCharacter(novel.id, newChar, defaultRel);
-    setSelectedCharId(newChar.id);
-    setStudioTab('tree');
-    setCharName('');
-    setCharPersonality('');
-    setCharSecretTitle('');
-    setCharSecretDesc('');
-    setGeneratedFrontal(null);
-    setGeneratedPerfil(null);
+      const newChar: CharacterProfile = {
+        id: `char_${Date.now()}`,
+        novelId: novel.id,
+        name: charName.trim(),
+        role: charRole.trim() || 'Protagonista',
+        age: charAge,
+        height: charHeight,
+        personality: charPersonality.trim() || 'Carácter complejo forjado en las sombras de la historia.',
+        portraitUrl: useCustomMedia
+          ? generatedFrontal || generatedPerfil || defaultFrontal
+          : defaultFrontal,
+        profilePortraitUrl: useCustomMedia
+          ? generatedPerfil || generatedFrontal || defaultPerfil
+          : defaultPerfil,
+        attributes: attrs,
+        secrets: charSecretTitle.trim()
+          ? [
+              {
+                id: `sec_${Date.now()}`,
+                unlockChapter: charSecretChapter,
+                title: charSecretTitle.trim(),
+                description: charSecretDesc.trim() || 'Secreto clave de la trama.',
+              },
+            ]
+          : [],
+        position: {
+          x: 160 + (idx % 3) * 230,
+          y: 120 + Math.floor(idx / 3) * 190,
+        },
+      };
+      const defaultRel: CharacterRelation | undefined = novel.characters[0]
+        ? {
+            id: `rel_${Date.now()}`,
+            fromId: novel.characters[0].id,
+            toId: newChar.id,
+            type: 'Aliados',
+            label: 'Vínculo en la trama',
+          }
+        : undefined;
+
+      const result = await onAddCharacter(novel.id, newChar, defaultRel);
+      if (result && result.ok === false) {
+        setGenError(result.error || 'No se pudo guardar el personaje en Firestore.');
+        return;
+      }
+      setSelectedCharId(newChar.id);
+      setStudioTab('tree');
+      setPortraitSaveMsg('Personaje e imagen guardados en Firestore ✓');
+      setCharName('');
+      setCharPersonality('');
+      setCharSecretTitle('');
+      setCharSecretDesc('');
+      setGeneratedFrontal(null);
+      setGeneratedPerfil(null);
+    } finally {
+      setSavingNewChar(false);
+    }
   };
 
   const toggleTrait = (trait: string) => {
@@ -930,147 +1257,364 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       </div>
                     </div>
 
-                    {/* Interactive Zoom Portrait Frame */}
-                    <div className="relative aspect-[3/4] max-h-80 w-full rounded-xl overflow-hidden border border-[#5C1624] bg-[#0B090A]">
-                      <img
-                        src={
-                          portraitView === 'perfil'
-                            ? resolveSafePortraitUrl(
-                                selectedChar.profilePortraitUrl,
-                                selectedChar.attributes,
-                                'perfil',
-                              )
-                            : resolveSafePortraitUrl(
-                                selectedChar.portraitUrl,
-                                selectedChar.attributes,
-                                'frontal',
-                              )
-                        }
-                        alt={selectedChar.name}
-                        referrerPolicy="no-referrer"
-                        onError={(e) =>
-                          handleImgFallback(
-                            e,
-                            getLocalPortraitFallback(selectedChar.attributes.gender),
-                          )
-                        }
-                        className="w-full h-full object-cover transition-transform duration-200"
-                        style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'center top' }}
-                      />
-                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
-                        <div className="flex gap-1 bg-[#0B090A]/85 backdrop-blur-sm p-1 rounded-lg border border-[#3B161E]">
-                          <button
-                            onClick={() => setPortraitView('frontal')}
-                            className={`px-2.5 py-1 rounded text-[11px] font-medium ${
-                              portraitView === 'frontal'
-                                ? 'bg-[#D4AF37] text-[#0B090A]'
-                                : 'text-[#C9BFAF]'
-                            }`}
-                          >
-                            Frontal
-                          </button>
-                          <button
-                            onClick={() => setPortraitView('perfil')}
-                            className={`px-2.5 py-1 rounded text-[11px] font-medium ${
-                              portraitView === 'perfil'
-                                ? 'bg-[#D4AF37] text-[#0B090A]'
-                                : 'text-[#C9BFAF]'
-                            }`}
-                          >
-                            Perfil
-                          </button>
-                        </div>
+                    {/* Interactive Zoom Portrait Frame (shows staged preview if pending save) */}
+                    {(() => {
+                      const activeStaged =
+                        stagedPortraits && stagedPortraits.charId === selectedChar.id
+                          ? stagedPortraits
+                          : null;
+                      const activeRawUrl =
+                        portraitView === 'perfil'
+                          ? activeStaged?.perfil ?? selectedChar.profilePortraitUrl
+                          : activeStaged?.frontal ?? selectedChar.portraitUrl;
+                      const hasPendingChanges = Boolean(
+                        activeStaged && (activeStaged.frontal || activeStaged.perfil),
+                      );
 
-                        <button
-                          type="button"
-                          disabled={generatingImg}
-                          onClick={() => handleGeneratePortrait(portraitView, selectedChar, true)}
-                          className="flex items-center gap-1.5 rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-60"
-                        >
-                          {generatingImg ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
-                          ) : (
-                            <RefreshCw className="w-3.5 h-3.5 text-[#D4AF37]" />
-                          )}
-                          <span>{generatingImg ? 'Buscando...' : 'Regenerar foto'}</span>
-                        </button>
-                      </div>
-                    </div>
+                      const resolvedTreeUrl = resolveSafePortraitUrl(
+                        activeRawUrl,
+                        selectedChar.attributes,
+                        portraitView,
+                      );
 
-                    {/* Editar / Subir Foto o Buscar por Rasgos en Personaje Existente */}
-                    <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-2.5">
-                      <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
-                        Personalizar retrato ({portraitView === 'frontal' ? 'Frontal' : 'Perfil'})
-                      </p>
+                      return (
+                        <>
+                          <div className="relative aspect-[3/4] max-h-80 w-full rounded-xl overflow-hidden border border-[#D4AF37]/45 bg-[#0B090A]">
+                            <img
+                              src={resolvedTreeUrl}
+                              alt={selectedChar.name}
+                              referrerPolicy="no-referrer"
+                              onError={(e) =>
+                                handleImgFallback(
+                                  e,
+                                  getLocalPortraitFallback(selectedChar.attributes.gender),
+                                )
+                              }
+                              className="w-full h-full object-cover object-top transition-transform duration-200"
+                              style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'center top' }}
+                            />
+                            {hasPendingChanges && (
+                              <span className="absolute top-2.5 left-2.5 rounded-lg border border-[#D4AF37]/60 bg-[#0B090A]/90 px-2.5 py-1 text-[10px] font-semibold text-[#D4AF37]">
+                                Vista previa · Sin guardar en Firestore
+                              </span>
+                            )}
+                            <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex gap-1 bg-[#0B090A]/85 backdrop-blur-sm p-1 rounded-lg border border-[#3B161E]">
+                                <button
+                                  type="button"
+                                  onClick={() => setPortraitView('frontal')}
+                                  className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                                    portraitView === 'frontal'
+                                      ? 'bg-[#D4AF37] text-[#0B090A]'
+                                      : 'text-[#C9BFAF]'
+                                  }`}
+                                >
+                                  Frontal
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPortraitView('perfil')}
+                                  className={`px-2.5 py-1 rounded text-[11px] font-medium ${
+                                    portraitView === 'perfil'
+                                      ? 'bg-[#D4AF37] text-[#0B090A]'
+                                      : 'text-[#C9BFAF]'
+                                  }`}
+                                >
+                                  Perfil
+                                </button>
+                              </div>
 
-                      <div className="flex flex-wrap gap-2">
-                        <input
-                          ref={treeFileInputRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={handleTreeFileUpload}
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => treeFileInputRef.current?.click()}
-                          className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
-                        >
-                          <Upload className="w-3.5 h-3.5 text-[#D4AF37]" />
-                          <span>Subir foto propia</span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={generatingImg}
-                          onClick={() => handleGeneratePortrait(portraitView, selectedChar, true)}
-                          className="flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37]"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5 text-[#D4AF37]" />
-                          <span>Otra coincidencia</span>
-                        </button>
-                      </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={generatingImg}
+                                  onClick={() =>
+                                    handleApplyInternalPhotorealisticPortrait(
+                                      portraitView,
+                                      selectedChar,
+                                      true,
+                                    )
+                                  }
+                                  className="flex items-center gap-1.5 rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-60"
+                                  title="Generar retrato fotorrealista editorial 100 % interno según los rasgos del personaje"
+                                >
+                                  {generatingImg ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
+                                  ) : (
+                                    <Wand2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                  )}
+                                  <span>Estudio Real</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
 
-                      <div className="flex gap-1.5">
-                        <div className="relative flex-1">
-                          <Link2 className="w-3.5 h-3.5 text-[#9C8D80] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="url"
-                            value={treeUrlInput}
-                            onChange={(e) => setTreeUrlInput(e.target.value)}
-                            placeholder="Pegar enlace de imagen (https://...)"
-                            className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] pl-8 pr-2.5 py-1.5 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={handleApplyTreeImageUrl}
-                          className="rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
-                        >
-                          Aplicar
-                        </button>
-                      </div>
+                          {/* Selector de Imagen de Perfil (Galería Editorial · Cámara · Archivo/URL) + Guardado en Firestore */}
+                          <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-3">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
+                                Selector de imagen ({portraitView === 'frontal' ? 'Frontal' : 'Perfil'})
+                              </p>
+                              <div className="flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#140F11] p-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setTreeSelectorTab('ia')}
+                                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                                    treeSelectorTab === 'ia'
+                                      ? 'bg-[#5C1624] text-[#D4AF37]'
+                                      : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  <span>Galería</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setTreeSelectorTab('camara')}
+                                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                                    treeSelectorTab === 'camara'
+                                      ? 'bg-[#5C1624] text-[#D4AF37]'
+                                      : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <Camera className="w-3 h-3" />
+                                  <span>Cámara</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setTreeSelectorTab('archivo')}
+                                  className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                                    treeSelectorTab === 'archivo'
+                                      ? 'bg-[#5C1624] text-[#D4AF37]'
+                                      : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                                  }`}
+                                >
+                                  <Upload className="w-3 h-3" />
+                                  <span>Archivo</span>
+                                </button>
+                              </div>
+                            </div>
 
-                      <div className="flex gap-1.5">
-                        <div className="relative flex-1">
-                          <Search className="w-3.5 h-3.5 text-[#9C8D80] absolute left-2.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            value={treeTraitsInput}
-                            onChange={(e) => setTreeTraitsInput(e.target.value)}
-                            placeholder="Buscar por rasgos (ej. pelo negro, barba, ojos claros, gótico)"
-                            className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] pl-8 pr-2.5 py-1.5 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          disabled={generatingImg}
-                          onClick={() => handleGeneratePortrait(portraitView, selectedChar, false)}
-                          className="rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
-                        >
-                          Buscar
-                        </button>
-                      </div>
-                    </div>
+                            {treeSelectorTab === 'ia' && (
+                              <div className="space-y-2.5">
+                                <div className="grid grid-cols-4 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                                  {AI_PORTRAIT_GALLERY.map((preset) => {
+                                    const selected = activeRawUrl === preset.url;
+                                    return (
+                                      <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() =>
+                                          stageTreePortrait(selectedChar.id, portraitView, preset.url)
+                                        }
+                                        className={`group relative rounded-lg overflow-hidden border text-left transition-all ${
+                                          selected
+                                            ? 'border-[#D4AF37] ring-1 ring-[#D4AF37]'
+                                            : 'border-[#3B161E] hover:border-[#D4AF37]/60'
+                                        }`}
+                                        title={`${preset.label} · ${preset.tag}`}
+                                      >
+                                        <img
+                                          src={preset.url}
+                                          alt={preset.label}
+                                          className="w-full aspect-square object-cover object-top"
+                                        />
+                                        <span className="block truncate bg-[#140F11]/95 px-1 py-0.5 text-[9px] text-[#E3D8CA]">
+                                          {preset.label}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                <div className="flex gap-1.5">
+                                  <div className="relative flex-1">
+                                    <Search className="w-3.5 h-3.5 text-[#9C8D80] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      type="text"
+                                      value={treeTraitsInput}
+                                      onChange={(e) => setTreeTraitsInput(e.target.value)}
+                                      placeholder="Rasgos internos (ej. pelo negro, barba, gótico)"
+                                      className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] pl-8 pr-2.5 py-1.5 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    disabled={generatingImg}
+                                    onClick={() =>
+                                      handleApplyInternalPhotorealisticPortrait(
+                                        portraitView,
+                                        selectedChar,
+                                        false,
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-1.5 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-50"
+                                  >
+                                    <Wand2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                    <span>Aplicar rasgos</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {treeSelectorTab === 'camara' && (
+                              <div className="space-y-2.5">
+                                <input
+                                  ref={treeCameraInputRef}
+                                  type="file"
+                                  accept="image/*"
+                                  capture="user"
+                                  onChange={handleTreeFileUpload}
+                                  className="hidden"
+                                />
+
+                                {cameraTarget === 'tree' ? (
+                                  <div className="space-y-2">
+                                    <div className="relative aspect-[3/4] max-h-56 w-full overflow-hidden rounded-xl border border-[#D4AF37]/50 bg-black">
+                                      <video
+                                        ref={cameraVideoRef}
+                                        autoPlay
+                                        playsInline
+                                        muted
+                                        className="w-full h-full object-cover"
+                                      />
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={handleCaptureCameraPhoto}
+                                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                                      >
+                                        <Camera className="w-3.5 h-3.5" />
+                                        <span>Capturar foto</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openCameraCapture(
+                                            'tree',
+                                            cameraFacingMode === 'user' ? 'environment' : 'user',
+                                          )
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs text-[#E3D8CA] hover:border-[#D4AF37]"
+                                        title="Alternar cámara frontal o trasera"
+                                      >
+                                        <SwitchCamera className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={stopCameraStream}
+                                        className="rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs text-[#C9BFAF] hover:text-white"
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={cameraOpening}
+                                      onClick={() => openCameraCapture('tree')}
+                                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-60"
+                                    >
+                                      <Camera className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                      <span>
+                                        {cameraOpening ? 'Abriendo cámara...' : 'Tomar foto en vivo'}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => treeCameraInputRef.current?.click()}
+                                      className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37]"
+                                    >
+                                      <ImageIcon className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                      <span>Cámara del celular</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {treeSelectorTab === 'archivo' && (
+                              <div className="space-y-2">
+                                <input
+                                  ref={treeFileInputRef}
+                                  type="file"
+                                  accept="image/*"
+                                  onChange={handleTreeFileUpload}
+                                  className="hidden"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => treeFileInputRef.current?.click()}
+                                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-2 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
+                                >
+                                  <Upload className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                  <span>Elegir imagen desde dispositivo (JPG / PNG / WEBP)</span>
+                                </button>
+                                <div className="flex gap-1.5">
+                                  <div className="relative flex-1">
+                                    <Link2 className="w-3.5 h-3.5 text-[#9C8D80] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                    <input
+                                      type="url"
+                                      value={treeUrlInput}
+                                      onChange={(e) => setTreeUrlInput(e.target.value)}
+                                      placeholder="Pegar enlace de imagen (https://...)"
+                                      className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] pl-8 pr-2.5 py-1.5 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
+                                    />
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={handleApplyTreeImageUrl}
+                                    className="rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                                  >
+                                    Aplicar
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Explicit Save to Firestore Controls */}
+                            {hasPendingChanges && (
+                              <div className="flex items-center gap-2 pt-2 border-t border-[#251116]">
+                                <button
+                                  type="button"
+                                  disabled={savingPortraitFirestore}
+                                  onClick={handleSaveStagedPortraitsToFirestore}
+                                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-60"
+                                >
+                                  {savingPortraitFirestore ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Save className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>
+                                    {savingPortraitFirestore
+                                      ? 'Guardando en Firestore...'
+                                      : 'Guardar selección en Firestore'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingPortraitFirestore}
+                                  onClick={() => setStagedPortraits(null)}
+                                  className="rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs text-[#C9BFAF] hover:text-white"
+                                >
+                                  Descartar
+                                </button>
+                              </div>
+                            )}
+
+                            {portraitSaveMsg && (
+                              <p className="text-xs font-medium text-emerald-300 bg-emerald-950/35 border border-emerald-500/35 rounded-lg px-2.5 py-2">
+                                {portraitSaveMsg}
+                              </p>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
 
                     {genError && (
                       <p className="text-xs text-red-300 bg-red-950/40 border border-red-500/30 rounded-lg p-2.5">
@@ -1221,10 +1765,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               key={g}
                               type="button"
                               onClick={() => setAttrs({ ...attrs, gender: g })}
-                              className={`rounded-lg py-2 text-xs border ${
+                              className={`rounded-lg py-2 text-xs border transition-colors ${
                                 attrs.gender === g
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
                               {g}
@@ -1233,22 +1777,29 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                         </div>
                       </div>
                       <div>
-                        <p className="text-xs text-[#D4AF37] mb-2">Complexión</p>
+                        <p className="text-xs text-[#D4AF37] mb-2">Complexión y silueta</p>
                         <div className="grid grid-cols-2 gap-2">
-                          {['Esbelta', 'Atlética y estilizada', 'Musculosa', 'Curvilínea / Robusta'].map((b) => (
-                            <button
-                              key={b}
-                              type="button"
-                              onClick={() => setAttrs({ ...attrs, build: b })}
-                              className={`rounded-lg py-2 px-2 text-xs border ${
-                                attrs.build === b
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
-                              }`}
-                            >
-                              {b}
-                            </button>
-                          ))}
+                          {['Delgada', 'Atlética', 'Musculosa', 'Robusta / Curvy'].map((b) => {
+                            const isSelected =
+                              attrs.build === b ||
+                              (b === 'Delgada' && attrs.build === 'Esbelta') ||
+                              (b === 'Atlética' && attrs.build === 'Atlética y estilizada') ||
+                              (b === 'Robusta / Curvy' && attrs.build === 'Curvilínea / Robusta');
+                            return (
+                              <button
+                                key={b}
+                                type="button"
+                                onClick={() => setAttrs({ ...attrs, build: b })}
+                                className={`rounded-lg py-2 px-2 text-xs border transition-colors ${
+                                  isSelected
+                                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                    : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                                }`}
+                              >
+                                {b}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     </div>
@@ -1264,10 +1815,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               key={ag}
                               type="button"
                               onClick={() => setAttrs({ ...attrs, ageGroup: ag })}
-                              className={`rounded-lg py-2 text-xs border ${
+                              className={`rounded-lg py-2 text-xs border transition-colors ${
                                 attrs.ageGroup === ag
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
                               {ag}
@@ -1278,18 +1829,22 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       <div>
                         <p className="text-xs text-[#D4AF37] mb-2">Tono de piel</p>
                         <div className="grid grid-cols-2 gap-2">
-                          {['Porcelana fría', 'Oliva clara', 'Trigueña cálida', 'Morena profunda'].map((sk) => (
+                          {SKIN_SWATCHES.map((sk) => (
                             <button
-                              key={sk}
+                              key={sk.label}
                               type="button"
-                              onClick={() => setAttrs({ ...attrs, skinTone: sk })}
-                              className={`rounded-lg py-2 text-xs border ${
-                                attrs.skinTone === sk
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                              onClick={() => setAttrs({ ...attrs, skinTone: sk.label })}
+                              className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs border transition-colors ${
+                                attrs.skinTone === sk.label
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
-                              {sk}
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border border-white/30 shrink-0"
+                                style={{ backgroundColor: sk.hex }}
+                              />
+                              <span className="truncate">{sk.label}</span>
                             </button>
                           ))}
                         </div>
@@ -1307,10 +1862,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               key={fs}
                               type="button"
                               onClick={() => setAttrs({ ...attrs, faceShape: fs })}
-                              className={`rounded-lg py-2 text-xs border ${
+                              className={`rounded-lg py-2 text-xs border transition-colors ${
                                 attrs.faceShape === fs
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
                               {fs}
@@ -1326,10 +1881,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               key={ex}
                               type="button"
                               onClick={() => setAttrs({ ...attrs, expression: ex })}
-                              className={`rounded-lg py-2 text-xs border ${
+                              className={`rounded-lg py-2 text-xs border transition-colors ${
                                 attrs.expression === ex
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
                               {ex}
@@ -1344,20 +1899,45 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     <div className="grid sm:grid-cols-3 gap-3">
                       <div>
                         <p className="text-xs text-[#D4AF37] mb-2">Peinado</p>
-                        {['Ondas sueltas', 'Lacio pulcro', 'Trenza lateral', 'Recogido clásico'].map((hs) => (
-                          <button
-                            key={hs}
-                            type="button"
-                            onClick={() => setAttrs({ ...attrs, hairStyle: hs })}
-                            className={`w-full mb-1.5 rounded-lg py-1.5 text-xs border ${
-                              attrs.hairStyle === hs
-                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
-                            }`}
-                          >
-                            {hs}
-                          </button>
-                        ))}
+                        {[
+                          'Lacio largo',
+                          'Ondulado',
+                          'Rulos',
+                          'Corto',
+                          'Recogido',
+                          'Trenza lateral',
+                        ].map((hs) => {
+                          const isSelected =
+                            attrs.hairStyle === hs ||
+                            (hs === 'Lacio largo' && attrs.hairStyle === 'Lacio pulcro') ||
+                            (hs === 'Ondulado' && attrs.hairStyle === 'Ondas sueltas') ||
+                            (hs === 'Recogido' && attrs.hairStyle === 'Recogido clásico');
+                          return (
+                            <button
+                              key={hs}
+                              type="button"
+                              onClick={() =>
+                                setAttrs({
+                                  ...attrs,
+                                  hairStyle: hs,
+                                  hairLength:
+                                    hs === 'Corto'
+                                      ? 'Corto'
+                                      : hs === 'Lacio largo' && attrs.hairLength === 'Corto'
+                                        ? 'Largo'
+                                        : attrs.hairLength,
+                                })
+                              }
+                              className={`w-full mb-1.5 rounded-lg py-1.5 px-2 text-xs border transition-colors ${
+                                isSelected
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                              }`}
+                            >
+                              {hs}
+                            </button>
+                          );
+                        })}
                       </div>
                       <div>
                         <p className="text-xs text-[#D4AF37] mb-2">Largo</p>
@@ -1366,10 +1946,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             key={hl}
                             type="button"
                             onClick={() => setAttrs({ ...attrs, hairLength: hl })}
-                            className={`w-full mb-1.5 rounded-lg py-1.5 text-xs border ${
+                            className={`w-full mb-1.5 rounded-lg py-1.5 px-2 text-xs border transition-colors ${
                               attrs.hairLength === hl
-                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                             }`}
                           >
                             {hl}
@@ -1378,18 +1958,22 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       </div>
                       <div>
                         <p className="text-xs text-[#D4AF37] mb-2">Color</p>
-                        {['Negro azabache', 'Castaño oscuro', 'Rubio ceniza', 'Plata / Blanco', 'Cobrizo oscuro'].map((hc) => (
+                        {HAIR_COLOR_SWATCHES.map((hc) => (
                           <button
-                            key={hc}
+                            key={hc.label}
                             type="button"
-                            onClick={() => setAttrs({ ...attrs, hairColor: hc })}
-                            className={`w-full mb-1.5 rounded-lg py-1.5 text-xs border ${
-                              attrs.hairColor === hc
-                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                            onClick={() => setAttrs({ ...attrs, hairColor: hc.label })}
+                            className={`w-full mb-1.5 flex items-center gap-2 rounded-lg py-1.5 px-2.5 text-xs border transition-colors ${
+                              attrs.hairColor === hc.label
+                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                             }`}
                           >
-                            {hc}
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                              style={{ backgroundColor: hc.hex }}
+                            />
+                            <span className="truncate">{hc.label}</span>
                           </button>
                         ))}
                       </div>
@@ -1406,10 +1990,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               key={es}
                               type="button"
                               onClick={() => setAttrs({ ...attrs, eyeShape: es })}
-                              className={`rounded-lg py-2 text-xs border ${
+                              className={`rounded-lg py-2 text-xs border transition-colors ${
                                 attrs.eyeShape === es
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
                               {es}
@@ -1420,18 +2004,22 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       <div>
                         <p className="text-xs text-[#D4AF37] mb-2">Color de ojos</p>
                         <div className="grid grid-cols-2 gap-2">
-                          {['Ámbar dorado', 'Gris tormenta', 'Azul acero', 'Verde esmeralda', 'Violeta plateado', 'Negro profundo'].map((ec) => (
+                          {EYE_COLOR_SWATCHES.map((ec) => (
                             <button
-                              key={ec}
+                              key={ec.label}
                               type="button"
-                              onClick={() => setAttrs({ ...attrs, eyeColor: ec })}
-                              className={`rounded-lg py-2 text-xs border ${
-                                attrs.eyeColor === ec
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                              onClick={() => setAttrs({ ...attrs, eyeColor: ec.label })}
+                              className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs border transition-colors ${
+                                attrs.eyeColor === ec.label
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
-                              {ec}
+                              <span
+                                className="w-3 h-3 rounded-full border border-white/30 shrink-0"
+                                style={{ backgroundColor: ec.hex }}
+                              />
+                              <span className="truncate">{ec.label}</span>
                             </button>
                           ))}
                         </div>
@@ -1461,10 +2049,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               key={tr}
                               type="button"
                               onClick={() => toggleTrait(tr)}
-                              className={`flex items-center justify-between rounded-lg px-3 py-2 text-xs border ${
+                              className={`flex items-center justify-between rounded-lg px-3 py-2 text-xs border transition-colors ${
                                 active
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
                               }`}
                             >
                               <span>{tr}</span>
@@ -1477,58 +2065,115 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                   )}
 
                   {creatorStep === 6 && (
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      <div>
-                        <p className="text-xs text-[#D4AF37] mb-2">Ambiente estético</p>
-                        <div className="grid grid-cols-2 gap-2">
-                          {['Dark Romance', 'Moderno', 'Fantasía épica', 'Gala', 'Gótico'].map((amb) => (
+                    <div className="space-y-4">
+                      <div className="grid sm:grid-cols-2 gap-4">
+                        <div>
+                          <p className="text-xs text-[#D4AF37] mb-2">Ambiente estético</p>
+                          <div className="grid grid-cols-2 gap-2">
+                            {['Dark Romance', 'Gala', 'Fantasía épica', 'Moderno', 'Gótico'].map((amb) => (
+                              <button
+                                key={amb}
+                                type="button"
+                                onClick={() => setAttrs({ ...attrs, atmosphere: amb })}
+                                className={`rounded-lg py-2 text-xs border transition-colors ${
+                                  attrs.atmosphere === amb
+                                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                    : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                                }`}
+                              >
+                                {amb}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <p className="text-xs text-[#D4AF37] mb-2">Prenda personalizada</p>
+                          <input
+                            type="text"
+                            value={attrs.wardrobe}
+                            onChange={(e) => setAttrs({ ...attrs, wardrobe: e.target.value })}
+                            placeholder="Ej. Vestido rojo, Traje negro, Capa azul..."
+                            className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                          />
+                          <p className="text-xs text-[#D4AF37] mt-3 mb-1.5">Encuadre del retrato</p>
+                          <div className="grid grid-cols-2 gap-2">
                             <button
-                              key={amb}
                               type="button"
-                              onClick={() => setAttrs({ ...attrs, atmosphere: amb })}
-                              className={`rounded-lg py-2 text-xs border ${
-                                attrs.atmosphere === amb
-                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                              onClick={() => setFraming('medio_cuerpo')}
+                              className={`rounded-lg py-1.5 text-xs border transition-colors ${
+                                framing === 'medio_cuerpo'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
                                   : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
                               }`}
                             >
-                              {amb}
+                              Medio cuerpo
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setFraming('cuerpo_entero')}
+                              className={`rounded-lg py-1.5 text-xs border transition-colors ${
+                                framing === 'cuerpo_entero'
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF]'
+                              }`}
+                            >
+                              Cuerpo entero
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <p className="text-xs text-[#D4AF37] mb-2">Prendas rápidas (actualizan estilo y color al instante)</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {WARDROBE_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setAttrs({ ...attrs, wardrobe: preset })}
+                              className={`rounded-lg px-2.5 py-1.5 text-[11px] border transition-colors ${
+                                attrs.wardrobe.toLowerCase() === preset.toLowerCase()
+                                  ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                              }`}
+                            >
+                              {preset}
                             </button>
                           ))}
                         </div>
                       </div>
+
                       <div>
-                        <p className="text-xs text-[#D4AF37] mb-2">Vestimenta</p>
-                        <input
-                          type="text"
-                          value={attrs.wardrobe}
-                          onChange={(e) => setAttrs({ ...attrs, wardrobe: e.target.value })}
-                          className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6]"
-                        />
-                        <p className="text-xs text-[#D4AF37] mt-3 mb-1.5">Encuadre del retrato</p>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setFraming('medio_cuerpo')}
-                            className={`rounded-lg py-1.5 text-xs border ${
-                              framing === 'medio_cuerpo'
-                                ? 'border-[#D4AF37] bg-[#5C1624]'
-                                : 'border-[#3B161E] bg-[#0B090A]'
-                            }`}
-                          >
-                            Medio cuerpo
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setFraming('cuerpo_entero')}
-                            className={`rounded-lg py-1.5 text-xs border ${
-                              framing === 'cuerpo_entero'
-                                ? 'border-[#D4AF37] bg-[#5C1624]'
-                                : 'border-[#3B161E] bg-[#0B090A]'
-                            }`}
-                          >
-                            Cuerpo entero
-                          </button>
+                        <p className="text-xs text-[#D4AF37] mb-2">Color de ropa directo</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {CLOTHING_COLOR_SWATCHES.map((sw) => {
+                            const activeColor = attrs.wardrobe.toLowerCase().includes(sw.word);
+                            return (
+                              <button
+                                key={sw.label}
+                                type="button"
+                                onClick={() => {
+                                  const baseGarment =
+                                    /\b(vestido|traje|camisa|cors[eé]|capa|chaqueta|abrigo|su[eé]ter|blusa)\b/i.exec(
+                                      attrs.wardrobe,
+                                    )?.[1] || (attrs.gender === 'Mujer' ? 'Vestido' : 'Camisa');
+                                  const normalized = `${baseGarment.charAt(0).toUpperCase()}${baseGarment.slice(1).toLowerCase()} ${sw.word}`;
+                                  setAttrs({ ...attrs, wardrobe: normalized });
+                                }}
+                                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] border transition-colors ${
+                                  activeColor
+                                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6] font-semibold'
+                                    : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                                }`}
+                              >
+                                <span
+                                  className="w-3 h-3 rounded-sm border border-white/30 shrink-0"
+                                  style={{ backgroundColor: sw.hex }}
+                                />
+                                <span>{sw.label}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     </div>
@@ -1590,43 +2235,48 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
               {/* Right Column: Instant Live Trait-Matched Portrait + Search/Regenerate + Upload/URL */}
               <div className="lg:col-span-5 space-y-4">
                 <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-5 space-y-4">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
-                      Vista del Personaje
+                      Vista Fotorrealista
                     </h3>
-                    <div className="flex rounded-lg border border-[#3B161E] bg-[#0B090A] p-1">
-                      <button
-                        type="button"
-                        onClick={() => setGenView('frontal')}
-                        className={`px-2.5 py-1 rounded text-[11px] ${
-                          genView === 'frontal' ? 'bg-[#D4AF37] text-[#0B090A] font-semibold' : 'text-[#C9BFAF]'
-                        }`}
-                      >
-                        Frontal
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setGenView('perfil')}
-                        className={`px-2.5 py-1 rounded text-[11px] ${
-                          genView === 'perfil' ? 'bg-[#D4AF37] text-[#0B090A] font-semibold' : 'text-[#C9BFAF]'
-                        }`}
-                      >
-                        Perfil
-                      </button>
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex rounded-lg border border-[#3B161E] bg-[#0B090A] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setGenView('frontal')}
+                          className={`px-2.5 py-1 rounded text-[11px] ${
+                            genView === 'frontal' ? 'bg-[#D4AF37] text-[#0B090A] font-semibold' : 'text-[#C9BFAF]'
+                          }`}
+                        >
+                          Frontal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGenView('perfil')}
+                          className={`px-2.5 py-1 rounded text-[11px] ${
+                            genView === 'perfil' ? 'bg-[#D4AF37] text-[#0B090A] font-semibold' : 'text-[#C9BFAF]'
+                          }`}
+                        >
+                          Perfil
+                        </button>
+                      </div>
                     </div>
                   </div>
 
                   {(() => {
                     const activeAiUrl = genView === 'frontal' ? generatedFrontal : generatedPerfil;
                     const showAiImage = Boolean(activeAiUrl && previewMode === 'ai');
+                    const rankedBases = rankPhotorealisticBases(attrs, customTraitsQuery);
+                    const currentBase =
+                      rankedBases[Math.abs(candidateIndex) % Math.max(1, rankedBases.length)];
 
                     return (
                       <div className="space-y-2.5">
-                        <div className="relative aspect-[3/4] max-h-80 w-full rounded-xl border border-[#3B161E] bg-[#0B090A] overflow-hidden flex items-center justify-center">
+                        <div className="relative aspect-[3/4] max-h-96 w-full rounded-xl border border-[#D4AF37]/45 bg-[#0B090A] overflow-hidden flex items-center justify-center">
                           {showAiImage && activeAiUrl ? (
                             <img
                               src={resolveSafePortraitUrl(activeAiUrl, attrs, genView)}
-                              alt="Retrato fotográfico artístico del personaje"
+                              alt="Retrato fotográfico editorial del personaje"
                               referrerPolicy="no-referrer"
                               onError={(e) =>
                                 handleImgFallback(
@@ -1647,10 +2297,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                           )}
 
                           {generatingImg && (
-                            <div className="absolute inset-0 bg-[#0B090A]/75 backdrop-blur-xs flex flex-col items-center justify-center gap-2 p-4 text-center">
+                            <div className="absolute inset-0 bg-[#0B090A]/70 backdrop-blur-xs flex flex-col items-center justify-center gap-2 p-4 text-center">
                               <Loader2 className="w-7 h-7 animate-spin text-[#D4AF37]" />
                               <p className="text-xs font-medium text-[#F5EFE6]">
-                                Buscando retrato coincidente con tus rasgos...
+                                Aplicando estudio fotorrealista interno...
                               </p>
                             </div>
                           )}
@@ -1666,7 +2316,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                                     : 'text-[#C9BFAF]'
                                 }`}
                               >
-                                Vista por rasgos
+                                Estudio Realista
                               </button>
                               <button
                                 type="button"
@@ -1684,7 +2334,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                         </div>
 
                         <p className="text-[11px] text-[#C9BFAF] leading-relaxed">
-                          Retrato seleccionado automáticamente según género, color de cabello, tono de piel, ojos, barba y estilo.
+                          Estudio Fotorrealista 100 % interno ({currentBase?.label ?? 'Editorial'}) en tu navegador: ajusta piel, cabello, ojos, vestimenta e iluminación al instante sin servidores externos.
                         </p>
                       </div>
                     );
@@ -1696,78 +2346,228 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      disabled={generatingImg}
-                      onClick={() => handleGeneratePortrait(genView, undefined, false)}
-                      className="flex items-center justify-center gap-1.5 rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 py-2.5 px-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-55"
-                    >
-                      {generatingImg ? (
-                        <Loader2 className="w-4 h-4 animate-spin text-[#D4AF37]" />
-                      ) : (
-                        <Sparkles className="w-4 h-4 text-[#D4AF37]" />
-                      )}
-                      <span>{generatingImg ? 'Buscando...' : 'Generar Retrato'}</span>
-                    </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCandidateIndex((c) => c + 1);
+                      setPreviewMode('composite');
+                    }}
+                    className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 py-2.5 px-3 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D]"
+                  >
+                    <RefreshCw className="w-4 h-4 text-[#D4AF37]" />
+                    <span>Cambiar fotografía base ({attrs.gender} · {attrs.build})</span>
+                  </button>
 
-                    <button
-                      type="button"
-                      disabled={generatingImg}
-                      onClick={() => handleGeneratePortrait(genView, undefined, true)}
-                      className="flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#0B090A] py-2.5 px-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#5C1624] disabled:opacity-55"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                      <span>Regenerar foto</span>
-                    </button>
-                  </div>
-
-                  {/* Subir foto propia o pegar enlace */}
-                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 space-y-2">
-                    <div className="flex items-center justify-between gap-2">
+                  {/* Selector unificado: Galería Editorial · Cámara · Archivo / URL */}
+                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="text-[11px] font-semibold text-[#D4AF37]">
-                        Subir foto propia o enlace ({genView === 'frontal' ? 'Frontal' : 'Perfil'})
+                        Imagen de perfil ({genView === 'frontal' ? 'Frontal' : 'Perfil'})
                       </span>
-                      <input
-                        ref={creatorFileInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleCreatorFileUpload}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => creatorFileInputRef.current?.click()}
-                        className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-1.5 text-[11px] font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-[#D4AF37]" />
-                        <span>Subir desde PC/Celular</span>
-                      </button>
+                      <div className="flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#140F11] p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setCreatorSelectorTab('ia')}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium ${
+                            creatorSelectorTab === 'ia'
+                              ? 'bg-[#5C1624] text-[#D4AF37]'
+                              : 'text-[#C9BFAF]'
+                          }`}
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>Galería</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatorSelectorTab('camara')}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium ${
+                            creatorSelectorTab === 'camara'
+                              ? 'bg-[#5C1624] text-[#D4AF37]'
+                              : 'text-[#C9BFAF]'
+                          }`}
+                        >
+                          <Camera className="w-3 h-3" />
+                          <span>Cámara</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCreatorSelectorTab('archivo')}
+                          className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[10px] font-medium ${
+                            creatorSelectorTab === 'archivo'
+                              ? 'bg-[#5C1624] text-[#D4AF37]'
+                              : 'text-[#C9BFAF]'
+                          }`}
+                        >
+                          <Upload className="w-3 h-3" />
+                          <span>Archivo</span>
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex gap-1.5">
-                      <input
-                        type="url"
-                        value={creatorUrlInput}
-                        onChange={(e) => setCreatorUrlInput(e.target.value)}
-                        placeholder="O pegá un enlace de foto (https://...)"
-                        className="flex-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1.5 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleApplyCreatorImageUrl}
-                        className="rounded-lg bg-[#D4AF37]/20 border border-[#D4AF37]/50 px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#0B090A]"
-                      >
-                        Usar
-                      </button>
-                    </div>
+
+                    {creatorSelectorTab === 'ia' && (
+                      <div className="grid grid-cols-4 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
+                        {AI_PORTRAIT_GALLERY.map((preset) => {
+                          const currentUrl =
+                            genView === 'frontal' ? generatedFrontal : generatedPerfil;
+                          const selected = currentUrl === preset.url;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                if (genView === 'frontal') setGeneratedFrontal(preset.url);
+                                else setGeneratedPerfil(preset.url);
+                                setPreviewMode('ai');
+                              }}
+                              className={`rounded-lg overflow-hidden border text-left transition-all ${
+                                selected
+                                  ? 'border-[#D4AF37] ring-1 ring-[#D4AF37]'
+                                  : 'border-[#3B161E] hover:border-[#D4AF37]/60'
+                              }`}
+                              title={`${preset.label} · ${preset.tag}`}
+                            >
+                              <img
+                                src={preset.url}
+                                alt={preset.label}
+                                className="w-full aspect-square object-cover object-top"
+                              />
+                              <span className="block truncate bg-[#140F11] px-1 py-0.5 text-[9px] text-[#E3D8CA]">
+                                {preset.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {creatorSelectorTab === 'camara' && (
+                      <div className="space-y-2">
+                        <input
+                          ref={creatorCameraInputRef}
+                          type="file"
+                          accept="image/*"
+                          capture="user"
+                          onChange={handleCreatorFileUpload}
+                          className="hidden"
+                        />
+                        {cameraTarget === 'creator' ? (
+                          <div className="space-y-2">
+                            <div className="relative aspect-[3/4] max-h-52 w-full overflow-hidden rounded-xl border border-[#D4AF37]/50 bg-black">
+                              <video
+                                ref={cameraVideoRef}
+                                autoPlay
+                                playsInline
+                                muted
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={handleCaptureCameraPhoto}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                              >
+                                <Camera className="w-3.5 h-3.5" />
+                                <span>Capturar foto</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openCameraCapture(
+                                    'creator',
+                                    cameraFacingMode === 'user' ? 'environment' : 'user',
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs text-[#E3D8CA]"
+                                title="Alternar cámara"
+                              >
+                                <SwitchCamera className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={stopCameraStream}
+                                className="rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-xs text-[#C9BFAF]"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={cameraOpening}
+                              onClick={() => openCameraCapture('creator')}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-2 text-[11px] font-semibold text-[#F5EFE6] hover:bg-[#701B2D]"
+                            >
+                              <Camera className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              <span>{cameraOpening ? 'Abriendo...' : 'Tomar foto en vivo'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => creatorCameraInputRef.current?.click()}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-2 text-[11px] font-medium text-[#E3D8CA] hover:border-[#D4AF37]"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              <span>Cámara del celular</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {creatorSelectorTab === 'archivo' && (
+                      <div className="space-y-2">
+                        <input
+                          ref={creatorFileInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleCreatorFileUpload}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => creatorFileInputRef.current?.click()}
+                          className="w-full flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-2 text-[11px] font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          <span>Subir desde PC o Celular</span>
+                        </button>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="url"
+                            value={creatorUrlInput}
+                            onChange={(e) => setCreatorUrlInput(e.target.value)}
+                            placeholder="O pegá un enlace de foto (https://...)"
+                            className="flex-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1.5 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleApplyCreatorImageUrl}
+                            className="rounded-lg bg-[#D4AF37]/20 border border-[#D4AF37]/50 px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#0B090A]"
+                          >
+                            Usar
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <button
                     type="submit"
-                    className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#D4AF37] py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                    disabled={savingNewChar}
+                    className="w-full flex items-center justify-center gap-2 rounded-lg bg-[#D4AF37] py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-60"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Guardar Personaje al Árbol</span>
+                    {savingNewChar ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Plus className="w-4 h-4" />
+                    )}
+                    <span>
+                      {savingNewChar
+                        ? 'Guardando en Firestore...'
+                        : 'Guardar Personaje en Firestore'}
+                    </span>
                   </button>
 
                   <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 space-y-1">

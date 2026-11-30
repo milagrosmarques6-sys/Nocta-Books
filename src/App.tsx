@@ -124,6 +124,7 @@ import {
   updateDocInFirestore,
   type UserWorkspaceDoc,
 } from './utils/firestoreSync';
+import { collectUnlockedAchievementTitles } from './utils/achievements';
 import {
   getSuspendedRecordLocal,
   loadOfflineState,
@@ -1447,19 +1448,19 @@ export default function App() {
         ...(prev.monthlyMinutes ?? {}),
         [monthKey]: (prev.monthlyMinutes?.[monthKey] ?? 0) + safeMinutes,
       };
-      const badgeSet = new Set(prev.unlockedBadges);
-      if (nextMidnight >= 60) badgeSet.add('Búho de Medianoche');
-      if (nextNights >= 7) badgeSet.add('Centinela Nocturno/a');
-      if (nextNights >= 14) badgeSet.add('Llama de Obsidiana');
-      return {
+      const nextStreakDraft: ReadingStreakState = {
         consecutiveNights: nextNights,
         lastReadDate: today,
         midnightMinutes: nextMidnight,
         totalReadingMinutes: nextTotal,
-        unlockedBadges: Array.from(badgeSet),
+        unlockedBadges: prev.unlockedBadges,
         dailyMinutes: nextDaily,
         monthlyMinutes: nextMonthly,
         trackingVersion: 2,
+      };
+      return {
+        ...nextStreakDraft,
+        unlockedBadges: collectUnlockedAchievementTitles(nextStreakDraft),
       };
     });
   }, []);
@@ -1889,27 +1890,35 @@ export default function App() {
     );
   };
 
-  const handleAddCharacter = (
+  const handleAddCharacter = async (
     novelId: string,
     char: CharacterProfile,
     relation?: CharacterRelation,
-  ) => {
-    setNovels((prev) =>
-      prev.map((n) => {
-        if (n.id !== novelId) return n;
-        const updatedNovel: Novel = {
-          ...n,
-          characters: [...n.characters, char],
-          relations: relation ? [...n.relations, relation] : n.relations,
-        };
-        saveDocToFirestore(
-          COLLECTIONS.NOVELS,
-          novelId,
-          updatedNovel as unknown as Record<string, unknown>,
-        ).catch(() => {});
-        return updatedNovel;
-      }),
-    );
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetNovel = novels.find((n) => n.id === novelId);
+    if (!targetNovel) {
+      return { ok: false, error: 'No se encontró la obra para guardar el personaje.' };
+    }
+    const updatedNovel: Novel = {
+      ...targetNovel,
+      characters: [...targetNovel.characters, char],
+      relations: relation ? [...targetNovel.relations, relation] : targetNovel.relations,
+    };
+    setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
+    try {
+      await saveDocToFirestore(
+        COLLECTIONS.NOVELS,
+        novelId,
+        updatedNovel as unknown as Record<string, unknown>,
+      );
+      return { ok: true };
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar en Firestore. Verificá tu conexión o tamaño de la imagen.';
+      return { ok: false, error: msg };
+    }
   };
 
   const handleAddRelation = (novelId: string, rel: CharacterRelation) => {
@@ -1927,35 +1936,43 @@ export default function App() {
     );
   };
 
-  const handleUpdateCharacterPortraits = (
+  const handleUpdateCharacterPortraits = async (
     novelId: string,
     characterId: string,
     frontalUrl?: string,
     profileUrl?: string,
-  ) => {
-    setNovels((prev) =>
-      prev.map((n) => {
-        if (n.id !== novelId) return n;
-        const updatedNovel: Novel = {
-          ...n,
-          characters: n.characters.map((c) =>
-            c.id === characterId
-              ? {
-                  ...c,
-                  portraitUrl: frontalUrl ?? c.portraitUrl,
-                  profilePortraitUrl: profileUrl ?? c.profilePortraitUrl,
-                }
-              : c,
-          ),
-        };
-        saveDocToFirestore(
-          COLLECTIONS.NOVELS,
-          novelId,
-          updatedNovel as unknown as Record<string, unknown>,
-        ).catch(() => {});
-        return updatedNovel;
-      }),
-    );
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const targetNovel = novels.find((n) => n.id === novelId);
+    if (!targetNovel) {
+      return { ok: false, error: 'No se encontró la obra en el catálogo.' };
+    }
+    const updatedNovel: Novel = {
+      ...targetNovel,
+      characters: targetNovel.characters.map((c) =>
+        c.id === characterId
+          ? {
+              ...c,
+              portraitUrl: frontalUrl ?? c.portraitUrl,
+              profilePortraitUrl: profileUrl ?? c.profilePortraitUrl,
+            }
+          : c,
+      ),
+    };
+    setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
+    try {
+      await saveDocToFirestore(
+        COLLECTIONS.NOVELS,
+        novelId,
+        updatedNovel as unknown as Record<string, unknown>,
+      );
+      return { ok: true };
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'No se pudo guardar la imagen en Firestore. Intentá con una foto más liviana.';
+      return { ok: false, error: msg };
+    }
   };
 
   const handlePublishChapter = (

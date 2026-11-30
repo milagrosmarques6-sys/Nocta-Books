@@ -43,6 +43,7 @@ export const UNSPLASH_BOOK_COVERS: Record<string, string[]> = {
 export interface CuratedPortraitEntry {
   url: string;
   gender: 'woman' | 'man' | 'nonBinary';
+  builds?: Array<'slim' | 'athletic' | 'muscular' | 'curvy'>;
   hairColor: 'black' | 'brown' | 'blonde' | 'red' | 'silver';
   hairStyles: Array<'straight' | 'wavy' | 'braid' | 'updo' | 'short' | 'tousled'>;
   skinTone: 'fair' | 'olive' | 'tan' | 'deep';
@@ -57,6 +58,102 @@ export interface CuratedPortraitEntry {
 }
 
 export const CURATED_PORTRAIT_BANK: CuratedPortraitEntry[] = [
+  {
+    url: '/src/assets/images/studio_woman_slim_1796014405408.jpg',
+    gender: 'woman',
+    builds: ['slim'],
+    hairColor: 'black',
+    hairStyles: ['wavy', 'straight'],
+    skinTone: 'olive',
+    eyeColor: 'brown',
+    lightEyes: false,
+    beard: false,
+    curvy: false,
+    freckles: false,
+    scar: false,
+    styles: ['dark', 'gala', 'modern'],
+    keywords: ['delgada', 'esbelta', 'pelo negro', 'ondas', 'piel oliva', 'vestido', 'estudio'],
+  },
+  {
+    url: '/src/assets/images/studio_woman_athletic_1796014406068.jpg',
+    gender: 'woman',
+    builds: ['athletic', 'muscular'],
+    hairColor: 'brown',
+    hairStyles: ['updo', 'wavy'],
+    skinTone: 'fair',
+    eyeColor: 'blue',
+    lightEyes: true,
+    beard: false,
+    curvy: false,
+    freckles: false,
+    scar: false,
+    styles: ['gothic', 'dark', 'modern'],
+    keywords: ['atlética', 'corsé', 'abrigo', 'ojos azules', 'porcelana', 'castaño'],
+  },
+  {
+    url: '/src/assets/images/studio_woman_curvy_1796014404760.jpg',
+    gender: 'woman',
+    builds: ['curvy'],
+    hairColor: 'black',
+    hairStyles: ['wavy'],
+    skinTone: 'tan',
+    eyeColor: 'amber',
+    lightEyes: true,
+    beard: false,
+    curvy: true,
+    freckles: false,
+    scar: false,
+    styles: ['dark', 'gala'],
+    keywords: ['robusta', 'curvy', 'curvilínea', 'rulos', 'ondas', 'vestido', 'ámbar', 'trigueña'],
+  },
+  {
+    url: '/src/assets/images/studio_man_slim_1796014406499.jpg',
+    gender: 'man',
+    builds: ['slim'],
+    hairColor: 'brown',
+    hairStyles: ['tousled', 'wavy'],
+    skinTone: 'fair',
+    eyeColor: 'grey',
+    lightEyes: true,
+    beard: false,
+    curvy: false,
+    freckles: false,
+    scar: false,
+    styles: ['dark', 'modern', 'gothic'],
+    keywords: ['delgado', 'esbelto', 'camisa', 'ojos grises', 'sin barba', 'castaño'],
+  },
+  {
+    url: '/src/assets/images/studio_man_athletic_1796014406647.jpg',
+    gender: 'man',
+    builds: ['athletic', 'muscular'],
+    hairColor: 'black',
+    hairStyles: ['short'],
+    skinTone: 'olive',
+    eyeColor: 'brown',
+    lightEyes: false,
+    beard: false,
+    curvy: false,
+    freckles: false,
+    scar: false,
+    styles: ['dark', 'modern'],
+    keywords: ['atlético', 'musculoso', 'chaqueta de cuero', 'pelo negro', 'sin barba'],
+  },
+  {
+    url: '/src/assets/images/studio_man_robust_1796014407912.jpg',
+    gender: 'man',
+    builds: ['curvy', 'muscular'],
+    hairColor: 'black',
+    hairStyles: ['short'],
+    skinTone: 'olive',
+    eyeColor: 'brown',
+    lightEyes: false,
+    beard: true,
+    curvy: true,
+    freckles: false,
+    scar: false,
+    styles: ['gothic', 'dark', 'gala'],
+    keywords: ['robusto', 'barba', 'chaleco', 'gótico', 'luz de vela', 'pelo negro'],
+  },
   {
     url: '/src/assets/images/portrait_olive_red_dress_1795770238033.jpg',
     gender: 'woman',
@@ -344,7 +441,9 @@ export function isPollinationsOrBrokenUrl(url?: string | null): boolean {
   if (!url) return true;
   const trimmed = url.trim().toLowerCase();
   if (!trimmed) return true;
-  return trimmed.includes('pollinations.ai') || trimmed.startsWith('data:image/svg+xml');
+  if (trimmed.includes('pollinations.ai')) return true;
+  if (trimmed.startsWith('data:image/svg+xml')) return true;
+  return false;
 }
 
 function stableHash(input: string): number {
@@ -566,39 +665,6 @@ export function getRankedPortraitCandidates(
   const sameGender = scored.filter((item) => item.score > 0);
   const finalPool = sameGender.length > 0 ? sameGender : scored;
   return finalPool.map((item) => item.url);
-}
-
-export function buildOpenverseSearchQuery(
-  attrs: CharacterAttributes,
-  customQuery = '',
-): string {
-  const norm = normalizePortraitTraits(attrs, customQuery);
-  const tokens: string[] = [];
-
-  if (norm.gender === 'man') tokens.push('man');
-  else if (norm.gender === 'nonBinary') tokens.push('androgynous person');
-  else tokens.push('woman');
-
-  if (norm.hairColor === 'blonde') tokens.push('blonde');
-  else if (norm.hairColor === 'red') tokens.push('redhead');
-  else if (norm.hairColor === 'silver') tokens.push('silver hair');
-  else if (norm.hairColor === 'black') tokens.push('black hair');
-  else if (norm.hairColor === 'brown') tokens.push('brunette');
-
-  if (norm.wantsBeard === true) tokens.push('beard');
-  if (norm.wantsFreckles) tokens.push('freckles');
-
-  if (norm.eyeColor === 'blue') tokens.push('blue eyes');
-  else if (norm.eyeColor === 'green') tokens.push('green eyes');
-
-  if (norm.style === 'gothic') tokens.push('gothic');
-  else if (norm.style === 'fantasy') tokens.push('fantasy');
-  else if (norm.style === 'dark') tokens.push('dark moody');
-
-  if (norm.skinTone === 'deep') tokens.push('black');
-
-  tokens.push('portrait');
-  return Array.from(new Set(tokens)).join(' ');
 }
 
 export function getUnsplashPortraitUrl(

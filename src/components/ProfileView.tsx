@@ -8,14 +8,17 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Compass,
   Copy,
   Crown,
   Flag,
+  Flame,
   Gift,
   GitFork,
   History,
   KeyRound,
   LifeBuoy,
+  Lock,
   LogOut,
   MessageSquare,
   Monitor,
@@ -23,11 +26,13 @@ import {
   Palette,
   Play,
   RefreshCw,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   Sparkles,
   Trash2,
+  Trophy,
   Users,
 } from 'lucide-react';
 import { generateReferralCode } from '../data/seedData';
@@ -61,6 +66,11 @@ import { AnnualReadingSummary } from './AnnualReadingSummary';
 import { PushPermissionHelpCard } from './PushPermissionHelpCard';
 import { ThemeAccessibilitySelector } from './ThemeAccessibilitySelector';
 import { type AppThemeId, normalizeAppTheme } from '../utils/appTheme';
+import {
+  evaluateAchievements,
+  type AchievementCategory,
+  type AchievementIconKey,
+} from '../utils/achievements';
 
 interface ProfileViewProps {
   user: UserAccount;
@@ -147,6 +157,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [openSchedule, setOpenSchedule] = useState(false);
   const [openFounderCode, setOpenFounderCode] = useState(false);
   const [openNotifications, setOpenNotifications] = useState(false);
+  const [achievementFilter, setAchievementFilter] = useState<
+    'all' | AchievementCategory | 'unlocked'
+  >('all');
 
   useEffect(() => {
     const handleOpenReferrals = () => {
@@ -292,6 +305,39 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   const visibleHistory = showAllHistory ? recentHistory.slice(0, 10) : recentHistory.slice(0, 4);
+
+  const evaluatedAchievements = evaluateAchievements(readingStreak);
+  const unlockedAchievementsCount = evaluatedAchievements.filter((a) => a.unlocked).length;
+  const achievementsCompletionPct = Math.round(
+    (unlockedAchievementsCount / Math.max(1, evaluatedAchievements.length)) * 100,
+  );
+  const filteredAchievements = evaluatedAchievements.filter((item) => {
+    if (achievementFilter === 'unlocked') return item.unlocked;
+    if (achievementFilter === 'racha' || achievementFilter === 'tiempo') {
+      return item.category === achievementFilter;
+    }
+    return true;
+  });
+
+  const renderAchievementIcon = (icon: AchievementIconKey) => {
+    switch (icon) {
+      case 'moon':
+      case 'owl':
+        return <Moon className="w-4 h-4" />;
+      case 'shield':
+        return <Shield className="w-4 h-4" />;
+      case 'flame':
+        return <Flame className="w-4 h-4" />;
+      case 'clock':
+        return <Clock className="w-4 h-4" />;
+      case 'book':
+        return <BookOpen className="w-4 h-4" />;
+      case 'compass':
+        return <Compass className="w-4 h-4" />;
+      case 'crown':
+        return <Crown className="w-4 h-4" />;
+    }
+  };
 
   return (
     <div className="space-y-6 pb-8">
@@ -465,6 +511,179 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <p className="w-full text-[11px] text-[#D4AF37] font-medium pt-1 border-t border-[#251116]">
             {statsResetMsg}
           </p>
+        )}
+      </section>
+
+      {/* Logros e Insignias de Lectura */}
+      <section
+        aria-label="Logros de lectura"
+        className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-[#251116] pb-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#D4AF37]/40 bg-[#5C1624] shrink-0">
+              <Trophy className="w-5 h-5 text-[#D4AF37]" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] uppercase tracking-widest text-[#D4AF37]">
+                Insignias de Lectura
+              </p>
+              <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                Logros
+              </h3>
+              <p className="text-xs text-[#C9BFAF] mt-0.5 font-mono-tabular">
+                {unlockedAchievementsCount} de {evaluatedAchievements.length} desbloqueados ·{' '}
+                {achievementsCompletionPct}% completado
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Filtrar logros"
+            className="flex flex-wrap items-center gap-1 rounded-xl border border-[#2B141A] bg-[#0B090A] p-1 self-start lg:self-auto"
+          >
+            {[
+              { id: 'all' as const, label: 'Todos' },
+              { id: 'racha' as const, label: 'Racha Nocturna' },
+              { id: 'tiempo' as const, label: 'Tiempo de Lectura' },
+              { id: 'unlocked' as const, label: `Desbloqueados (${unlockedAchievementsCount})` },
+            ].map((tab) => {
+              const active = achievementFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setAchievementFilter(tab.id)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 min-h-[34px] ${
+                    active
+                      ? 'bg-[#5C1624] text-[#D4AF37] border border-[#D4AF37]/50'
+                      : 'text-[#C9BFAF] hover:text-[#F5EFE6] border border-transparent'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="h-1.5 w-full rounded-full bg-[#241015] border border-[#3B161E] overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-[#8E2438] via-[#D4AF37] to-[#F3D778] transition-all duration-300"
+              style={{ width: `${achievementsCompletionPct}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#9C8D80] font-mono-tabular">
+            <span>
+              Racha actual: {readingStreak.consecutiveNights}{' '}
+              {readingStreak.consecutiveNights === 1 ? 'noche' : 'noches'} · Madrugada:{' '}
+              {readingStreak.midnightMinutes} min
+            </span>
+            <span>Tiempo total: {readingStreak.totalReadingMinutes} min</span>
+          </div>
+        </div>
+
+        {filteredAchievements.length === 0 ? (
+          <div className="rounded-xl border border-[#251116] bg-[#0B090A] p-6 text-center space-y-3">
+            <Trophy className="w-6 h-6 text-[#D4AF37] mx-auto opacity-75" />
+            <p className="text-xs text-[#C9BFAF] max-w-md mx-auto leading-relaxed">
+              Todavía no desbloqueaste insignias en esta vista. Abrí cualquier capítulo en el Lector para sumar tiempo real de lectura y noches consecutivas.
+            </p>
+            <button
+              type="button"
+              onClick={() => setAchievementFilter('all')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3.5 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] whitespace-nowrap"
+            >
+              Ver todos los logros
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {filteredAchievements.map((item) => (
+              <article
+                key={item.id}
+                className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                  item.unlocked
+                    ? 'border-[#D4AF37]/60 bg-[#0B090A]'
+                    : 'border-[#2B141A] bg-[#0B090A]/80'
+                }`}
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div
+                      className={`flex h-9 w-9 items-center justify-center rounded-lg border shrink-0 ${
+                        item.unlocked
+                          ? 'border-[#D4AF37]/60 bg-[#5C1624] text-[#D4AF37]'
+                          : 'border-[#3B161E] bg-[#140F11] text-[#9C8D80]'
+                      }`}
+                    >
+                      {renderAchievementIcon(item.icon)}
+                    </div>
+
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                        item.unlocked ? 'text-[#D4AF37]' : 'text-[#9C8D80]'
+                      }`}
+                    >
+                      {item.unlocked ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Desbloqueada</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3 h-3" />
+                          <span>Pendiente</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1">
+                    <p className="text-[11px] text-[#9C8D80]">{item.categoryLabel}</p>
+                    <h4
+                      className={`font-display text-lg font-semibold leading-snug ${
+                        item.unlocked ? 'text-[#F5EFE6]' : 'text-[#C9BFAF]'
+                      }`}
+                    >
+                      {item.title}
+                    </h4>
+                    <p className="text-xs leading-relaxed text-[#9C8D80]">{item.description}</p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[#251116]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
+                    <span className={item.unlocked ? 'text-[#E3D8CA]' : 'text-[#9C8D80]'}>
+                      {Math.min(item.current, item.target)} / {item.target} {item.unitLabel}
+                    </span>
+                    <span className={item.unlocked ? 'text-[#D4AF37] font-semibold' : 'text-[#9C8D80]'}>
+                      {item.progressPercent}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[#241015] border border-[#3B161E] overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        item.unlocked
+                          ? 'bg-[#D4AF37]'
+                          : 'bg-gradient-to-r from-[#8E2438] to-[#D4AF37]/80'
+                      }`}
+                      style={{ width: `${item.progressPercent}%` }}
+                    />
+                  </div>
+                  {!item.unlocked && (
+                    <p className="text-[10px] text-[#9C8D80] font-mono-tabular">
+                      Faltan {item.remaining} {item.unitLabel}
+                    </p>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
         )}
       </section>
 
