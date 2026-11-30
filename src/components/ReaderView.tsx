@@ -232,18 +232,24 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [audioPlaying, setAudioPlaying] = useState(false);
   const [audioPaused, setAudioPaused] = useState(false);
   const [audioParagraphIdx, setAudioParagraphIdx] = useState(0);
-  const [audioRate, setAudioRate] = useState<0.8 | 1 | 1.25 | 1.5>(1);
+  const [audioRate, setAudioRate] = useState<0.8 | 0.95 | 1 | 1.25 | 1.5>(0.95);
   const [audioAccent, setAudioAccent] = useState<'es-AR' | 'es-ES' | 'es-MX' | 'es-CO' | 'es-CL' | 'es-US'>('es-AR');
   const [audioGender, setAudioGender] = useState<'femenina' | 'masculina'>('femenina');
   const [sleepTimerOption, setSleepTimerOption] = useState<'off' | '15' | '30' | '45' | 'chapter'>('off');
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
+  const [selectedDeviceVoiceURI, setSelectedDeviceVoiceURI] = useState<string>('');
   const audioPlayingRef = useRef(false);
   const audioAccentRef = useRef(audioAccent);
   const audioRateRef = useRef(audioRate);
   const audioGenderRef = useRef(audioGender);
   const sleepTimerOptionRef = useRef(sleepTimerOption);
   const availableVoicesRef = useRef(availableVoices);
+  const selectedDeviceVoiceURIRef = useRef(selectedDeviceVoiceURI);
+  const sentencePauseTimerRef = useRef<number | null>(null);
+  const playbackRunIdRef = useRef(0);
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const pendingResumeSentenceRef = useRef<{ paraIdx: number; sentenceIdx: number } | null>(null);
 
   // Selection state for floating highlight/quote bar
   const [selectedQuote, setSelectedQuote] = useState<{
@@ -391,6 +397,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [availableVoices]);
 
   useEffect(() => {
+    selectedDeviceVoiceURIRef.current = selectedDeviceVoiceURI;
+  }, [selectedDeviceVoiceURI]);
+
+  useEffect(() => {
     activeChapterRef.current = activeChapter;
   }, [activeChapter]);
 
@@ -435,7 +445,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // Stop audiobook and reset paragraph cursor / selection when switching chapters
   useEffect(() => {
+    playbackRunIdRef.current += 1;
     audioPlayingRef.current = false;
+    pendingResumeSentenceRef.current = null;
+    if (sentencePauseTimerRef.current !== null) {
+      window.clearTimeout(sentencePauseTimerRef.current);
+      sentencePauseTimerRef.current = null;
+    }
+    activeUtteranceRef.current = null;
     setAudioPlaying(false);
     setAudioPaused(false);
     setAudioParagraphIdx(0);
@@ -450,9 +467,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   // Ambient sound & timers cleanup on unmount
   useEffect(() => {
     return () => {
+      playbackRunIdRef.current += 1;
       if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
       if (highlightToastTimerRef.current) clearTimeout(highlightToastTimerRef.current);
       if (immersiveHideTimerRef.current) clearTimeout(immersiveHideTimerRef.current);
+      if (sentencePauseTimerRef.current !== null) {
+        window.clearTimeout(sentencePauseTimerRef.current);
+        sentencePauseTimerRef.current = null;
+      }
+      activeUtteranceRef.current = null;
       ambientAudio.stop();
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         window.speechSynthesis.cancel();
@@ -549,17 +572,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     };
   }, [immersiveMode]);
 
-  // Load device SpeechSynthesis voices
+  // Load device SpeechSynthesis voices (filtering & prioritizing natural/neural voices)
   useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const synth = window.speechSynthesis;
     const loadVoices = () => {
-      const list = window.speechSynthesis.getVoices();
-      if (list.length > 0) setAvailableVoices(list);
+      const list = synth.getVoices();
+      if (list.length > 0) {
+        setAvailableVoices(list);
+      }
     };
     loadVoices();
-    window.speechSynthesis.addEventListener('voiceschanged', loadVoices);
+    const prevHandler = synth.onvoiceschanged;
+    synth.onvoiceschanged = loadVoices;
+    synth.addEventListener('voiceschanged', loadVoices);
+    const retryTimer = window.setTimeout(loadVoices, 350);
     return () => {
-      window.speechSynthesis.removeEventListener('voiceschanged', loadVoices);
+      window.clearTimeout(retryTimer);
+      synth.removeEventListener('voiceschanged', loadVoices);
+      if (synth.onvoiceschanged === loadVoices) {
+        synth.onvoiceschanged = prevHandler ?? null;
+      }
     };
   }, []);
 
@@ -567,7 +600,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     if (!audioPlaying || sleepRemainingSec === null) return;
     if (sleepRemainingSec <= 0) {
+      playbackRunIdRef.current += 1;
       audioPlayingRef.current = false;
+      pendingResumeSentenceRef.current = null;
+      if (sentencePauseTimerRef.current !== null) {
+        window.clearTimeout(sentencePauseTimerRef.current);
+        sentencePauseTimerRef.current = null;
+      }
+      activeUtteranceRef.current = null;
       setAudioPlaying(false);
       setAudioPaused(false);
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -583,24 +623,306 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [audioPlaying, sleepRemainingSec]);
 
-  const pickSpanishVoice = (
+  const NATURAL_VOICE_KEYWORDS = [
+    'natural',
+    'online',
+    'google',
+    'microsoft',
+    'neural',
+    'helena',
+    'sabina',
+    'dalia',
+    'elena',
+    'tomas',
+    'tomás',
+    'alvaro',
+    'álvaro',
+    'wavenet',
+    'premium',
+    'enhanced',
+    'studio',
+  ];
+
+  const ROBOTIC_VOICE_KEYWORDS = [
+    'espeak',
+    'mbrola',
+    'festival',
+    'flite',
+    'pico',
+    'eloquence',
+    'compact',
+    'speech-dispatcher',
+    'robot',
+  ];
+
+  const normalizeVoiceLang = (lang: string): string =>
+    (lang || '').replace(/_/g, '-').trim().toLowerCase();
+
+  const scoreVoiceQuality = (
+    voice: SpeechSynthesisVoice,
+    gender: 'femenina' | 'masculina',
+  ): number => {
+    const nameLower = voice.name.toLowerCase();
+    let score = 0;
+
+    for (const kw of NATURAL_VOICE_KEYWORDS) {
+      if (nameLower.includes(kw)) {
+        score += kw === 'natural' || kw === 'neural' || kw === 'online' ? 35 : 22;
+      }
+    }
+
+    if (!voice.localService) {
+      score += 18;
+    }
+
+    for (const bad of ROBOTIC_VOICE_KEYWORDS) {
+      if (nameLower.includes(bad)) {
+        score -= 120;
+      }
+    }
+
+    const femaleHints = [
+      'female',
+      'femenina',
+      'helena',
+      'sabina',
+      'dalia',
+      'elena',
+      'monica',
+      'mónica',
+      'paulina',
+      'sofia',
+      'lucia',
+      'lucía',
+      'paloma',
+      'laura',
+      'conchita',
+      'camila',
+      'salome',
+      'salomé',
+      'catalina',
+      'ximena',
+      'paola',
+      'andrea',
+      'valeria',
+    ];
+    const maleHints = [
+      'male',
+      'masculina',
+      'tomas',
+      'tomás',
+      'alvaro',
+      'álvaro',
+      'jorge',
+      'diego',
+      'carlos',
+      'pablo',
+      'raul',
+      'raúl',
+      'enrique',
+      'miguel',
+      'alonso',
+      'gonzalo',
+      'lorenzo',
+      'mateo',
+    ];
+
+    const hints = gender === 'femenina' ? femaleHints : maleHints;
+    const oppositeHints = gender === 'femenina' ? maleHints : femaleHints;
+
+    if (hints.some((h) => nameLower.includes(h))) score += 28;
+    if (oppositeHints.some((h) => nameLower.includes(h))) score -= 24;
+
+    return score;
+  };
+
+  const getQualityOrderedSpanishVoices = (
+    voices: SpeechSynthesisVoice[],
+    gender: 'femenina' | 'masculina',
+  ): SpeechSynthesisVoice[] => {
+    const spanishOnly = voices.filter((v) => normalizeVoiceLang(v.lang).startsWith('es'));
+    const nonRobotic = spanishOnly.filter((v) => {
+      const n = v.name.toLowerCase();
+      return !ROBOTIC_VOICE_KEYWORDS.some((bad) => n.includes(bad));
+    });
+    const pool = nonRobotic.length > 0 ? nonRobotic : spanishOnly;
+    return [...pool].sort(
+      (a, b) => scoreVoiceQuality(b, gender) - scoreVoiceQuality(a, gender),
+    );
+  };
+
+  const resolveRegionalVoice = (
     voices: SpeechSynthesisVoice[],
     accent: string,
     gender: 'femenina' | 'masculina',
-  ): SpeechSynthesisVoice | undefined => {
-    const exactLocale = voices.filter((v) => v.lang.toLowerCase() === accent.toLowerCase());
-    const anySpanish = voices.filter((v) => v.lang.toLowerCase().startsWith('es'));
-    const pool = exactLocale.length > 0 ? exactLocale : anySpanish;
-    if (pool.length === 0) return undefined;
+    customVoiceURI = '',
+  ): {
+    voice: SpeechSynthesisVoice | undefined;
+    hasExactCountryVoice: boolean;
+    availableSpanishVoices: SpeechSynthesisVoice[];
+  } => {
+    const orderedSpanish = getQualityOrderedSpanishVoices(voices, gender);
+    const targetAccent = normalizeVoiceLang(accent);
 
-    const femaleHints = ['female', 'femenina', 'monica', 'mónica', 'paulina', 'elena', 'sofia', 'lucia', 'sabina', 'helena', 'paloma', 'laura', 'conchita', 'camila', 'google español'];
-    const maleHints = ['male', 'masculina', 'jorge', 'diego', 'carlos', 'pablo', 'tomas', 'raul', 'enrique', 'miguel', 'alonso'];
-    const hints = gender === 'femenina' ? femaleHints : maleHints;
+    const countryKeywordsMap: Record<string, string[]> = {
+      'es-ar': ['argentin', 'elena', 'tomas', 'tomás'],
+      'es-es': ['spain', 'españa', 'castellano', 'helena', 'alvaro', 'álvaro'],
+      'es-mx': ['mexic', 'méxic', 'sabina', 'dalia'],
+      'es-co': ['colombi', 'salome', 'salomé', 'gonzalo'],
+      'es-cl': ['chil', 'catalina', 'lorenzo'],
+      'es-us': ['united states', 'estados unidos', 'us'],
+    };
+    const countryHints = countryKeywordsMap[targetAccent] ?? [];
 
-    const matched = pool.find((v) =>
-      hints.some((h) => v.name.toLowerCase().includes(h)),
+    const exactCountryPool = orderedSpanish.filter((v) => {
+      const vl = normalizeVoiceLang(v.lang);
+      const vn = v.name.toLowerCase();
+      return (
+        vl === targetAccent ||
+        vl.startsWith(`${targetAccent}-`) ||
+        (vl.startsWith('es') && countryHints.some((kw) => vn.includes(kw)))
+      );
+    });
+
+    const hasExactCountryVoice = exactCountryPool.length > 0;
+
+    if (customVoiceURI) {
+      const manual = voices.find((v) => v.voiceURI === customVoiceURI);
+      if (manual) {
+        return {
+          voice: manual,
+          hasExactCountryVoice,
+          availableSpanishVoices: orderedSpanish,
+        };
+      }
+    }
+
+    const bestVoice = hasExactCountryVoice ? exactCountryPool[0] : orderedSpanish[0];
+    return {
+      voice: bestVoice,
+      hasExactCountryVoice,
+      availableSpanishVoices: orderedSpanish,
+    };
+  };
+
+  const splitParagraphIntoSentences = (paragraph: string): string[] => {
+    const cleaned = paragraph
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return [];
+
+    const rawChunks = cleaned.match(/[^.!?…]+(?:[.!?…]+["»”')]*|$)/g) ?? [cleaned];
+    const merged: string[] = [];
+    const abbrevEnding = /\b(?:Sr|Sra|Srta|Dr|Dra|Prof|Cap|Art|Ud|Uds|etc|ej|vs)\.\s*$/i;
+
+    for (const chunk of rawChunks) {
+      const piece = chunk.trim();
+      if (!piece) continue;
+      if (merged.length > 0) {
+        const prev = merged[merged.length - 1];
+        const hasLetters = /[a-zA-ZáéíóúÁÉÍÓÚñÑüÜ0-9]/.test(piece);
+        if (!hasLetters || abbrevEnding.test(prev) || prev.length <= 2) {
+          merged[merged.length - 1] = `${prev} ${piece}`.trim();
+          continue;
+        }
+      }
+      merged.push(piece);
+    }
+
+    return merged;
+  };
+
+  const getHumanPauseMs = (sentence: string, isEndOfParagraph: boolean): number => {
+    if (isEndOfParagraph) return 580;
+    const trimmed = sentence.trim();
+    if (/[!?…]["»”')]*$/.test(trimmed)) return 460;
+    return 380;
+  };
+
+  const speakSentenceAt = (
+    paraIdx: number,
+    sentences: string[],
+    sentenceIdx: number,
+    runId: number,
+    overrides?: {
+      accent?: typeof audioAccent;
+      rate?: typeof audioRate;
+      gender?: typeof audioGender;
+      customVoiceURI?: string;
+    },
+  ) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (!audioPlayingRef.current || playbackRunIdRef.current !== runId) return;
+
+    if (sentenceIdx >= sentences.length) {
+      speakParagraphAt(paraIdx + 1, overrides);
+      return;
+    }
+
+    const accent = overrides?.accent ?? audioAccentRef.current;
+    const rate = overrides?.rate ?? audioRateRef.current;
+    const gender = overrides?.gender ?? audioGenderRef.current;
+    const customVoiceURI =
+      overrides?.customVoiceURI !== undefined
+        ? overrides.customVoiceURI
+        : selectedDeviceVoiceURIRef.current;
+
+    const text = sentences[sentenceIdx];
+    const utterance = new SpeechSynthesisUtterance(text);
+    const { voice } = resolveRegionalVoice(
+      availableVoicesRef.current,
+      accent,
+      gender,
+      customVoiceURI,
     );
-    return matched || pool[0];
+
+    if (voice) {
+      utterance.voice = voice;
+    }
+    utterance.lang = customVoiceURI && voice?.lang ? voice.lang : accent;
+    utterance.rate = rate;
+    utterance.pitch = 0.98;
+
+    activeUtteranceRef.current = utterance;
+
+    utterance.onend = () => {
+      if (!audioPlayingRef.current || playbackRunIdRef.current !== runId) return;
+      const isLastInPara = sentenceIdx >= sentences.length - 1;
+      const pauseMs = getHumanPauseMs(text, isLastInPara);
+
+      if (sentencePauseTimerRef.current !== null) {
+        window.clearTimeout(sentencePauseTimerRef.current);
+      }
+
+      if (isLastInPara) {
+        pendingResumeSentenceRef.current = { paraIdx: paraIdx + 1, sentenceIdx: 0 };
+        sentencePauseTimerRef.current = window.setTimeout(() => {
+          sentencePauseTimerRef.current = null;
+          pendingResumeSentenceRef.current = null;
+          if (!audioPlayingRef.current || playbackRunIdRef.current !== runId) return;
+          speakParagraphAt(paraIdx + 1, overrides);
+        }, pauseMs);
+      } else {
+        pendingResumeSentenceRef.current = { paraIdx, sentenceIdx: sentenceIdx + 1 };
+        sentencePauseTimerRef.current = window.setTimeout(() => {
+          sentencePauseTimerRef.current = null;
+          pendingResumeSentenceRef.current = null;
+          if (!audioPlayingRef.current || playbackRunIdRef.current !== runId) return;
+          speakSentenceAt(paraIdx, sentences, sentenceIdx + 1, runId, overrides);
+        }, pauseMs);
+      }
+    };
+
+    utterance.onerror = (ev) => {
+      if (playbackRunIdRef.current !== runId) return;
+      if (ev.error === 'interrupted' || ev.error === 'canceled') return;
+      audioPlayingRef.current = false;
+      pendingResumeSentenceRef.current = null;
+      setAudioPlaying(false);
+    };
+
+    window.speechSynthesis.speak(utterance);
   };
 
   const speakParagraphAt = (
@@ -609,17 +931,30 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       accent?: typeof audioAccent;
       rate?: typeof audioRate;
       gender?: typeof audioGender;
+      customVoiceURI?: string;
     },
   ) => {
     const currentChapter = activeChapterRef.current;
     if (typeof window === 'undefined' || !('speechSynthesis' in window) || !currentChapter) return;
     const paras = currentChapter.paragraphs;
     let cursor = idx;
-    while (cursor < paras.length && isDividerParagraph(paras[cursor])) {
+    while (
+      cursor < paras.length &&
+      (isDividerParagraph(paras[cursor]) || splitParagraphIntoSentences(paras[cursor]).length === 0)
+    ) {
       cursor += 1;
     }
+
+    if (sentencePauseTimerRef.current !== null) {
+      window.clearTimeout(sentencePauseTimerRef.current);
+      sentencePauseTimerRef.current = null;
+    }
+    pendingResumeSentenceRef.current = null;
+
     if (cursor >= paras.length) {
+      playbackRunIdRef.current += 1;
       audioPlayingRef.current = false;
+      activeUtteranceRef.current = null;
       setAudioPlaying(false);
       setAudioPaused(false);
       setAudioParagraphIdx(0);
@@ -629,50 +964,59 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return;
     }
 
-    const accent = overrides?.accent ?? audioAccentRef.current;
-    const rate = overrides?.rate ?? audioRateRef.current;
-    const gender = overrides?.gender ?? audioGenderRef.current;
+    const sentences = splitParagraphIntoSentences(paras[cursor]);
+    playbackRunIdRef.current += 1;
+    const runId = playbackRunIdRef.current;
 
     window.speechSynthesis.cancel();
     setAudioParagraphIdx(cursor);
-    const utterance = new SpeechSynthesisUtterance(paras[cursor]);
-    utterance.lang = accent;
-    utterance.rate = rate;
-    utterance.pitch = gender === 'femenina' ? 1.06 : 0.88;
-    const chosenVoice = pickSpanishVoice(availableVoicesRef.current, accent, gender);
-    if (chosenVoice) utterance.voice = chosenVoice;
-
-    utterance.onend = () => {
-      if (audioPlayingRef.current) {
-        speakParagraphAt(cursor + 1);
-      }
-    };
-    utterance.onerror = () => {
-      audioPlayingRef.current = false;
-      setAudioPlaying(false);
-    };
-
     audioPlayingRef.current = true;
     setAudioPlaying(true);
     setAudioPaused(false);
-    window.speechSynthesis.speak(utterance);
+
+    speakSentenceAt(cursor, sentences, 0, runId, overrides);
   };
 
   const handleToggleAudiobookPlay = () => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     if (audioPlaying && !audioPaused) {
+      if (sentencePauseTimerRef.current !== null) {
+        window.clearTimeout(sentencePauseTimerRef.current);
+        sentencePauseTimerRef.current = null;
+      }
       window.speechSynthesis.pause();
       setAudioPaused(true);
     } else if (audioPlaying && audioPaused) {
-      window.speechSynthesis.resume();
       setAudioPaused(false);
+      if (pendingResumeSentenceRef.current) {
+        const pending = pendingResumeSentenceRef.current;
+        pendingResumeSentenceRef.current = null;
+        const currentChapter = activeChapterRef.current;
+        const sentences = currentChapter
+          ? splitParagraphIntoSentences(currentChapter.paragraphs[pending.paraIdx] || '')
+          : [];
+        if (sentences.length > 0 && pending.sentenceIdx < sentences.length) {
+          speakSentenceAt(pending.paraIdx, sentences, pending.sentenceIdx, playbackRunIdRef.current);
+        } else {
+          speakParagraphAt(pending.paraIdx);
+        }
+      } else {
+        window.speechSynthesis.resume();
+      }
     } else {
       speakParagraphAt(audioParagraphIdx);
     }
   };
 
   const handleStopAudiobook = () => {
+    playbackRunIdRef.current += 1;
     audioPlayingRef.current = false;
+    pendingResumeSentenceRef.current = null;
+    if (sentencePauseTimerRef.current !== null) {
+      window.clearTimeout(sentencePauseTimerRef.current);
+      sentencePauseTimerRef.current = null;
+    }
+    activeUtteranceRef.current = null;
     setAudioPlaying(false);
     setAudioPaused(false);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -2789,99 +3133,164 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#2B141A] text-xs">
-            {/* Acento en español */}
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Acento en español</span>
-              <select
-                value={audioAccent}
-                onChange={(e) => {
-                  const next = e.target.value as typeof audioAccent;
-                  setAudioAccent(next);
-                  audioAccentRef.current = next;
-                  if (audioPlaying && !audioPaused) {
-                    speakParagraphAt(audioParagraphIdx, { accent: next });
-                  }
-                }}
-                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
-              >
-                {AUDIOBOOK_ACCENTS.map((acc) => (
-                  <option key={acc.code} value={acc.code}>
-                    {acc.label} ({acc.code})
-                  </option>
-                ))}
-              </select>
-            </label>
+          {(() => {
+            const voiceResolution = resolveRegionalVoice(
+              availableVoices,
+              audioAccent,
+              audioGender,
+              selectedDeviceVoiceURI,
+            );
+            const showFallbackVoicePicker =
+              availableVoices.length > 0 && !voiceResolution.hasExactCountryVoice;
+            const deviceVoiceChoices =
+              voiceResolution.availableSpanishVoices.length > 0
+                ? voiceResolution.availableSpanishVoices
+                : availableVoices;
 
-            {/* Voz + Velocidad */}
-            <div className="grid grid-cols-2 gap-2">
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Voz</span>
-                <select
-                  value={audioGender}
-                  onChange={(e) => {
-                    const next = e.target.value as 'femenina' | 'masculina';
-                    setAudioGender(next);
-                    audioGenderRef.current = next;
-                    if (audioPlaying && !audioPaused) {
-                      speakParagraphAt(audioParagraphIdx, { gender: next });
-                    }
-                  }}
-                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
-                >
-                  <option value="femenina">Femenina</option>
-                  <option value="masculina">Masculina</option>
-                </select>
-              </label>
+            return (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[#2B141A] text-xs">
+                  {/* Acento en español */}
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Acento en español</span>
+                    <select
+                      value={audioAccent}
+                      onChange={(e) => {
+                        const next = e.target.value as typeof audioAccent;
+                        setAudioAccent(next);
+                        audioAccentRef.current = next;
+                        setSelectedDeviceVoiceURI('');
+                        selectedDeviceVoiceURIRef.current = '';
+                        if (audioPlaying && !audioPaused) {
+                          speakParagraphAt(audioParagraphIdx, {
+                            accent: next,
+                            customVoiceURI: '',
+                          });
+                        }
+                      }}
+                      className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      {AUDIOBOOK_ACCENTS.map((acc) => (
+                        <option key={acc.code} value={acc.code}>
+                          {acc.label} ({acc.code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Velocidad</span>
-                <select
-                  value={audioRate}
-                  onChange={(e) => {
-                    const next = Number(e.target.value) as 0.8 | 1 | 1.25 | 1.5;
-                    setAudioRate(next);
-                    audioRateRef.current = next;
-                    if (audioPlaying && !audioPaused) {
-                      speakParagraphAt(audioParagraphIdx, { rate: next });
-                    }
-                  }}
-                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1.5 text-xs text-[#F5EFE6] font-mono-tabular focus:border-[#D4AF37] focus:outline-none"
-                >
-                  <option value={0.8}>0.8x</option>
-                  <option value={1}>1x</option>
-                  <option value={1.25}>1.25x</option>
-                  <option value={1.5}>1.5x</option>
-                </select>
-              </label>
-            </div>
+                  {/* Voz + Velocidad */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Voz</span>
+                      <select
+                        value={audioGender}
+                        onChange={(e) => {
+                          const next = e.target.value as 'femenina' | 'masculina';
+                          setAudioGender(next);
+                          audioGenderRef.current = next;
+                          setSelectedDeviceVoiceURI('');
+                          selectedDeviceVoiceURIRef.current = '';
+                          if (audioPlaying && !audioPaused) {
+                            speakParagraphAt(audioParagraphIdx, {
+                              gender: next,
+                              customVoiceURI: '',
+                            });
+                          }
+                        }}
+                        className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                      >
+                        <option value="femenina">Femenina</option>
+                        <option value="masculina">Masculina</option>
+                      </select>
+                    </label>
 
-            {/* Temporizador de apagado */}
-            <label className="flex flex-col gap-1">
-              <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF] flex items-center gap-1">
-                <Clock className="w-3 h-3 text-[#D4AF37]" />
-                Temporizador de apagado
-              </span>
-              <select
-                value={sleepTimerOption}
-                onChange={(e) => {
-                  const val = e.target.value as typeof sleepTimerOption;
-                  setSleepTimerOption(val);
-                  if (val === '15') setSleepRemainingSec(15 * 60);
-                  else if (val === '30') setSleepRemainingSec(30 * 60);
-                  else if (val === '45') setSleepRemainingSec(45 * 60);
-                  else setSleepRemainingSec(null);
-                }}
-                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
-              >
-                <option value="off">Sin temporizador</option>
-                <option value="15">Apagar en 15 min</option>
-                <option value="30">Apagar en 30 min</option>
-                <option value="45">Apagar en 45 min</option>
-                <option value="chapter">Al finalizar el capítulo</option>
-              </select>
-            </label>
-          </div>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF]">Velocidad</span>
+                      <select
+                        value={audioRate}
+                        onChange={(e) => {
+                          const next = Number(e.target.value) as 0.8 | 0.95 | 1 | 1.25 | 1.5;
+                          setAudioRate(next);
+                          audioRateRef.current = next;
+                          if (audioPlaying && !audioPaused) {
+                            speakParagraphAt(audioParagraphIdx, { rate: next });
+                          }
+                        }}
+                        className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2 py-1.5 text-xs text-[#F5EFE6] font-mono-tabular focus:border-[#D4AF37] focus:outline-none"
+                      >
+                        <option value={0.8}>0.8x</option>
+                        <option value={0.95}>0.95x</option>
+                        <option value={1}>1x</option>
+                        <option value={1.25}>1.25x</option>
+                        <option value={1.5}>1.5x</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Temporizador de apagado */}
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[10px] uppercase tracking-wider text-[#C9BFAF] flex items-center gap-1">
+                      <Clock className="w-3 h-3 text-[#D4AF37]" />
+                      Temporizador de apagado
+                    </span>
+                    <select
+                      value={sleepTimerOption}
+                      onChange={(e) => {
+                        const val = e.target.value as typeof sleepTimerOption;
+                        setSleepTimerOption(val);
+                        if (val === '15') setSleepRemainingSec(15 * 60);
+                        else if (val === '30') setSleepRemainingSec(30 * 60);
+                        else if (val === '45') setSleepRemainingSec(45 * 60);
+                        else setSleepRemainingSec(null);
+                      }}
+                      className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                    >
+                      <option value="off">Sin temporizador</option>
+                      <option value="15">Apagar en 15 min</option>
+                      <option value="30">Apagar en 30 min</option>
+                      <option value="45">Apagar en 45 min</option>
+                      <option value="chapter">Al finalizar el capítulo</option>
+                    </select>
+                  </label>
+                </div>
+
+                {/* Aviso discreto + Desplegable de voces reales disponibles si falta el acento regional en el dispositivo */}
+                {showFallbackVoicePicker && (
+                  <div className="rounded-xl border border-[#3B161E] bg-[#0B090A]/90 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                    <span className="text-[#C9BFAF]">
+                      Usando voz en español disponible en este dispositivo
+                    </span>
+                    {deviceVoiceChoices.length > 0 && (
+                      <select
+                        aria-label="Voces disponibles en este dispositivo"
+                        value={
+                          selectedDeviceVoiceURI ||
+                          voiceResolution.voice?.voiceURI ||
+                          deviceVoiceChoices[0]?.voiceURI ||
+                          ''
+                        }
+                        onChange={(e) => {
+                          const nextUri = e.target.value;
+                          setSelectedDeviceVoiceURI(nextUri);
+                          selectedDeviceVoiceURIRef.current = nextUri;
+                          if (audioPlaying && !audioPaused) {
+                            speakParagraphAt(audioParagraphIdx, { customVoiceURI: nextUri });
+                          }
+                        }}
+                        className="rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1 text-[11px] text-[#E3D8CA] focus:border-[#D4AF37] focus:outline-none max-w-full sm:max-w-[260px]"
+                      >
+                        {deviceVoiceChoices.map((v) => (
+                          <option key={v.voiceURI} value={v.voiceURI}>
+                            {v.name} ({v.lang})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
 
