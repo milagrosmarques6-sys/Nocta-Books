@@ -2475,6 +2475,203 @@ export default function App() {
     );
   };
 
+  const handleUnpublishChapter = useCallback(
+    (params: {
+      novelId?: string;
+      novelTitle?: string;
+      chapterId: string;
+      chapterTitle?: string;
+    }) => {
+      const targetNovelTitle = (params.novelTitle || '').trim().toLowerCase();
+      const targetChapterTitle = (params.chapterTitle || '').trim().toLowerCase();
+
+      setNovels((prev) => {
+        const nextNovels: Novel[] = [];
+        for (const n of prev) {
+          const matchesNovel = params.novelId
+            ? n.id === params.novelId
+            : Boolean(targetNovelTitle) &&
+              n.title.trim().toLowerCase() === targetNovelTitle &&
+              (n.authorId === user.id ||
+                n.authorName.trim().toLowerCase() === user.name.trim().toLowerCase() ||
+                canAccessCreatorPanel);
+          if (!matchesNovel) {
+            nextNovels.push(n);
+            continue;
+          }
+          const filteredChapters = n.chapters
+            .filter(
+              (ch) =>
+                ch.id !== params.chapterId &&
+                (!targetChapterTitle ||
+                  ch.title.trim().toLowerCase() !== targetChapterTitle),
+            )
+            .map((ch, idx) => ({ ...ch, number: idx + 1 }));
+
+          if (filteredChapters.length === 0) {
+            deleteDocFromFirestore(COLLECTIONS.NOVELS, n.id).catch(() => {});
+            continue;
+          }
+
+          const updatedNovel: Novel = { ...n, chapters: filteredChapters };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updatedNovel.id,
+            updatedNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          nextNovels.push(updatedNovel);
+        }
+
+        try {
+          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+        } catch {
+          // ignore quota errors
+        }
+        return nextNovels;
+      });
+
+      setReaderTarget((prev) => {
+        if (!prev) return prev;
+        const stillMatchesNovel = params.novelId
+          ? prev.novel.id === params.novelId
+          : Boolean(targetNovelTitle) &&
+            prev.novel.title.trim().toLowerCase() === targetNovelTitle;
+        if (!stillMatchesNovel) return prev;
+        const remaining = prev.novel.chapters
+          .filter(
+            (ch) =>
+              ch.id !== params.chapterId &&
+              (!targetChapterTitle ||
+                ch.title.trim().toLowerCase() !== targetChapterTitle),
+          )
+          .map((ch, idx) => ({ ...ch, number: idx + 1 }));
+        if (remaining.length === 0) return null;
+        return {
+          novel: { ...prev.novel, chapters: remaining },
+          chapterIdx: Math.max(0, Math.min(prev.chapterIdx, remaining.length - 1)),
+        };
+      });
+
+      if (
+        !targetNovelTitle ||
+        writingProject.title.trim().toLowerCase() === targetNovelTitle ||
+        writingProject.chapters.some((c) => c.id === params.chapterId)
+      ) {
+        const nextDraftChapters = writingProject.chapters.map((c) => {
+          const isMatch =
+            c.id === params.chapterId ||
+            (Boolean(targetChapterTitle) &&
+              c.title.trim().toLowerCase() === targetChapterTitle);
+          return isMatch ? { ...c, isPublished: false } : c;
+        });
+        handleUpdateWritingProject({
+          ...writingProject,
+          chapters: nextDraftChapters,
+        });
+      }
+    },
+    [canAccessCreatorPanel, handleUpdateWritingProject, user.id, user.name, writingProject],
+  );
+
+  const handleDeleteChapter = useCallback(
+    (params: {
+      novelId?: string;
+      novelTitle?: string;
+      chapterId: string;
+      chapterTitle?: string;
+    }) => {
+      const targetNovelTitle = (params.novelTitle || '').trim().toLowerCase();
+      const targetChapterTitle = (params.chapterTitle || '').trim().toLowerCase();
+
+      setNovels((prev) => {
+        const nextNovels: Novel[] = [];
+        for (const n of prev) {
+          const matchesNovel = params.novelId
+            ? n.id === params.novelId
+            : Boolean(targetNovelTitle) &&
+              n.title.trim().toLowerCase() === targetNovelTitle &&
+              (n.authorId === user.id ||
+                n.authorName.trim().toLowerCase() === user.name.trim().toLowerCase() ||
+                canAccessCreatorPanel);
+          if (!matchesNovel) {
+            nextNovels.push(n);
+            continue;
+          }
+          const filteredChapters = n.chapters
+            .filter(
+              (ch) =>
+                ch.id !== params.chapterId &&
+                (!targetChapterTitle ||
+                  ch.title.trim().toLowerCase() !== targetChapterTitle),
+            )
+            .map((ch, idx) => ({ ...ch, number: idx + 1 }));
+
+          if (filteredChapters.length === 0) {
+            deleteDocFromFirestore(COLLECTIONS.NOVELS, n.id).catch(() => {});
+            continue;
+          }
+
+          const updatedNovel: Novel = { ...n, chapters: filteredChapters };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updatedNovel.id,
+            updatedNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          nextNovels.push(updatedNovel);
+        }
+
+        try {
+          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+        } catch {
+          // ignore quota errors
+        }
+        return nextNovels;
+      });
+
+      setReaderTarget((prev) => {
+        if (!prev) return prev;
+        const stillMatchesNovel = params.novelId
+          ? prev.novel.id === params.novelId
+          : Boolean(targetNovelTitle) &&
+            prev.novel.title.trim().toLowerCase() === targetNovelTitle;
+        if (!stillMatchesNovel) return prev;
+        const remaining = prev.novel.chapters
+          .filter(
+            (ch) =>
+              ch.id !== params.chapterId &&
+              (!targetChapterTitle ||
+                ch.title.trim().toLowerCase() !== targetChapterTitle),
+          )
+          .map((ch, idx) => ({ ...ch, number: idx + 1 }));
+        if (remaining.length === 0) return null;
+        return {
+          novel: { ...prev.novel, chapters: remaining },
+          chapterIdx: Math.max(0, Math.min(prev.chapterIdx, remaining.length - 1)),
+        };
+      });
+
+      if (
+        !targetNovelTitle ||
+        writingProject.title.trim().toLowerCase() === targetNovelTitle ||
+        writingProject.chapters.some((c) => c.id === params.chapterId)
+      ) {
+        const nextDraftChapters = writingProject.chapters
+          .filter(
+            (c) =>
+              c.id !== params.chapterId &&
+              (!targetChapterTitle ||
+                c.title.trim().toLowerCase() !== targetChapterTitle),
+          )
+          .map((c, idx) => ({ ...c, number: idx + 1 }));
+        handleUpdateWritingProject({
+          ...writingProject,
+          chapters: nextDraftChapters,
+        });
+      }
+    },
+    [canAccessCreatorPanel, handleUpdateWritingProject, user.id, user.name, writingProject],
+  );
+
   const handleAccountSuspended = (law: string, reason: string) => {
     markSuspendedLocal(user.email, reason, law);
     if (user.email) {
@@ -3975,6 +4172,8 @@ export default function App() {
             authorEmail={user.email}
             onUpdateProject={handleUpdateWritingProject}
             onPublishChapter={handlePublishChapter}
+            onUnpublishChapter={handleUnpublishChapter}
+            onDeleteChapter={handleDeleteChapter}
             onScheduleRelease={(rel) => {
               setSchedule((prev) => [rel, ...prev]);
               saveDocToFirestore(
@@ -4079,6 +4278,8 @@ export default function App() {
             }}
             onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
             onOpenCharacterStudio={(nId) => setStudioNovelId(nId)}
+            onUnpublishChapter={handleUnpublishChapter}
+            onDeleteChapter={handleDeleteChapter}
             onAddFanClubPost={handleAddFanClubPost}
             onVoteFanClubPoll={handleVoteFanClubPoll}
             onOpenFanClub={() => setActiveNav('clubfans')}

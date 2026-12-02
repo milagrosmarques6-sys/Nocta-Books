@@ -11,6 +11,7 @@ import {
   Compass,
   Copy,
   Crown,
+  EyeOff,
   Flag,
   Flame,
   Gift,
@@ -83,6 +84,18 @@ interface ProfileViewProps {
   onUpdateUser: (updated: UserAccount) => void;
   onOpenReader: (novelId: string, chapterIndex?: number) => void;
   onOpenCharacterStudio: (novelId: string) => void;
+  onUnpublishChapter?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    chapterId: string;
+    chapterTitle?: string;
+  }) => void;
+  onDeleteChapter?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    chapterId: string;
+    chapterTitle?: string;
+  }) => void;
   onAddFanClubPost: (post: FanClubPost) => void;
   onVoteFanClubPoll: (postId: string, optionId: string) => void;
   onOpenCreatorPanel: () => void;
@@ -108,6 +121,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onUpdateUser,
   onOpenReader,
   onOpenCharacterStudio,
+  onUnpublishChapter,
+  onDeleteChapter,
   onAddFanClubPost,
   onVoteFanClubPoll,
   onOpenCreatorPanel,
@@ -125,6 +140,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [bioDraft, setBioDraft] = useState(user.bio);
   const [confirmingStatsReset, setConfirmingStatsReset] = useState(false);
   const [statsResetMsg, setStatsResetMsg] = useState<string | null>(null);
+  const [expandedNovelId, setExpandedNovelId] = useState<string | null>(null);
+  const [chapterManageFeedback, setChapterManageFeedback] = useState<string | null>(null);
+  const [profileChapterPendingDelete, setProfileChapterPendingDelete] = useState<{
+    novelId: string;
+    novelTitle: string;
+    chapterId: string;
+    chapterTitle: string;
+  } | null>(null);
 
   useEffect(() => {
     setBioDraft(user.bio);
@@ -829,39 +852,206 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             Novelas Publicadas y Estudio ({myNovels.length})
           </h3>
         </div>
+        {chapterManageFeedback && (
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-200">
+            {chapterManageFeedback}
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {myNovels.map((novel) => (
-            <div
-              key={novel.id}
-              className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="min-w-0">
-                <h4 className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
-                  {novel.title}
-                </h4>
-                <p className="text-xs text-[#C9BFAF]">
-                  {novel.category} · {novel.chapters.length} capítulos · {novel.characters.length} personajes
-                </p>
+          {myNovels.map((novel) => {
+            const isOwnNovel =
+              novel.authorId === user.id ||
+              novel.authorName.trim().toLowerCase() === user.name.trim().toLowerCase() ||
+              canAccessCreatorPanel;
+            const isExpanded = expandedNovelId === novel.id;
+
+            return (
+              <div
+                key={novel.id}
+                className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-4 space-y-3"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h4 className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
+                      {novel.title}
+                    </h4>
+                    <p className="text-xs text-[#C9BFAF]">
+                      {novel.category} · {novel.chapters.length}{' '}
+                      {novel.chapters.length === 1 ? 'capítulo' : 'capítulos'} ·{' '}
+                      {novel.characters.length} personajes
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      onClick={() => onOpenReader(novel.id)}
+                      className="flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0B090A] min-h-[36px]"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>Leer</span>
+                    </button>
+                    <button
+                      onClick={() => onOpenCharacterStudio(novel.id)}
+                      className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] min-h-[36px]"
+                    >
+                      <GitFork className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Árbol</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() =>
+                        setExpandedNovelId((prev) => (prev === novel.id ? null : novel.id))
+                      }
+                      className={`flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium min-h-[36px] transition-colors ${
+                        isExpanded
+                          ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                          : 'border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/40'
+                      }`}
+                    >
+                      <span>Capítulos ({novel.chapters.length})</span>
+                      {isExpanded ? (
+                        <ChevronUp className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5 text-[#9C8D80]" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {isExpanded && (
+                  <div className="border-t border-[#251116] pt-3 space-y-2">
+                    {novel.chapters.map((ch, idx) => (
+                      <div
+                        key={ch.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#251116] bg-[#140F11] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-[#F5EFE6] truncate">
+                            Cap. {ch.number} · {ch.title}
+                          </p>
+                          <p className="text-[11px] text-[#9C8D80] font-mono-tabular">
+                            {ch.wordCount} palabras
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => onOpenReader(novel.id, idx)}
+                            className="rounded-md border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-[11px] text-[#D4AF37] hover:border-[#D4AF37]"
+                          >
+                            Leer
+                          </button>
+                          {isOwnNovel && onUnpublishChapter && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onUnpublishChapter({
+                                  novelId: novel.id,
+                                  novelTitle: novel.title,
+                                  chapterId: ch.id,
+                                  chapterTitle: ch.title,
+                                });
+                                const msg = `"${ch.title}" pasó a borrador privado y se ocultó del catálogo.`;
+                                setChapterManageFeedback(msg);
+                                window.setTimeout(() => {
+                                  setChapterManageFeedback((prev) =>
+                                    prev === msg ? null : prev,
+                                  );
+                                }, 4000);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-[11px] text-[#C9BFAF] hover:border-[#D4AF37]/40 hover:text-[#F5EFE6]"
+                              title="Ocultar del catálogo y pasar a borrador"
+                            >
+                              <EyeOff className="w-3 h-3 text-[#D4AF37]" />
+                              <span>Pasar a borrador</span>
+                            </button>
+                          )}
+                          {isOwnNovel && onDeleteChapter && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProfileChapterPendingDelete({
+                                  novelId: novel.id,
+                                  novelTitle: novel.title,
+                                  chapterId: ch.id,
+                                  chapterTitle: ch.title,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[#6E1B2B] bg-[#2D0D14] px-2.5 py-1 text-[11px] text-red-200 hover:bg-[#5C1624]"
+                              title="Eliminar capítulo"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Eliminar</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-              <div className="flex gap-2 shrink-0">
+            );
+          })}
+        </div>
+
+        {profileChapterPendingDelete && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-[#5C1624] bg-[#140F11] p-6 shadow-2xl space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#6E1B2B] bg-[#2D0D14] text-red-200 shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                    {profileChapterPendingDelete.novelTitle}
+                  </p>
+                  <h3 className="font-display text-2xl font-semibold text-[#F5EFE6] truncate">
+                    {profileChapterPendingDelete.chapterTitle}
+                  </h3>
+                  <p className="text-xs text-[#E3D8CA] leading-relaxed pt-1">
+                    ¿Estás segura de que querés eliminar este capítulo? Esta acción no se puede deshacer
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
                 <button
-                  onClick={() => onOpenReader(novel.id)}
-                  className="flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#0B090A] min-h-[36px]"
+                  type="button"
+                  onClick={() => setProfileChapterPendingDelete(null)}
+                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-4 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/40 hover:text-[#F5EFE6]"
                 >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Leer</span>
+                  Cancelar
                 </button>
                 <button
-                  onClick={() => onOpenCharacterStudio(novel.id)}
-                  className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] min-h-[36px]"
+                  type="button"
+                  onClick={() => {
+                    const target = profileChapterPendingDelete;
+                    setProfileChapterPendingDelete(null);
+                    onDeleteChapter?.({
+                      novelId: target.novelId,
+                      novelTitle: target.novelTitle,
+                      chapterId: target.chapterId,
+                      chapterTitle: target.chapterTitle,
+                    });
+                    const msg = `"${target.chapterTitle}" eliminado de tus borradores, Inicio, Lector y Perfil.`;
+                    setChapterManageFeedback(msg);
+                    window.setTimeout(() => {
+                      setChapterManageFeedback((prev) => (prev === msg ? null : prev));
+                    }, 4000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-[#701B2D] px-4 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#8E2438]"
                 >
-                  <GitFork className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Árbol</span>
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Sí, eliminar</span>
                 </button>
               </div>
             </div>
-          ))}
-        </div>
+          </div>
+        )}
       </section>
 
       {/* Apariencia y Accesibilidad Visual (Tonalidades globales para descanso visual) */}

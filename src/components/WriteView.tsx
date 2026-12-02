@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  EyeOff,
   FileUp,
   History,
   Layers,
@@ -22,6 +23,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag,
+  Trash2,
   UserPlus,
   Users,
   Wrench,
@@ -65,6 +67,18 @@ interface WriteViewProps {
       sourceChapterId?: string;
     },
   ) => void;
+  onUnpublishChapter?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    chapterId: string;
+    chapterTitle?: string;
+  }) => void;
+  onDeleteChapter?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    chapterId: string;
+    chapterTitle?: string;
+  }) => void;
   onScheduleRelease: (release: ScheduledRelease) => void;
   onAccountSuspended: (law: string, reason: string) => void;
 }
@@ -120,6 +134,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
   authorEmail,
   onUpdateProject,
   onPublishChapter,
+  onUnpublishChapter,
+  onDeleteChapter,
   onScheduleRelease,
   onAccountSuspended,
 }) => {
@@ -145,6 +161,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [moderating, setModerating] = useState(false);
   const [moderationMessage, setModerationMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [quickPublishFeedback, setQuickPublishFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [chapterPendingDelete, setChapterPendingDelete] = useState<{ id: string; title: string } | null>(null);
 
   // Scene & Glossary inputs
   const [newSceneTitle, setNewSceneTitle] = useState('');
@@ -517,7 +534,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
       )}
 
       {/* Sub-tab Content */}
-      {subTab === 'editor' && activeChapter && (
+      {subTab === 'editor' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {!distractionFree && (
             <aside className="lg:col-span-3 rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 space-y-3 h-fit">
@@ -572,7 +589,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
                       setShowMobileChapters(false);
                     }}
                     className={`w-full text-left rounded-xl px-3 py-2.5 text-xs transition-colors ${
-                      ch.id === activeChapter.id
+                      activeChapter && ch.id === activeChapter.id
                         ? 'bg-[#5C1624] text-[#F5EFE6] border border-[#D4AF37]/50'
                         : 'bg-[#0B090A] text-[#C9BFAF] border border-[#251116]'
                     }`}
@@ -591,7 +608,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
           )}
 
           <div className={distractionFree ? 'max-w-3xl mx-auto w-full space-y-4' : 'lg:col-span-9 space-y-4'}>
-            <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 sm:p-6 space-y-4">
+            {activeChapter ? (
+              <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#251116] pb-3">
                 <input
                   type="text"
@@ -650,6 +668,51 @@ export const WriteView: React.FC<WriteViewProps> = ({
                         <span>Publicar capítulo</span>
                       </>
                     )}
+                  </button>
+                  {activeChapter.isPublished && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onUnpublishChapter) {
+                          onUnpublishChapter({
+                            novelTitle: project.title,
+                            chapterId: activeChapter.id,
+                            chapterTitle: activeChapter.title,
+                          });
+                        } else {
+                          onUpdateProject({
+                            ...project,
+                            chapters: project.chapters.map((c) =>
+                              c.id === activeChapter.id ? { ...c, isPublished: false } : c,
+                            ),
+                          });
+                        }
+                        const msg = `"${activeChapter.title}" pasó a borrador privado y se ocultó del catálogo público.`;
+                        setQuickPublishFeedback({ type: 'ok', text: msg });
+                        window.setTimeout(() => {
+                          setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+                        }, 4500);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
+                      title="Ocultar del catálogo público y conservar en borradores"
+                    >
+                      <EyeOff className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Pasar a borrador / Ocultar</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setChapterPendingDelete({
+                        id: activeChapter.id,
+                        title: activeChapter.title,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#6E1B2B] bg-[#2D0D14] px-2.5 py-1.5 font-sans text-xs font-medium text-red-200 hover:bg-[#5C1624] hover:border-red-400/50 transition-colors whitespace-nowrap"
+                    title="Eliminar este capítulo"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Eliminar</span>
                   </button>
                 </div>
               </div>
@@ -739,6 +802,51 @@ export const WriteView: React.FC<WriteViewProps> = ({
                 className="w-full bg-transparent font-editorial text-base sm:text-lg leading-relaxed text-[#F5EFE6] placeholder-[#6E625B] focus:outline-none resize-y"
               />
             </div>
+            ) : (
+              <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-8 text-center space-y-4">
+                {quickPublishFeedback && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 text-xs text-left ${
+                      quickPublishFeedback.type === 'ok'
+                        ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                        : 'border-red-500/40 bg-red-950/40 text-red-200'
+                    }`}
+                  >
+                    {quickPublishFeedback.text}
+                  </div>
+                )}
+                <BookOpen className="w-8 h-8 text-[#D4AF37] mx-auto opacity-85" />
+                <div className="space-y-1">
+                  <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                    No hay capítulos en tu borrador
+                  </h3>
+                  <p className="text-xs text-[#C9BFAF]">
+                    Creá un nuevo capítulo cuando quieras retomar la escritura de esta obra.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newCh = {
+                      id: `w_ch_${Date.now()}`,
+                      number: 1,
+                      title: 'Capítulo 1: Nuevo borrador',
+                      content: '',
+                      reads: 0,
+                      highlightsCount: 0,
+                      commentsCount: 0,
+                      updatedAt: new Date().toLocaleString('es-ES'),
+                    };
+                    onUpdateProject({ ...project, chapters: [newCh] });
+                    setActiveChapterId(newCh.id);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Crear primer capítulo</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1351,6 +1459,72 @@ export const WriteView: React.FC<WriteViewProps> = ({
                 disabled={importing || !importCopyrightConfirmed}
               />
             </label>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de confirmación de seguridad antes de eliminar capítulo */}
+      {chapterPendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#5C1624] bg-[#140F11] p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#6E1B2B] bg-[#2D0D14] text-red-200 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                  Eliminar capítulo
+                </p>
+                <h3 className="font-display text-2xl font-semibold text-[#F5EFE6] truncate">
+                  {chapterPendingDelete.title}
+                </h3>
+                <p className="text-xs text-[#E3D8CA] leading-relaxed pt-1">
+                  ¿Estás segura de que querés eliminar este capítulo? Esta acción no se puede deshacer
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setChapterPendingDelete(null)}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-4 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/40 hover:text-[#F5EFE6]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = chapterPendingDelete;
+                  setChapterPendingDelete(null);
+                  if (onDeleteChapter) {
+                    onDeleteChapter({
+                      novelTitle: project.title,
+                      chapterId: target.id,
+                      chapterTitle: target.title,
+                    });
+                  } else {
+                    const remaining = project.chapters
+                      .filter((c) => c.id !== target.id)
+                      .map((c, idx) => ({ ...c, number: idx + 1 }));
+                    onUpdateProject({ ...project, chapters: remaining });
+                  }
+                  const msg = `"${target.title}" eliminado de tus borradores y del catálogo.`;
+                  setQuickPublishFeedback({ type: 'ok', text: msg });
+                  window.setTimeout(() => {
+                    setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+                  }, 4500);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-[#701B2D] px-4 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#8E2438]"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Sí, eliminar</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
