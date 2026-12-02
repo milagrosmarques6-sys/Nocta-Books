@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -26,8 +26,10 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
+  SpellCheck,
   Tag,
   Trash2,
+  Undo2,
   UserPlus,
   Users,
   Wrench,
@@ -57,8 +59,15 @@ import {
   computeNovelStatsSummary,
   computeWritingProjectStatsSummary,
 } from '../utils/chapterStats';
+import {
+  analyzeSpanishText,
+  applyLiveAutoPunctAndAccents,
+  applySpellSuggestionsBatch,
+  type SpellSuggestion,
+} from '../utils/spanishSpellcheck';
 import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CoverEditorModal } from './CoverEditorModal';
+import { SpellcheckPanelModal } from './SpellcheckPanelModal';
 
 interface WriteViewProps {
   project: WritingProject;
@@ -221,6 +230,15 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [importCopyrightConfirmed, setImportCopyrightConfirmed] = useState(false);
   const [publishCopyrightConfirmed, setPublishCopyrightConfirmed] = useState(false);
   const [selectedStatsTarget, setSelectedStatsTarget] = useState<string>('current_project');
+  const [showSpellcheckPanel, setShowSpellcheckPanel] = useState(false);
+  const [autoCorrectTyping, setAutoCorrectTyping] = useState(false);
+  const [ignoredSpellKeys, setIgnoredSpellKeys] = useState<Record<string, true>>({});
+  const [preCorrectionBackup, setPreCorrectionBackup] = useState<{
+    chapterId: string;
+    content: string;
+  } | null>(null);
+  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const autoCorrectBackedUpChapterRef = useRef<string | null>(null);
 
   const activeChapter =
     project.chapters.find((c) => c.id === activeChapterId) ?? project.chapters[0];
@@ -244,6 +262,47 @@ export const WriteView: React.FC<WriteViewProps> = ({
     const cleanTitle = project.title.trim().toLowerCase();
     return myPublishedNovels.find((n) => n.title.trim().toLowerCase() === cleanTitle);
   }, [myPublishedNovels, project.title]);
+
+  const protectedGlossaryTerms = useMemo(() => {
+    const terms: string[] = [];
+    for (const g of project.glossary) {
+      if (g.term?.trim()) terms.push(g.term.trim());
+    }
+    for (const s of project.scenes) {
+      if (s.pov?.trim()) terms.push(s.pov.trim());
+    }
+    if (matchedPublishedNovel?.glossary) {
+      for (const g of matchedPublishedNovel.glossary) {
+        if (g.term?.trim()) terms.push(g.term.trim());
+      }
+    }
+    if (matchedPublishedNovel?.characters) {
+      for (const c of matchedPublishedNovel.characters) {
+        if (c.name?.trim()) terms.push(c.name.trim());
+      }
+    }
+    if (authorName?.trim()) terms.push(authorName.trim());
+    if (project.coAuthorName?.trim()) terms.push(project.coAuthorName.trim());
+    return Array.from(new Set(terms));
+  }, [
+    authorName,
+    matchedPublishedNovel?.characters,
+    matchedPublishedNovel?.glossary,
+    project.coAuthorName,
+    project.glossary,
+    project.scenes,
+  ]);
+
+  const makeSpellIgnoreKey = (chapterId: string, s: SpellSuggestion): string =>
+    `${chapterId}:${s.category}:${s.original.toLowerCase()}@${s.paragraphIndex}`;
+
+  const spellSuggestions = useMemo(() => {
+    if (!activeChapter || !activeChapter.content.trim()) return [];
+    const raw = analyzeSpanishText(activeChapter.content, {
+      protectedTerms: protectedGlossaryTerms,
+    });
+    return raw.filter((item) => !ignoredSpellKeys[makeSpellIgnoreKey(activeChapter.id, item)]);
+  }, [activeChapter, ignoredSpellKeys, protectedGlossaryTerms]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -276,7 +335,10 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
   const goalPct = Math.min(100, Math.round((project.todayWordsWritten / Math.max(1, project.dailyWordGoal)) * 100));
 
-  const handleEditorChange = (newText: string) => {
+  const handleEditorChange = (
+    newText: string,
+    extraVersionToPrepend?: VersionSnapshot,
+  ) => {
     if (!activeChapter) return;
     const prevWords = activeChapter.content.trim().split(/\s+/).filter(Boolean).length;
     const nextWords = newText.trim().split(/\s+/).filter(Boolean).length;
@@ -296,7 +358,121 @@ export const WriteView: React.FC<WriteViewProps> = ({
       ...project,
       todayWordsWritten: project.todayWordsWritten + delta,
       chapters: updatedChapters,
+      versions: extraVersionToPrepend
+        ? [extraVersionToPrepend, ...project.versions]
+        : project.versions,
     });
+  };
+
+  const buildSpellBackupSnapshot = (
+    chapter: NonNullable<typeof activeChapter>,
+    labelPrefix = 'Respaldo previo a corrección',
+  ): VersionSnapshot => {
+    const words = chapter.content.trim().split(/\s+/).filter(Boolean).length;
+    return {
+      id: `ver_spell_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      chapterId: chapter.id,
+      chapterTitle: `${labelPrefix} · ${chapter.title}`,
+      wordCount: words,
+      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      authorshipHash: `AUTO-${Date.now().toString(16).toUpperCase().slice(-8)}`,
+      excerpt:
+        chapter.content.trim().slice(0, 120) +
+        (chapter.content.trim().length > 120 ? '...' : ''),
+      fullContent: chapter.content,
+    };
+  };
+
+  const handleEditorInputWithOptionalAutoCorrect = (
+    e: React.ChangeEvent<HTMLTextAreaElement>,
+  ) => {
+    if (!activeChapter) return;
+    const rawNext = e.target.value;
+    if (!autoCorrectTyping) {
+      handleEditorChange(rawNext);
+      return;
+    }
+
+    const cursorPos = e.target.selectionStart ?? rawNext.length;
+    const result = applyLiveAutoPunctAndAccents({
+      prevText: activeChapter.content,
+      nextText: rawNext,
+      cursorPos,
+      protectedTerms: protectedGlossaryTerms,
+    });
+
+    if (!result.changed) {
+      handleEditorChange(rawNext);
+      return;
+    }
+
+    let backupSnap: VersionSnapshot | undefined;
+    if (autoCorrectBackedUpChapterRef.current !== activeChapter.id) {
+      autoCorrectBackedUpChapterRef.current = activeChapter.id;
+      backupSnap = buildSpellBackupSnapshot(
+        activeChapter,
+        'Respaldo previo a autocorrección',
+      );
+      setPreCorrectionBackup({
+        chapterId: activeChapter.id,
+        content: activeChapter.content,
+      });
+    }
+
+    handleEditorChange(result.text, backupSnap);
+    window.requestAnimationFrame(() => {
+      const el = editorTextareaRef.current;
+      if (el && document.activeElement === el) {
+        try {
+          el.setSelectionRange(result.cursorPos, result.cursorPos);
+        } catch {
+          // ignore selection errors
+        }
+      }
+    });
+  };
+
+  const applySpellSuggestionsSafely = (
+    itemsToApply: SpellSuggestion[],
+    feedbackLabel: string,
+  ) => {
+    if (!activeChapter || itemsToApply.length === 0) return;
+    const nextText = applySpellSuggestionsBatch(activeChapter.content, itemsToApply);
+    if (nextText === activeChapter.content) return;
+
+    setPreCorrectionBackup({
+      chapterId: activeChapter.id,
+      content: activeChapter.content,
+    });
+
+    const alreadyBackedUpExact = project.versions.some(
+      (v) =>
+        (v.chapterId === activeChapter.id || v.chapterTitle.endsWith(activeChapter.title)) &&
+        v.fullContent === activeChapter.content,
+    );
+    const snap = alreadyBackedUpExact
+      ? undefined
+      : buildSpellBackupSnapshot(activeChapter);
+
+    handleEditorChange(nextText, snap);
+    setQuickPublishFeedback({ type: 'ok', text: feedbackLabel });
+    window.setTimeout(() => {
+      setQuickPublishFeedback((prev) => (prev?.text === feedbackLabel ? null : prev));
+    }, 4000);
+  };
+
+  const handleUndoLastSpellCorrection = () => {
+    if (!activeChapter || !preCorrectionBackup || preCorrectionBackup.chapterId !== activeChapter.id) {
+      return;
+    }
+    const restored = preCorrectionBackup.content;
+    setPreCorrectionBackup(null);
+    handleEditorChange(restored);
+    const msg = `Se restauró el texto anterior de «${activeChapter.title}».`;
+    setQuickPublishFeedback({ type: 'ok', text: msg });
+    window.setTimeout(() => {
+      setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+    }, 4000);
   };
 
   const handleDownloadBackupTxt = () => {
@@ -410,11 +586,13 @@ export const WriteView: React.FC<WriteViewProps> = ({
     }
     const snap: VersionSnapshot = {
       id: `ver_${Date.now()}`,
+      chapterId: activeChapter.id,
       chapterTitle: activeChapter.title,
       wordCount: currentWordCount,
       timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
       authorshipHash: hashHex,
       excerpt: activeChapter.content.slice(0, 120) + '...',
+      fullContent: activeChapter.content,
     };
     onUpdateProject({
       ...project,
@@ -800,6 +978,21 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
                       <button
                         type="button"
+                        onClick={() => setShowSpellcheckPanel(true)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#5C1624] px-3 py-1.5 font-sans text-xs font-semibold text-[#FAF3E0] hover:bg-[#701B2D] transition-colors whitespace-nowrap shadow-xs"
+                        title="Revisar ortografía, tildes y puntuación editorial sin alterar nombres propios ni modismos"
+                      >
+                        <SpellCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Revisar ortografía y acentos</span>
+                        {spellSuggestions.length > 0 && (
+                          <span className="ml-0.5 rounded bg-[#D4AF37] px-1.5 py-0.2 text-[10px] font-bold text-[#0B090A]">
+                            {spellSuggestions.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleDownloadBackupTxt}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
                         title="Descargar copia de todos tus borradores en archivo .txt"
@@ -895,6 +1088,36 @@ export const WriteView: React.FC<WriteViewProps> = ({
                         <span>Eliminar</span>
                       </button>
                     </div>
+                  </div>
+
+                  {/* Interruptor opcional de autocorrección segura (desactivado por defecto) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#251116]">
+                    <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoCorrectTyping}
+                        onClick={() => setAutoCorrectTyping((prev) => !prev)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          autoCorrectTyping ? 'bg-[#D4AF37]' : 'bg-[#2B141A] border border-[#3B161E]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                            autoCorrectTyping
+                              ? 'translate-x-4.5 bg-[#0B090A]'
+                              : 'translate-x-1 bg-[#9C8D80]'
+                          }`}
+                        />
+                      </button>
+                      <span className="text-[11px] text-[#C9BFAF]">
+                        Corregir tildes y puntos automáticamente al escribir
+                      </span>
+                    </label>
+
+                    <span className="text-[11px] text-[#9C8D80]">
+                      No altera nombres propios, modismos ni términos del Glosario ({protectedGlossaryTerms.length})
+                    </span>
                   </div>
 
                   {quickPublishFeedback && (
@@ -1009,9 +1232,10 @@ export const WriteView: React.FC<WriteViewProps> = ({
                   </div>
 
                   <textarea
+                    ref={editorTextareaRef}
                     rows={distractionFree ? 22 : 18}
                     value={activeChapter.content}
-                    onChange={(e) => handleEditorChange(e.target.value)}
+                    onChange={handleEditorInputWithOptionalAutoCorrect}
                     placeholder="Comenzá a escribir aquí... Cada palabra se guarda automáticamente en tu dispositivo. Usá *** en una línea aparte para insertar tu separador dorado."
                     className={`w-full bg-transparent font-editorial text-base sm:text-[17px] leading-[1.85] focus:outline-none resize-y min-h-[420px] ${
                       paperMode === 'blanca'
@@ -1445,15 +1669,52 @@ export const WriteView: React.FC<WriteViewProps> = ({
                 key={v.id}
                 className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
-                <div>
+                <div className="min-w-0">
                   <p className="text-sm font-medium text-[#F5EFE6]">{v.chapterTitle}</p>
-                  <p className="text-xs text-[#A89A8E] mt-0.5 italic">«{v.excerpt}»</p>
+                  <p className="text-xs text-[#A89A8E] mt-0.5 italic break-words">«{v.excerpt}»</p>
                 </div>
-                <div className="text-right shrink-0 font-mono-tabular text-xs">
-                  <p className="text-[#D4AF37]">{v.timestamp}</p>
-                  <p className="text-[#9C8D80] mt-0.5">
-                    {v.wordCount} pal. · {v.authorshipHash}
-                  </p>
+                <div className="flex flex-wrap sm:flex-col items-end gap-2 shrink-0 font-mono-tabular text-xs">
+                  <div className="text-right">
+                    <p className="text-[#D4AF37]">{v.timestamp}</p>
+                    <p className="text-[#9C8D80] mt-0.5">
+                      {v.wordCount} pal. · {v.authorshipHash}
+                    </p>
+                  </div>
+                  {typeof v.fullContent === 'string' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetCh =
+                          (v.chapterId && project.chapters.find((c) => c.id === v.chapterId)) ||
+                          project.chapters.find((c) => v.chapterTitle.endsWith(c.title)) ||
+                          activeChapter;
+                        if (!targetCh) return;
+                        onUpdateProject({
+                          ...project,
+                          chapters: project.chapters.map((c) =>
+                            c.id === targetCh.id
+                              ? {
+                                  ...c,
+                                  content: v.fullContent!,
+                                  updatedAt: new Date().toLocaleString('es-ES'),
+                                }
+                              : c,
+                          ),
+                        });
+                        setActiveChapterId(targetCh.id);
+                        setSubTab('editor');
+                        const msg = `Versión restaurada en «${targetCh.title}».`;
+                        setQuickPublishFeedback({ type: 'ok', text: msg });
+                        window.setTimeout(() => {
+                          setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+                        }, 4500);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-1 font-sans text-[11px] font-medium text-[#FAF3E0] hover:bg-[#701B2D]"
+                    >
+                      <Undo2 className="w-3 h-3 text-[#D4AF37]" />
+                      <span>Restaurar versión</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -1798,6 +2059,50 @@ export const WriteView: React.FC<WriteViewProps> = ({
               setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
             }, 4500);
           }}
+        />
+      )}
+
+      {showSpellcheckPanel && activeChapter && (
+        <SpellcheckPanelModal
+          chapterTitle={activeChapter.title}
+          suggestions={spellSuggestions}
+          protectedTermsCount={protectedGlossaryTerms.length}
+          autoCorrectEnabled={autoCorrectTyping}
+          canUndoLastCorrection={Boolean(
+            preCorrectionBackup && preCorrectionBackup.chapterId === activeChapter.id,
+          )}
+          onToggleAutoCorrect={(next) => setAutoCorrectTyping(next)}
+          onApplyOne={(item) =>
+            applySpellSuggestionsSafely(
+              [item],
+              `Corrección aplicada: «${item.original}» → «${item.replacement}».`,
+            )
+          }
+          onIgnoreOne={(item) => {
+            setIgnoredSpellKeys((prev) => ({
+              ...prev,
+              [makeSpellIgnoreKey(activeChapter.id, item)]: true,
+            }));
+          }}
+          onApplyAllTildesAndPunct={() => {
+            const batch = spellSuggestions.filter(
+              (s) => s.category === 'tilde' || s.category === 'puntuacion',
+            );
+            applySpellSuggestionsSafely(
+              batch,
+              `Se aplicaron ${batch.length} correcciones de tildes y puntuación. Tu borrador previo quedó guardado en Historial de Versiones.`,
+            );
+          }}
+          onApplyAllOrthography={() => {
+            const batch = spellSuggestions.filter((s) => s.category === 'ortografia');
+            applySpellSuggestionsSafely(
+              batch,
+              `Se aplicaron ${batch.length} correcciones ortográficas evidentes. Tu borrador previo quedó guardado en Historial de Versiones.`,
+            );
+          }}
+          onUndoLastCorrection={handleUndoLastSpellCorrection}
+          onOpenVersionHistory={() => setSubTab('versiones')}
+          onClose={() => setShowSpellcheckPanel(false)}
         />
       )}
     </div>

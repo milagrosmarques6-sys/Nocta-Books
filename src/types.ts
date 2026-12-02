@@ -358,11 +358,13 @@ export interface GlossaryNote {
 
 export interface VersionSnapshot {
   id: string;
+  chapterId?: string;
   chapterTitle: string;
   wordCount: number;
   timestamp: string;
   authorshipHash: string;
   excerpt: string;
+  fullContent?: string;
 }
 
 export interface BetaInvite {
