@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  BarChart3,
   Bell,
   Bold,
   BookOpen,
@@ -38,9 +39,12 @@ import {
 } from 'lucide-react';
 import { INITIAL_PLATFORM_CONFIG } from '../data/seedData';
 import { RichLegalText } from '../utils/richText';
+import { computeNovelStatsSummary } from '../utils/chapterStats';
+import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CreatorAnalyticsWidget } from './CreatorAnalyticsWidget';
 import type {
   AppNotification,
+  ChapterReactionsMap,
   FounderCode,
   HelpInboxCategory,
   HelpInboxMessage,
@@ -61,6 +65,7 @@ interface CreatorPanelModalProps {
   isPrimaryCreator: boolean;
   usersDirectory: UserAccount[];
   novels: Novel[];
+  chapterReactions?: ChapterReactionsMap;
   reports: ModerationReport[];
   founderCodes: FounderCode[];
   creatorNotifications: AppNotification[];
@@ -109,6 +114,7 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
   isPrimaryCreator,
   usersDirectory,
   novels,
+  chapterReactions = {},
   reports,
   founderCodes,
   creatorNotifications,
@@ -150,6 +156,7 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
   const [savedEmailMsg, setSavedEmailMsg] = useState(false);
   const [confirmClearTest, setConfirmClearTest] = useState(false);
   const [clearedTestMsg, setClearedTestMsg] = useState(false);
+  const [statsNovelId, setStatsNovelId] = useState<string | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -1101,7 +1108,15 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
                           </p>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setStatsNovelId(n.id)}
+                          className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#701B2D]"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>Estadísticas</span>
+                        </button>
                         {n.copyrightHidden && (
                           <button
                             type="button"
@@ -1710,6 +1725,45 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
           )}
         </div>
       </div>
+
+      {(() => {
+        const statsNovel = statsNovelId ? novels.find((n) => n.id === statsNovelId) : undefined;
+        if (!statsNovel) return null;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Estadísticas de ${statsNovel.title}`}
+            className="fixed inset-0 z-[95] flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
+          >
+            <div className="w-full max-w-4xl rounded-2xl border border-[#D4AF37]/45 bg-[#0B090A] text-[#F5EFE6] shadow-2xl overflow-hidden my-auto">
+              <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#3B161E] bg-[#140F11]">
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-[#D4AF37]">
+                  <BarChart3 className="w-4 h-4" />
+                  <span>Estadísticas por Capítulo · Panel de Creadora</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStatsNovelId(null)}
+                  className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#F5EFE6]"
+                  aria-label="Cerrar estadísticas"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6 max-h-[82vh] overflow-y-auto">
+                <ChapterStatsPanel
+                  novelTitle={statsNovel.title}
+                  authorName={statsNovel.authorName}
+                  category={statsNovel.category}
+                  summary={computeNovelStatsSummary(statsNovel, chapterReactions)}
+                  isPublishedNovel
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

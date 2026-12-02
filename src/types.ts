@@ -154,6 +154,11 @@ export interface Chapter {
   publishedAt: string;
   wordCount: number;
   reads: number;
+  viewedByUserIds?: string[];
+  likesCount?: number;
+  likedByUserIds?: string[];
+  highlightsCount?: number;
+  quotesSharedCount?: number;
   soundtrack?: string;
   sceneDivider?: SceneDividerStyle;
   poll?: ChapterPoll;
@@ -380,6 +385,7 @@ export interface WritingProject {
   id: string;
   title: string;
   category: Exclude<NovelCategory, 'Todas'>;
+  coverUrl?: string;
   tropes?: string[];
   triggerWarnings?: string[];
   coAuthorName?: string;
@@ -395,7 +401,9 @@ export interface WritingProject {
     soundtrack?: string;
     isPublished?: boolean;
     reads: number;
+    likesCount?: number;
     highlightsCount: number;
+    quotesSharedCount?: number;
     commentsCount: number;
     updatedAt: string;
   }>;

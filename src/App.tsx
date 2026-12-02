@@ -59,6 +59,7 @@ import type {
   AppNotification,
   AwardCategory,
   BookReview,
+  Chapter,
   ChapterReactionKey,
   ChapterReactionsMap,
   CharacterProfile,
@@ -1988,56 +1989,257 @@ export default function App() {
     });
   };
 
-  const handleAddHighlight = (hl: TextHighlight) => {
-    setHighlights((prev) => [...prev, hl]);
-  };
+  const updateChapterInNovel = useCallback(
+    (
+      novelId: string,
+      chapterId: string,
+      updater: (ch: Chapter, novel: Novel) => { chapter: Chapter; novelReadsDelta?: number } | null,
+    ) => {
+      let updatedNovelForTarget: Novel | null = null;
+      setNovels((prev) => {
+        let changed = false;
+        const nextNovels = prev.map((n) => {
+          if (n.id !== novelId) return n;
+          let novelReadsDelta = 0;
+          let chapterChanged = false;
+          const nextChapters = n.chapters.map((ch) => {
+            if (ch.id !== chapterId) return ch;
+            const res = updater(ch, n);
+            if (!res) return ch;
+            chapterChanged = true;
+            novelReadsDelta += res.novelReadsDelta ?? 0;
+            return res.chapter;
+          });
+          if (!chapterChanged) return n;
+          changed = true;
+          const nextNovel: Novel = {
+            ...n,
+            readsCount: Math.max(0, (n.readsCount || 0) + novelReadsDelta),
+            chapters: nextChapters,
+          };
+          updatedNovelForTarget = nextNovel;
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            nextNovel.id,
+            nextNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          return nextNovel;
+        });
 
-  const handleToggleChapterReaction = useCallback(
-    (chapterId: string, reactionKey: ChapterReactionKey) => {
-      setChapterReactions((prev) => {
-        const current = prev[chapterId] ?? {
-          counts: { destroyed: 0, fire: 0, shocked: 0, next_now: 0, love_hate: 0 },
-        };
-        const prevChoice = current.userReaction;
-        const nextCounts = { ...current.counts };
-
-        let nextChoice: ChapterReactionKey | undefined;
-        if (prevChoice === reactionKey) {
-          nextCounts[reactionKey] = Math.max(0, (nextCounts[reactionKey] ?? 0) - 1);
-          nextChoice = undefined;
-        } else {
-          if (prevChoice) {
-            nextCounts[prevChoice] = Math.max(0, (nextCounts[prevChoice] ?? 0) - 1);
-          }
-          nextCounts[reactionKey] = (nextCounts[reactionKey] ?? 0) + 1;
-          nextChoice = reactionKey;
-        }
-
+        if (!changed) return prev;
         try {
-          const raw = window.localStorage.getItem(MY_REACTIONS_STORAGE_KEY);
-          const localChoices = raw ? (JSON.parse(raw) as Record<string, ChapterReactionKey>) : {};
-          if (nextChoice) {
-            localChoices[chapterId] = nextChoice;
-          } else {
-            delete localChoices[chapterId];
-          }
-          window.localStorage.setItem(MY_REACTIONS_STORAGE_KEY, JSON.stringify(localChoices));
+          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
         } catch {
-          // ignore
+          // ignore quota errors
         }
+        return nextNovels;
+      });
 
-        saveDocToFirestore(COLLECTIONS.CHAPTER_REACTIONS, chapterId, {
-          chapterId,
-          counts: nextCounts,
-        }).catch(() => {});
-
+      setReaderTarget((prev) => {
+        if (!prev || prev.novel.id !== novelId) return prev;
+        if (updatedNovelForTarget) {
+          return { ...prev, novel: updatedNovelForTarget };
+        }
+        let novelReadsDelta = 0;
+        let chapterChanged = false;
+        const nextChapters = prev.novel.chapters.map((ch) => {
+          if (ch.id !== chapterId) return ch;
+          const res = updater(ch, prev.novel);
+          if (!res) return ch;
+          chapterChanged = true;
+          novelReadsDelta += res.novelReadsDelta ?? 0;
+          return res.chapter;
+        });
+        if (!chapterChanged) return prev;
         return {
           ...prev,
-          [chapterId]: { counts: nextCounts, userReaction: nextChoice },
+          novel: {
+            ...prev.novel,
+            readsCount: Math.max(0, (prev.novel.readsCount || 0) + novelReadsDelta),
+            chapters: nextChapters,
+          },
         };
       });
     },
     [],
+  );
+
+  const handleRecordChapterView = useCallback(
+    (novelId: string, chapterId: string) => {
+      if (!isAuthenticated || !user.id) return;
+      updateChapterInNovel(novelId, chapterId, (ch, novel) => {
+        const isAuthorSelf =
+          novel.authorId === user.id ||
+          novel.authorName.trim().toLowerCase() === user.name.trim().toLowerCase() ||
+          (Boolean(novel.coAuthorEmail) &&
+            Boolean(user.email) &&
+            novel.coAuthorEmail!.trim().toLowerCase() === user.email.trim().toLowerCase());
+        if (isAuthorSelf) return null;
+
+        const existingViewers = Array.isArray(ch.viewedByUserIds) ? ch.viewedByUserIds : [];
+        if (existingViewers.includes(user.id)) return null;
+
+        return {
+          novelReadsDelta: 1,
+          chapter: {
+            ...ch,
+            reads: Math.max(0, Number(ch.reads) || 0) + 1,
+            viewedByUserIds: [...existingViewers, user.id],
+          },
+        };
+      });
+    },
+    [isAuthenticated, updateChapterInNovel, user.email, user.id, user.name],
+  );
+
+  const handleToggleChapterLike = useCallback(
+    (novelId: string, chapterId: string) => {
+      if (!isAuthenticated || !user.id) return;
+      const reactionCounts = chapterReactions[chapterId]?.counts;
+      const reactionSum = reactionCounts
+        ? Object.values(reactionCounts).reduce((acc, n) => acc + (Number(n) || 0), 0)
+        : 0;
+
+      updateChapterInNovel(novelId, chapterId, (ch) => {
+        const currentLikers = Array.isArray(ch.likedByUserIds) ? ch.likedByUserIds : [];
+        const alreadyLiked = currentLikers.includes(user.id);
+        const nextLikers = alreadyLiked
+          ? currentLikers.filter((id) => id !== user.id)
+          : [...currentLikers, user.id];
+        return {
+          chapter: {
+            ...ch,
+            likedByUserIds: nextLikers,
+            likesCount: nextLikers.length + reactionSum,
+          },
+        };
+      });
+    },
+    [chapterReactions, isAuthenticated, updateChapterInNovel, user.id],
+  );
+
+  const handleRecordQuoteCardShare = useCallback(
+    (novelId: string, chapterId: string) => {
+      if (!novelId || !chapterId) return;
+      updateChapterInNovel(novelId, chapterId, (ch) => ({
+        chapter: {
+          ...ch,
+          quotesSharedCount: Math.max(0, Number(ch.quotesSharedCount) || 0) + 1,
+        },
+      }));
+    },
+    [updateChapterInNovel],
+  );
+
+  const handleAddHighlight = (hl: TextHighlight) => {
+    setHighlights((prev) => [...prev, hl]);
+    updateChapterInNovel(hl.novelId, hl.chapterId, (ch) => ({
+      chapter: {
+        ...ch,
+        highlightsCount: Math.max(0, Number(ch.highlightsCount) || 0) + 1,
+      },
+    }));
+  };
+
+  const handleToggleChapterReaction = useCallback(
+    (chapterId: string, reactionKey: ChapterReactionKey) => {
+      const current = chapterReactions[chapterId] ?? {
+        counts: { destroyed: 0, fire: 0, shocked: 0, next_now: 0, love_hate: 0 },
+      };
+      const prevChoice = current.userReaction;
+      const nextCounts = { ...current.counts };
+
+      let nextChoice: ChapterReactionKey | undefined;
+      if (prevChoice === reactionKey) {
+        nextCounts[reactionKey] = Math.max(0, (nextCounts[reactionKey] ?? 0) - 1);
+        nextChoice = undefined;
+      } else {
+        if (prevChoice) {
+          nextCounts[prevChoice] = Math.max(0, (nextCounts[prevChoice] ?? 0) - 1);
+        }
+        nextCounts[reactionKey] = (nextCounts[reactionKey] ?? 0) + 1;
+        nextChoice = reactionKey;
+      }
+
+      try {
+        const raw = window.localStorage.getItem(MY_REACTIONS_STORAGE_KEY);
+        const localChoices = raw ? (JSON.parse(raw) as Record<string, ChapterReactionKey>) : {};
+        if (nextChoice) {
+          localChoices[chapterId] = nextChoice;
+        } else {
+          delete localChoices[chapterId];
+        }
+        window.localStorage.setItem(MY_REACTIONS_STORAGE_KEY, JSON.stringify(localChoices));
+      } catch {
+        // ignore
+      }
+
+      saveDocToFirestore(COLLECTIONS.CHAPTER_REACTIONS, chapterId, {
+        chapterId,
+        counts: nextCounts,
+      }).catch(() => {});
+
+      setChapterReactions((prev) => ({
+        ...prev,
+        [chapterId]: { counts: nextCounts, userReaction: nextChoice },
+      }));
+
+      const nextReactionSum = Object.values(nextCounts).reduce(
+        (acc, n) => acc + (Number(n) || 0),
+        0,
+      );
+
+      setNovels((prev) => {
+        let changed = false;
+        const nextNovels = prev.map((n) => {
+          if (!n.chapters.some((c) => c.id === chapterId)) return n;
+          changed = true;
+          const updatedNovel: Novel = {
+            ...n,
+            chapters: n.chapters.map((ch) => {
+              if (ch.id !== chapterId) return ch;
+              const directLikes = Array.isArray(ch.likedByUserIds) ? ch.likedByUserIds.length : 0;
+              return {
+                ...ch,
+                likesCount: directLikes + nextReactionSum,
+              };
+            }),
+          };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updatedNovel.id,
+            updatedNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          return updatedNovel;
+        });
+        if (!changed) return prev;
+        try {
+          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+        } catch {
+          // ignore
+        }
+        return nextNovels;
+      });
+
+      setReaderTarget((prev) => {
+        if (!prev || !prev.novel.chapters.some((c) => c.id === chapterId)) return prev;
+        return {
+          ...prev,
+          novel: {
+            ...prev.novel,
+            chapters: prev.novel.chapters.map((ch) => {
+              if (ch.id !== chapterId) return ch;
+              const directLikes = Array.isArray(ch.likedByUserIds) ? ch.likedByUserIds.length : 0;
+              return {
+                ...ch,
+                likesCount: directLikes + nextReactionSum,
+              };
+            }),
+          },
+        };
+      });
+    },
+    [chapterReactions],
   );
 
   const handleCreateReadingList = (
@@ -2295,6 +2497,7 @@ export default function App() {
       coAuthorName?: string;
       coAuthorEmail?: string;
       sourceChapterId?: string;
+      coverUrl?: string;
     },
   ) => {
     const cleanNovelTitle = novelTitle.trim() || 'Obra sin título';
@@ -2343,7 +2546,12 @@ export default function App() {
                   paragraphs: paragraphs.length > 0 ? paragraphs : [content],
                   publishedAt: todayDate,
                   wordCount,
-                  reads: 1,
+                  reads: 0,
+                  viewedByUserIds: [],
+                  likesCount: 0,
+                  likedByUserIds: [],
+                  highlightsCount: 0,
+                  quotesSharedCount: 0,
                   soundtrack: extras?.soundtrack,
                   sceneDivider: extras?.sceneDivider,
                   comments: [],
@@ -2362,6 +2570,7 @@ export default function App() {
           sceneDivider: extras?.sceneDivider ?? existing.sceneDivider,
           coAuthorName: extras?.coAuthorName ?? existing.coAuthorName,
           coAuthorEmail: extras?.coAuthorEmail ?? existing.coAuthorEmail,
+          coverUrl: extras?.coverUrl || writingProject.coverUrl || existing.coverUrl,
           chapters: nextChapters,
         };
         saveDocToFirestore(
@@ -2385,9 +2594,12 @@ export default function App() {
           triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
           sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider ?? 'luna',
           synopsis: paragraphs[0]?.slice(0, 220) || 'Nueva obra estrenada en Noctabooks.',
-          coverUrl: getUnsplashBookCoverUrl(cleanNovelTitle, category),
+          coverUrl:
+            extras?.coverUrl ||
+            writingProject.coverUrl ||
+            getUnsplashBookCoverUrl(cleanNovelTitle, category),
           rating: 5.0,
-          readsCount: 1,
+          readsCount: 0,
           publishedAt: todayDate,
           chapters: [
             {
@@ -2397,7 +2609,12 @@ export default function App() {
               paragraphs: paragraphs.length > 0 ? paragraphs : [content],
               publishedAt: todayDate,
               wordCount,
-              reads: 1,
+              reads: 0,
+              viewedByUserIds: [],
+              likesCount: 0,
+              likedByUserIds: [],
+              highlightsCount: 0,
+              quotesSharedCount: 0,
               soundtrack: extras?.soundtrack,
               sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider,
               comments: [],
@@ -2666,6 +2883,102 @@ export default function App() {
         handleUpdateWritingProject({
           ...writingProject,
           chapters: nextDraftChapters,
+        });
+      }
+    },
+    [canAccessCreatorPanel, handleUpdateWritingProject, user.id, user.name, writingProject],
+  );
+
+  const handleUpdateNovelCover = useCallback(
+    (params: {
+      novelId?: string;
+      novelTitle?: string;
+      coverUrl: string;
+      title?: string;
+      authorName?: string;
+    }) => {
+      const targetNovelTitle = (params.novelTitle || '').trim().toLowerCase();
+      const nextCleanTitle = params.title?.trim();
+      const matchedNovelIds = new Set<string>();
+      const matchedTitles = new Set<string>();
+      if (targetNovelTitle) matchedTitles.add(targetNovelTitle);
+      if (nextCleanTitle) matchedTitles.add(nextCleanTitle.toLowerCase());
+
+      setNovels((prev) => {
+        const nextNovels = prev.map((n) => {
+          const matchesNovel = params.novelId
+            ? n.id === params.novelId
+            : Boolean(targetNovelTitle) &&
+              n.title.trim().toLowerCase() === targetNovelTitle &&
+              (n.authorId === user.id ||
+                n.authorName.trim().toLowerCase() === user.name.trim().toLowerCase() ||
+                canAccessCreatorPanel);
+          if (!matchesNovel) return n;
+
+          matchedNovelIds.add(n.id);
+          matchedTitles.add(n.title.trim().toLowerCase());
+
+          const updatedNovel: Novel = {
+            ...n,
+            coverUrl: params.coverUrl,
+            title: nextCleanTitle || n.title,
+          };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updatedNovel.id,
+            updatedNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          return updatedNovel;
+        });
+
+        try {
+          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+        } catch {
+          // ignore quota errors
+        }
+        return nextNovels;
+      });
+
+      setLibrary((prev) =>
+        prev.map((entry) => {
+          const matchesEntry =
+            (params.novelId && entry.novelId === params.novelId) ||
+            (entry.novelId && matchedNovelIds.has(entry.novelId)) ||
+            matchedTitles.has(entry.title.trim().toLowerCase());
+          if (!matchesEntry) return entry;
+          return {
+            ...entry,
+            coverUrl: params.coverUrl,
+            title: nextCleanTitle || entry.title,
+          };
+        }),
+      );
+
+      setReaderTarget((prev) => {
+        if (!prev) return prev;
+        const matchesReader =
+          (params.novelId && prev.novel.id === params.novelId) ||
+          matchedNovelIds.has(prev.novel.id) ||
+          matchedTitles.has(prev.novel.title.trim().toLowerCase());
+        if (!matchesReader) return prev;
+        return {
+          ...prev,
+          novel: {
+            ...prev.novel,
+            coverUrl: params.coverUrl,
+            title: nextCleanTitle || prev.novel.title,
+          },
+        };
+      });
+
+      if (
+        !params.novelId ||
+        (targetNovelTitle && writingProject.title.trim().toLowerCase() === targetNovelTitle)
+      ) {
+        handleUpdateWritingProject({
+          ...writingProject,
+          coverUrl: params.coverUrl,
+          title: nextCleanTitle || writingProject.title,
         });
       }
     },
@@ -3734,6 +4047,10 @@ export default function App() {
               return exists ? prev.map((c) => (c.id === card.id ? card : c)) : [card, ...prev];
             });
           }}
+          currentUserId={user.id}
+          onRecordChapterView={handleRecordChapterView}
+          onToggleChapterLike={handleToggleChapterLike}
+          onRecordQuoteCardShare={handleRecordQuoteCardShare}
           onOpenCharacterStudio={(nId) => setStudioNovelId(nId)}
           onReportChapter={(cId, cTitle) =>
             setReportTarget({ type: 'chapter', id: cId, title: cTitle })
@@ -4168,9 +4485,15 @@ export default function App() {
         {activeNav === 'escribir' && isAuthenticated && (
           <WriteView
             project={writingProject}
+            authorId={user.id}
             authorName={user.name}
             authorEmail={user.email}
+            novels={novels}
+            chapterReactions={chapterReactions}
+            canAccessCreatorPanel={canAccessCreatorPanel}
+            onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
             onUpdateProject={handleUpdateWritingProject}
+            onUpdateNovelCover={handleUpdateNovelCover}
             onPublishChapter={handlePublishChapter}
             onUnpublishChapter={handleUnpublishChapter}
             onDeleteChapter={handleDeleteChapter}
@@ -4239,6 +4562,7 @@ export default function App() {
             user={user}
             canAccessCreatorPanel={canAccessCreatorPanel}
             publishedNovels={novels}
+            chapterReactions={chapterReactions}
             schedule={schedule}
             fanClubPosts={fanClubPosts}
             readingStreak={readingStreak}
@@ -4278,6 +4602,7 @@ export default function App() {
             }}
             onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
             onOpenCharacterStudio={(nId) => setStudioNovelId(nId)}
+            onUpdateNovelCover={handleUpdateNovelCover}
             onUnpublishChapter={handleUnpublishChapter}
             onDeleteChapter={handleDeleteChapter}
             onAddFanClubPost={handleAddFanClubPost}
@@ -4482,6 +4807,7 @@ export default function App() {
           isPrimaryCreator={isPrimaryCreator}
           usersDirectory={usersDirectory}
           novels={novels}
+          chapterReactions={chapterReactions}
           reports={reports}
           founderCodes={founderCodes}
           creatorNotifications={creatorNotifications}

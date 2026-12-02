@@ -332,4 +332,25 @@ html[data-app-theme]:not([data-app-theme='original']) :is(
   border-color: var(--nb-gold);
 }
 
+/* Clean White Document Sheet in Escribir (isolated from global dark/cream themes) */
+.write-paper-sheet-white,
+html[data-app-theme] .write-paper-sheet-white {
+  background-color: #FFFFFF !important;
+  color: #1A1A1A !important;
+  border-color: #E5E0D8 !important;
+}
+
+.write-paper-sheet-white input,
+.write-paper-sheet-white textarea,
+html[data-app-theme] .write-paper-sheet-white input,
+html[data-app-theme] .write-paper-sheet-white textarea {
+  color: #1A1A1A !important;
+  background-color: transparent !important;
+  caret-color: #5C1624;
+}
+
+.write-paper-sheet-white input::placeholder,
+.write-paper-sheet-white textarea::placeholder {
+  color: #7A726B !important;
+}
 

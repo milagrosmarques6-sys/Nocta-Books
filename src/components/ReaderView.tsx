@@ -16,6 +16,7 @@ import {
   Flag,
   GitFork,
   Headphones,
+  Heart,
   Highlighter,
   Maximize2,
   MessageSquare,
@@ -105,6 +106,10 @@ interface ReaderViewProps {
   onReportComment?: (commentId: string, authorName: string, commentExcerpt: string) => void;
   onAccountSuspended?: (law: string, reason: string) => void;
   onSaveQuoteCard?: (card: SavedQuoteCard) => void;
+  currentUserId?: string;
+  onRecordChapterView?: (novelId: string, chapterId: string) => void;
+  onToggleChapterLike?: (novelId: string, chapterId: string) => void;
+  onRecordQuoteCardShare?: (novelId: string, chapterId: string) => void;
   appTheme?: AppThemeId;
   onChangeAppTheme?: (theme: AppThemeId) => void;
 }
@@ -151,6 +156,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onReportComment,
   onAccountSuspended,
   onSaveQuoteCard,
+  currentUserId = '',
+  onRecordChapterView,
+  onToggleChapterLike,
+  onRecordQuoteCardShare,
   appTheme = 'original',
   onChangeAppTheme,
 }) => {
@@ -271,6 +280,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [commentInput, setCommentInput] = useState('');
   const [commentModError, setCommentModError] = useState<string | null>(null);
   const [commentIsSpoiler, setCommentIsSpoiler] = useState(false);
+  const [generalCommentDrafts, setGeneralCommentDrafts] = useState<Record<string, string>>({});
+  const [generalCommentSpoilers, setGeneralCommentSpoilers] = useState<Record<string, boolean>>({});
+  const [generalCommentErrors, setGeneralCommentErrors] = useState<Record<string, string | null>>({});
+  const lastRecordedViewKeyRef = useRef<string | null>(null);
 
   // Interactive Visual Quote Card Editor draft & quick quote picker
   const [quoteCardDraft, setQuoteCardDraft] = useState<QuoteCardDraftInput | null>(null);
@@ -403,6 +416,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     activeChapterRef.current = activeChapter;
   }, [activeChapter]);
+
+  useEffect(() => {
+    if (!activeChapter?.id || !onRecordChapterView) return;
+    const key = `${novel.id}::${activeChapter.id}`;
+    if (lastRecordedViewKeyRef.current === key) return;
+    lastRecordedViewKeyRef.current = key;
+    onRecordChapterView(novel.id, activeChapter.id);
+  }, [novel.id, activeChapter?.id, onRecordChapterView]);
 
   useEffect(() => {
     try {
@@ -2704,60 +2725,280 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </div>
             )}
 
-            {/* 5 Reacciones rápidas al final del capítulo */}
+            {/* Me gusta + 5 Reacciones rápidas al final del capítulo */}
             <div
-              className={`mt-8 rounded-2xl border p-5 space-y-3 ${
+              className={`mt-8 rounded-2xl border p-5 space-y-4 ${
                 isLightPaper
                   ? 'border-[#C9BCAA] bg-[#EBE1CC]'
                   : 'border-[#3B161E] bg-[#140F11]'
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs uppercase tracking-wider text-[#D4AF37] font-semibold">
-                  Reacciones rápidas al terminar este capítulo
-                </p>
-                <span className={`text-[11px] font-mono-tabular ${isLightPaper ? 'text-stone-600' : 'text-[#9C8D80]'}`}>
-                  {Object.values(
-                    chapterReactions[chapter.id]?.counts ?? {
-                      destroyed: 0,
-                      fire: 0,
-                      shocked: 0,
-                      next_now: 0,
-                      love_hate: 0,
-                    },
-                  ).reduce((acc, n) => acc + n, 0)}{' '}
-                  lectores/as reaccionaron
-                </span>
-              </div>
+              {(() => {
+                const directLikes = Array.isArray(chapter.likedByUserIds)
+                  ? chapter.likedByUserIds.length
+                  : Math.max(0, Number(chapter.likesCount) || 0);
+                const userLiked = Boolean(
+                  currentUserId && chapter.likedByUserIds?.includes(currentUserId),
+                );
+                const reactionsTotal = Object.values(
+                  chapterReactions[chapter.id]?.counts ?? {
+                    destroyed: 0,
+                    fire: 0,
+                    shocked: 0,
+                    next_now: 0,
+                    love_hate: 0,
+                  },
+                ).reduce((acc, n) => acc + n, 0);
+                const totalLikesAndReactions = directLikes + reactionsTotal;
 
-              <div className="flex flex-wrap gap-2">
-                {CHAPTER_REACTION_META.map((meta) => {
-                  const state = chapterReactions[chapter.id];
-                  const count = state?.counts[meta.key] ?? 0;
-                  const active = state?.userReaction === meta.key;
-                  return (
-                    <button
-                      key={meta.key}
-                      type="button"
-                      onClick={() => onToggleChapterReaction(chapter.id, meta.key)}
-                      className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors min-h-[40px] ${
-                        active
-                          ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                          : isLightPaper
-                            ? 'border-[#C9BCAA] bg-[#FAF6EE] text-[#231B16] hover:border-[#5C1624]'
-                            : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]/60'
+                return (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {onToggleChapterLike && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleChapterLike(novel.id, chapter.id)}
+                            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-colors min-h-[40px] ${
+                              userLiked
+                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#FAF3E0] shadow-sm'
+                                : isLightPaper
+                                  ? 'border-[#C9BCAA] bg-[#FAF6EE] text-[#231B16] hover:border-[#5C1624]'
+                                  : 'border-[#5C1624] bg-[#0B090A] text-[#FAF3E0] hover:border-[#D4AF37]'
+                            }`}
+                          >
+                            <Heart
+                              className={`w-4 h-4 ${
+                                userLiked ? 'fill-[#D4AF37] text-[#D4AF37]' : 'text-[#D4AF37]'
+                              }`}
+                            />
+                            <span>{userLiked ? 'Te gustó' : 'Me gusta'}</span>
+                            <span className="font-mono-tabular text-[#D4AF37]">
+                              {directLikes}
+                            </span>
+                          </button>
+                        )}
+                        <p className="text-xs uppercase tracking-wider text-[#D4AF37] font-semibold">
+                          Reacciones rápidas al terminar
+                        </p>
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono-tabular ${
+                          isLightPaper ? 'text-stone-600' : 'text-[#9C8D80]'
+                        }`}
+                      >
+                        {totalLikesAndReactions} likes y reacciones en este capítulo
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {CHAPTER_REACTION_META.map((meta) => {
+                        const state = chapterReactions[chapter.id];
+                        const count = state?.counts[meta.key] ?? 0;
+                        const active = state?.userReaction === meta.key;
+                        return (
+                          <button
+                            key={meta.key}
+                            type="button"
+                            onClick={() => onToggleChapterReaction(chapter.id, meta.key)}
+                            className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors min-h-[40px] ${
+                              active
+                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                                : isLightPaper
+                                  ? 'border-[#C9BCAA] bg-[#FAF6EE] text-[#231B16] hover:border-[#5C1624]'
+                                  : 'border-[#3B161E] bg-[#0B090A] text-[#E3D8CA] hover:border-[#D4AF37]/60'
+                            }`}
+                          >
+                            <span>{meta.emoji}</span>
+                            <span>{meta.label}</span>
+                            <span className="font-mono-tabular font-semibold text-[#D4AF37]">
+                              {count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Comentarios generales del capítulo */}
+            {!immersiveMode && (() => {
+              const allGeneral = chapter.comments.filter((c) => c.paragraphIndex < 0);
+              const visibleGeneral = noSpoilersMode
+                ? allGeneral.filter((c) => !c.isSpoilerOrReread)
+                : allGeneral;
+              const paragraphCommentsTotal = chapter.comments.length - allGeneral.length;
+              const draftText = generalCommentDrafts[chapter.id] ?? '';
+              const isSpoiler = Boolean(generalCommentSpoilers[chapter.id]);
+              const modError = generalCommentErrors[chapter.id] ?? null;
+
+              return (
+                <section
+                  className={`mt-5 rounded-2xl border p-5 space-y-4 ${
+                    isLightPaper
+                      ? 'border-[#C9BCAA] bg-[#EBE1CC]'
+                      : 'border-[#3B161E] bg-[#140F11]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-[#D4AF37]" />
+                      <h3 className="font-display text-xl font-semibold">
+                        Comentarios del capítulo ({chapter.comments.length})
+                      </h3>
+                    </div>
+                    <span
+                      className={`text-[11px] font-mono-tabular ${
+                        isLightPaper ? 'text-stone-600' : 'text-[#9C8D80]'
                       }`}
                     >
-                      <span>{meta.emoji}</span>
-                      <span>{meta.label}</span>
-                      <span className="font-mono-tabular font-semibold text-[#D4AF37]">
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                      {allGeneral.length} generales · {paragraphCommentsTotal} por párrafo
+                    </span>
+                  </div>
+
+                  {visibleGeneral.length === 0 ? (
+                    <p
+                      className={`text-xs ${
+                        isLightPaper ? 'text-stone-700' : 'text-[#9C8D80]'
+                      }`}
+                    >
+                      {allGeneral.length > 0 && noSpoilersMode
+                        ? 'Los comentarios generales de este capítulo están ocultos por el Modo Sin Spoilers.'
+                        : 'Dejá tu opinión general sobre este capítulo para el autor o autora.'}
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                      {visibleGeneral.map((c) => (
+                        <div
+                          key={c.id}
+                          className={`rounded-xl border p-3.5 ${
+                            isLightPaper
+                              ? 'border-[#C9BCAA] bg-[#FAF6EE] text-[#231B16]'
+                              : 'border-[#2B141A] bg-[#0B090A] text-[#F5EFE6]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                            <span className="font-semibold text-[#D4AF37]">
+                              {c.authorName}
+                              {c.isSpoilerOrReread && (
+                                <span className="ml-2 text-[10px] font-normal text-amber-300">
+                                  · Spoilers
+                                </span>
+                              )}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={
+                                  isLightPaper ? 'text-stone-500' : 'text-[#8D7D72]'
+                                }
+                              >
+                                {c.createdAt}
+                              </span>
+                              {onReportComment && (
+                                <button
+                                  type="button"
+                                  onClick={() => onReportComment(c.id, c.authorName, c.text)}
+                                  className="inline-flex items-center gap-1 rounded border border-[#3B161E] px-2 py-0.5 text-[10px] text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#D4AF37]"
+                                >
+                                  <Flag className="w-2.5 h-2.5" />
+                                  <span>Denunciar</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <p className="text-xs leading-relaxed">{c.text}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setGeneralCommentErrors((prev) => ({ ...prev, [chapter.id]: null }));
+                      if (!draftText.trim()) return;
+                      const check = moderateCommentText(draftText, {
+                        isMarkedSpoiler: isSpoiler,
+                      });
+                      if (!check.allowed) {
+                        setGeneralCommentErrors((prev) => ({
+                          ...prev,
+                          [chapter.id]: check.reason,
+                        }));
+                        if (check.severity === 'zero_tolerance' && onAccountSuspended) {
+                          onAccountSuspended(check.violatedLaw, check.reason);
+                        }
+                        return;
+                      }
+                      onAddComment(
+                        novel.id,
+                        chapter.id,
+                        -1,
+                        draftText.trim(),
+                        undefined,
+                        isSpoiler,
+                      );
+                      setGeneralCommentDrafts((prev) => ({ ...prev, [chapter.id]: '' }));
+                      setGeneralCommentSpoilers((prev) => ({ ...prev, [chapter.id]: false }));
+                    }}
+                    className="space-y-2.5 pt-1"
+                  >
+                    <label
+                      className={`flex items-center gap-2 text-[11px] cursor-pointer select-none ${
+                        isLightPaper ? 'text-stone-700' : 'text-[#C9BFAF]'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSpoiler}
+                        onChange={(e) =>
+                          setGeneralCommentSpoilers((prev) => ({
+                            ...prev,
+                            [chapter.id]: e.target.checked,
+                          }))
+                        }
+                        className="h-3.5 w-3.5 rounded accent-[#D4AF37]"
+                      />
+                      <span>Contiene spoilers o pistas de relectura</span>
+                    </label>
+
+                    {modError && (
+                      <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-3 py-2 text-[11px] text-red-200">
+                        {modError}
+                      </div>
+                    )}
+
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={draftText}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setGeneralCommentDrafts((prev) => ({ ...prev, [chapter.id]: val }));
+                          if (modError) {
+                            setGeneralCommentErrors((prev) => ({ ...prev, [chapter.id]: null }));
+                          }
+                        }}
+                        placeholder={`Escribí un comentario sobre este capítulo como ${readerName}...`}
+                        className={`flex-1 rounded-lg border px-3 py-2 text-xs focus:border-[#D4AF37] focus:outline-none ${
+                          isLightPaper
+                            ? 'border-[#C9BCAA] bg-[#FAF6EE] text-[#231B16]'
+                            : 'border-[#3B161E] bg-[#0B090A] text-[#F5EFE6]'
+                        }`}
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] whitespace-nowrap"
+                      >
+                        Comentar
+                      </button>
+                    </div>
+                  </form>
+                </section>
+              );
+            })()}
           </article>
         ))}
 
@@ -3503,6 +3744,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onClose={() => setQuoteCardDraft(null)}
           onSaveCard={(card) => {
             onSaveQuoteCard?.(card);
+          }}
+          onCardSharedOrSaved={() => {
+            const targetChapterId = quoteCardDraft.chapterId || activeChapter?.id;
+            if (targetChapterId) {
+              onRecordQuoteCardShare?.(novel.id, targetChapterId);
+            }
           }}
         />
       )}

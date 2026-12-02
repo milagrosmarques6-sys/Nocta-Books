@@ -8,14 +8,18 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Download,
   Eye,
   EyeOff,
+  FileText,
   FileUp,
   History,
+  ImagePlus,
   Layers,
   Loader2,
   Maximize2,
   Minimize2,
+  Moon,
   Music2,
   Plus,
   Send,
@@ -36,7 +40,9 @@ import {
 } from '../data/seedData';
 import type {
   BetaInvite,
+  ChapterReactionsMap,
   GlossaryNote,
+  Novel,
   NovelCategory,
   SceneCard,
   SceneDividerStyle,
@@ -46,12 +52,31 @@ import type {
 } from '../types';
 import { parseManuscriptFile } from '../utils/fileParser';
 import { moderateManuscriptLocally } from '../utils/publishModeration';
+import { resolveSafeCoverUrl } from '../utils/fallbackImages';
+import {
+  computeNovelStatsSummary,
+  computeWritingProjectStatsSummary,
+} from '../utils/chapterStats';
+import { ChapterStatsPanel } from './ChapterStatsPanel';
+import { CoverEditorModal } from './CoverEditorModal';
 
 interface WriteViewProps {
   project: WritingProject;
+  authorId?: string;
   authorName: string;
   authorEmail: string;
+  novels?: Novel[];
+  chapterReactions?: ChapterReactionsMap;
+  canAccessCreatorPanel?: boolean;
+  onOpenReader?: (novelId: string, chapterIndex?: number) => void;
   onUpdateProject: (updated: WritingProject) => void;
+  onUpdateNovelCover?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    coverUrl: string;
+    title?: string;
+    authorName?: string;
+  }) => void;
   onPublishChapter: (
     title: string,
     chapterTitle: string,
@@ -65,6 +90,7 @@ interface WriteViewProps {
       coAuthorName?: string;
       coAuthorEmail?: string;
       sourceChapterId?: string;
+      coverUrl?: string;
     },
   ) => void;
   onUnpublishChapter?: (params: {
@@ -128,11 +154,19 @@ function readSavedWriteUiState(email?: string): {
   }
 }
 
+const WRITE_PAPER_MODE_KEY = 'noctabooks_write_paper_mode_v1';
+
 export const WriteView: React.FC<WriteViewProps> = ({
   project,
+  authorId = '',
   authorName,
   authorEmail,
+  novels = [],
+  chapterReactions = {},
+  canAccessCreatorPanel = false,
+  onOpenReader,
   onUpdateProject,
+  onUpdateNovelCover,
   onPublishChapter,
   onUnpublishChapter,
   onDeleteChapter,
@@ -142,6 +176,16 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [subTab, setSubTab] = useState<WriteSubTab>(
     () => readSavedWriteUiState(authorEmail).subTab ?? 'editor',
   );
+  const [paperMode, setPaperMode] = useState<'blanca' | 'nocturna'>(() => {
+    if (typeof window === 'undefined') return 'blanca';
+    try {
+      const saved = window.localStorage.getItem(WRITE_PAPER_MODE_KEY);
+      return saved === 'nocturna' ? 'nocturna' : 'blanca';
+    } catch {
+      return 'blanca';
+    }
+  });
+  const [showCoverEditor, setShowCoverEditor] = useState(false);
   const [showStudioTools, setShowStudioTools] = useState(false);
   const [showMobileChapters, setShowMobileChapters] = useState(false);
   const [showChapterOptions, setShowChapterOptions] = useState(false);
@@ -176,9 +220,39 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [showImportModal, setShowImportModal] = useState(false);
   const [importCopyrightConfirmed, setImportCopyrightConfirmed] = useState(false);
   const [publishCopyrightConfirmed, setPublishCopyrightConfirmed] = useState(false);
+  const [selectedStatsTarget, setSelectedStatsTarget] = useState<string>('current_project');
 
   const activeChapter =
     project.chapters.find((c) => c.id === activeChapterId) ?? project.chapters[0];
+
+  const myPublishedNovels = useMemo(() => {
+    const cleanName = authorName.trim().toLowerCase();
+    const cleanEmail = authorEmail.trim().toLowerCase();
+    return novels.filter((n) => {
+      if (canAccessCreatorPanel) return true;
+      return (
+        (Boolean(authorId) && n.authorId === authorId) ||
+        (Boolean(cleanName) && n.authorName.trim().toLowerCase() === cleanName) ||
+        (Boolean(cleanEmail) &&
+          Boolean(n.coAuthorEmail) &&
+          n.coAuthorEmail!.trim().toLowerCase() === cleanEmail)
+      );
+    });
+  }, [authorEmail, authorId, authorName, canAccessCreatorPanel, novels]);
+
+  const matchedPublishedNovel = useMemo(() => {
+    const cleanTitle = project.title.trim().toLowerCase();
+    return myPublishedNovels.find((n) => n.title.trim().toLowerCase() === cleanTitle);
+  }, [myPublishedNovels, project.title]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(WRITE_PAPER_MODE_KEY, paperMode);
+    } catch {
+      // ignore
+    }
+  }, [paperMode]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -223,6 +297,59 @@ export const WriteView: React.FC<WriteViewProps> = ({
       todayWordsWritten: project.todayWordsWritten + delta,
       chapters: updatedChapters,
     });
+  };
+
+  const handleDownloadBackupTxt = () => {
+    const cleanTitle = (project.title || 'Borrador_Noctabooks').trim();
+    const safeFilenameBase = cleanTitle
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'Borrador_Noctabooks';
+    const dateStamp = new Date().toISOString().slice(0, 10);
+
+    const chaptersBlock =
+      project.chapters.length > 0
+        ? project.chapters
+            .map((ch, idx) => {
+              const header = `============================================================\nCAPÍTULO ${ch.number || idx + 1}: ${ch.title}\nEstado: ${ch.isPublished ? 'Publicado' : 'Borrador privado'} · Último guardado: ${ch.updatedAt}\n============================================================`;
+              const soundtrackLine = ch.soundtrack?.trim()
+                ? `\n[Banda sonora sugerida: ${ch.soundtrack.trim()}]\n`
+                : '';
+              return `${header}${soundtrackLine}\n\n${ch.content || '(Capítulo sin texto)'}`;
+            })
+            .join('\n\n\n')
+        : '(Sin capítulos redactados todavía)';
+
+    const backupContent = [
+      `NOCTABOOKS — COPIA DE RESPALDO DE BORRADORES`,
+      `Obra: ${cleanTitle}`,
+      `Autor/a: ${authorName || 'Autor/a Noctabooks'}`,
+      `Categoría: ${project.category}`,
+      `Fecha de respaldo: ${new Date().toLocaleString('es-AR')}`,
+      `Total de capítulos: ${project.chapters.length}`,
+      ``,
+      chaptersBlock,
+      ``,
+    ].join('\n');
+
+    const blob = new Blob([`\uFEFF${backupContent}`], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${safeFilenameBase}_respaldo_${dateStamp}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+    const msg = `Copia de respaldo descargada (${project.chapters.length} ${project.chapters.length === 1 ? 'capítulo' : 'capítulos'}) en formato .txt.`;
+    setQuickPublishFeedback({ type: 'ok', text: msg });
+    window.setTimeout(() => {
+      setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+    }, 4500);
   };
 
   const handleImportBook = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -341,6 +468,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
         coAuthorName: project.coAuthorName?.trim() || undefined,
         coAuthorEmail: project.coAuthorEmail?.trim() || undefined,
         sourceChapterId: activeChapter.id,
+        coverUrl: project.coverUrl,
       });
       onUpdateProject({
         ...project,
@@ -383,7 +511,6 @@ export const WriteView: React.FC<WriteViewProps> = ({
     { id: 'escaleta', label: 'Escaleta', icon: Layers },
     { id: 'universo', label: 'Universo / Glosario', icon: Eye },
     { id: 'versiones', label: 'Historial de Versiones', icon: History },
-    { id: 'estadisticas', label: 'Estadísticas', icon: BarChart3 },
     { id: 'beta', label: 'Lectores Beta', icon: Users },
   ];
   const activeStudioTab = studioTabs.find((t) => t.id === subTab);
@@ -424,6 +551,23 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
           <button
             type="button"
+            onClick={() => setShowCoverEditor(true)}
+            className="flex items-center gap-2 rounded-lg border border-[#D4AF37]/60 bg-[#0B090A] px-3 py-2 text-xs font-medium text-[#FAF3E0] hover:border-[#D4AF37] hover:bg-[#1E0F14] min-h-[40px] whitespace-nowrap"
+          >
+            {project.coverUrl ? (
+              <img
+                src={resolveSafeCoverUrl(project.coverUrl, project.title, authorName, project.category)}
+                alt="Portada"
+                className="w-5 h-7 rounded-sm object-cover border border-[#D4AF37]/50 shrink-0"
+              />
+            ) : (
+              <ImagePlus className="w-4 h-4 text-[#D4AF37]" />
+            )}
+            <span>Editar Portada / Subir Foto</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setImportCopyrightConfirmed(false);
               setShowImportModal(true);
@@ -460,6 +604,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
               { id: 'editor' as const, label: 'Editor', icon: Sparkles },
               { id: 'detalles' as const, label: 'Detalles y Tropes', icon: Tag },
               { id: 'estreno' as const, label: 'Publicar / Estreno', icon: CalendarClock },
+              { id: 'estadisticas' as const, label: 'Estadísticas', icon: BarChart3 },
             ].map((tab) => {
               const Icon = tab.icon;
               const active = subTab === tab.id;
@@ -609,199 +754,273 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
           <div className={distractionFree ? 'max-w-3xl mx-auto w-full space-y-4' : 'lg:col-span-9 space-y-4'}>
             {activeChapter ? (
-              <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 sm:p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#251116] pb-3">
-                <input
-                  type="text"
-                  value={activeChapter.title}
-                  onChange={(e) => {
-                    onUpdateProject({
-                      ...project,
-                      chapters: project.chapters.map((c) =>
-                        c.id === activeChapter.id ? { ...c, title: e.target.value } : c,
-                      ),
-                    });
-                  }}
-                  className="font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6] bg-transparent flex-1 min-w-[200px] focus:outline-none"
-                />
-                <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono-tabular text-[#D4AF37]">
-                  <span>{currentWordCount} palabras</span>
-                  <span className="text-[#9C8D80] hidden sm:inline">· Guardado {activeChapter.updatedAt}</span>
-                  <button
-                    type="button"
-                    aria-expanded={showChapterOptions}
-                    onClick={() => setShowChapterOptions((prev) => !prev)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-sans text-xs font-medium transition-colors whitespace-nowrap ${
-                      showChapterOptions
-                        ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
-                        : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/40 hover:text-[#F5EFE6]'
-                    }`}
-                  >
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    <span>Opciones del capítulo</span>
-                    {showChapterOptions ? (
-                      <ChevronUp className="w-3.5 h-3.5 text-[#D4AF37]" />
-                    ) : (
-                      <ChevronDown className="w-3.5 h-3.5 text-[#9C8D80]" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={moderating}
-                    onClick={() => handleModerateAndPublish('now', { skipCheckboxCheck: true })}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-xs font-semibold transition-colors whitespace-nowrap shadow-sm ${
-                      activeChapter.isPublished
-                        ? 'border border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37] hover:bg-[#D4AF37]/25'
-                        : 'bg-[#D4AF37] text-[#0B090A] hover:bg-[#E0BE4C]'
-                    } disabled:opacity-50`}
-                    title={
-                      activeChapter.isPublished
-                        ? 'Capítulo publicado en el catálogo · Clic para actualizar cambios'
-                        : 'Publicar este capítulo al instante en el catálogo'
-                    }
-                  >
-                    {activeChapter.isPublished ? (
-                      <span>✓ Publicado</span>
-                    ) : (
-                      <>
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Publicar capítulo</span>
-                      </>
-                    )}
-                  </button>
-                  {activeChapter.isPublished && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onUnpublishChapter) {
-                          onUnpublishChapter({
-                            novelTitle: project.title,
-                            chapterId: activeChapter.id,
-                            chapterTitle: activeChapter.title,
-                          });
-                        } else {
-                          onUpdateProject({
-                            ...project,
-                            chapters: project.chapters.map((c) =>
-                              c.id === activeChapter.id ? { ...c, isPublished: false } : c,
-                            ),
-                          });
+              <div className="space-y-4">
+                {/* Barra superior de acciones del capítulo en borgoña y dorado */}
+                <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-mono-tabular text-[#D4AF37]">
+                      <span>{currentWordCount} palabras</span>
+                      <span className="text-[#9C8D80]">· Autoguardado {activeChapter.updatedAt}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/* Botón discreto para alternar Hoja Blanca / Hoja Nocturna */}
+                      <div
+                        role="group"
+                        aria-label="Modo de hoja del editor"
+                        className="inline-flex items-center rounded-lg border border-[#3B161E] bg-[#0B090A] p-0.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setPaperMode('blanca')}
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            paperMode === 'blanca'
+                              ? 'bg-[#FFFFFF] text-[#1A1A1A] font-semibold shadow-sm'
+                              : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                          }`}
+                          title="Escribir sobre hoja blanca limpia estilo documento"
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>Hoja Blanca</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPaperMode('nocturna')}
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            paperMode === 'nocturna'
+                              ? 'bg-[#5C1624] text-[#FAF3E0] font-semibold'
+                              : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                          }`}
+                          title="Escribir en modo nocturno oscuro"
+                        >
+                          <Moon className="w-3 h-3 text-[#D4AF37]" />
+                          <span>Hoja Nocturna</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleDownloadBackupTxt}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
+                        title="Descargar copia de todos tus borradores en archivo .txt"
+                      >
+                        <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Descargar copia (.txt / respaldo)</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-expanded={showChapterOptions}
+                        onClick={() => setShowChapterOptions((prev) => !prev)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-sans text-xs font-medium transition-colors whitespace-nowrap ${
+                          showChapterOptions
+                            ? 'border-[#D4AF37] bg-[#5C1624] text-[#F5EFE6]'
+                            : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/40 hover:text-[#F5EFE6]'
+                        }`}
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Opciones del capítulo</span>
+                        {showChapterOptions ? (
+                          <ChevronUp className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 text-[#9C8D80]" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={moderating}
+                        onClick={() => handleModerateAndPublish('now', { skipCheckboxCheck: true })}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-xs font-semibold transition-colors whitespace-nowrap shadow-sm ${
+                          activeChapter.isPublished
+                            ? 'border border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37] hover:bg-[#D4AF37]/25'
+                            : 'bg-[#D4AF37] text-[#0B090A] hover:bg-[#E0BE4C]'
+                        } disabled:opacity-50`}
+                        title={
+                          activeChapter.isPublished
+                            ? 'Capítulo publicado en el catálogo · Clic para actualizar cambios'
+                            : 'Publicar este capítulo al instante en el catálogo'
                         }
-                        const msg = `"${activeChapter.title}" pasó a borrador privado y se ocultó del catálogo público.`;
-                        setQuickPublishFeedback({ type: 'ok', text: msg });
-                        window.setTimeout(() => {
-                          setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
-                        }, 4500);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
-                      title="Ocultar del catálogo público y conservar en borradores"
-                    >
-                      <EyeOff className="w-3.5 h-3.5 text-[#D4AF37]" />
-                      <span>Pasar a borrador / Ocultar</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setChapterPendingDelete({
-                        id: activeChapter.id,
-                        title: activeChapter.title,
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#6E1B2B] bg-[#2D0D14] px-2.5 py-1.5 font-sans text-xs font-medium text-red-200 hover:bg-[#5C1624] hover:border-red-400/50 transition-colors whitespace-nowrap"
-                    title="Eliminar este capítulo"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Eliminar</span>
-                  </button>
-                </div>
-              </div>
-
-              {quickPublishFeedback && (
-                <div
-                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
-                    quickPublishFeedback.type === 'ok'
-                      ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
-                      : 'border-red-500/40 bg-red-950/40 text-red-200'
-                  }`}
-                >
-                  {quickPublishFeedback.text}
-                </div>
-              )}
-
-              {/* Banda sonora sugerida & Separador dorado de escenas (desplegable) */}
-              {showChapterOptions && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5">
-                  <div>
-                    <label className="flex items-center gap-1.5 text-[11px] text-[#D4AF37] mb-1.5 font-medium">
-                      <Music2 className="w-3.5 h-3.5" />
-                      <span>Banda sonora sugerida del capítulo</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={activeChapter.soundtrack ?? ''}
-                      onChange={(e) =>
-                        onUpdateProject({
-                          ...project,
-                          chapters: project.chapters.map((c) =>
-                            c.id === activeChapter.id ? { ...c, soundtrack: e.target.value } : c,
-                          ),
-                        })
-                      }
-                      placeholder="Ej. Agnes Obel — Familiar (Piano oscuro)"
-                      className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[11px] text-[#D4AF37] font-medium">
-                        Separador dorado de escenas
-                      </span>
+                      >
+                        {activeChapter.isPublished ? (
+                          <span>✓ Publicado</span>
+                        ) : (
+                          <>
+                            <Send className="w-3.5 h-3.5" />
+                            <span>Publicar capítulo</span>
+                          </>
+                        )}
+                      </button>
+                      {activeChapter.isPublished && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onUnpublishChapter) {
+                              onUnpublishChapter({
+                                novelTitle: project.title,
+                                chapterId: activeChapter.id,
+                                chapterTitle: activeChapter.title,
+                              });
+                            } else {
+                              onUpdateProject({
+                                ...project,
+                                chapters: project.chapters.map((c) =>
+                                  c.id === activeChapter.id ? { ...c, isPublished: false } : c,
+                                ),
+                              });
+                            }
+                            const msg = `"${activeChapter.title}" pasó a borrador privado y se ocultó del catálogo público.`;
+                            setQuickPublishFeedback({ type: 'ok', text: msg });
+                            window.setTimeout(() => {
+                              setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+                            }, 4500);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
+                          title="Ocultar del catálogo público y conservar en borradores"
+                        >
+                          <EyeOff className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          <span>Pasar a borrador / Ocultar</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
-                          handleEditorChange(
-                            `${activeChapter.content.trimEnd()}\n\n***\n\n`,
-                          )
+                          setChapterPendingDelete({
+                            id: activeChapter.id,
+                            title: activeChapter.title,
+                          })
                         }
-                        className="text-[11px] text-[#D4AF37] hover:underline font-medium"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#6E1B2B] bg-[#2D0D14] px-2.5 py-1.5 font-sans text-xs font-medium text-red-200 hover:bg-[#5C1624] hover:border-red-400/50 transition-colors whitespace-nowrap"
+                        title="Eliminar este capítulo"
                       >
-                        + Insertar corte (***)
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Eliminar</span>
                       </button>
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {SCENE_DIVIDERS.map((div) => {
-                        const active = (project.sceneDivider || 'luna') === div.id;
-                        return (
-                          <button
-                            key={div.id}
-                            type="button"
-                            onClick={() => onUpdateProject({ ...project, sceneDivider: div.id })}
-                            className={`rounded-lg border py-1.5 px-2 text-xs flex items-center justify-center gap-1 transition-colors ${
-                              active
-                                ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37] font-semibold'
-                                : 'border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/40'
-                            }`}
-                          >
-                            <span>{div.symbol}</span>
-                            <span className="hidden sm:inline">{div.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
-                </div>
-              )}
 
-              <textarea
-                rows={distractionFree ? 20 : 15}
-                value={activeChapter.content}
-                onChange={(e) => handleEditorChange(e.target.value)}
-                placeholder="Comenzá a escribir aquí... Cada palabra se guarda automáticamente en tu dispositivo. Usá *** en una línea aparte para insertar tu separador dorado."
-                className="w-full bg-transparent font-editorial text-base sm:text-lg leading-relaxed text-[#F5EFE6] placeholder-[#6E625B] focus:outline-none resize-y"
-              />
-            </div>
+                  {quickPublishFeedback && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                        quickPublishFeedback.type === 'ok'
+                          ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                          : 'border-red-500/40 bg-red-950/40 text-red-200'
+                      }`}
+                    >
+                      {quickPublishFeedback.text}
+                    </div>
+                  )}
+
+                  {/* Banda sonora sugerida & Separador dorado de escenas (desplegable) */}
+                  {showChapterOptions && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5">
+                      <div>
+                        <label className="flex items-center gap-1.5 text-[11px] text-[#D4AF37] mb-1.5 font-medium">
+                          <Music2 className="w-3.5 h-3.5" />
+                          <span>Banda sonora sugerida del capítulo</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={activeChapter.soundtrack ?? ''}
+                          onChange={(e) =>
+                            onUpdateProject({
+                              ...project,
+                              chapters: project.chapters.map((c) =>
+                                c.id === activeChapter.id ? { ...c, soundtrack: e.target.value } : c,
+                              ),
+                            })
+                          }
+                          placeholder="Ej. Agnes Obel — Familiar (Piano oscuro)"
+                          className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] text-[#D4AF37] font-medium">
+                            Separador dorado de escenas
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleEditorChange(
+                                `${activeChapter.content.trimEnd()}\n\n***\n\n`,
+                              )
+                            }
+                            className="text-[11px] text-[#D4AF37] hover:underline font-medium"
+                          >
+                            + Insertar corte (***)
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {SCENE_DIVIDERS.map((div) => {
+                            const active = (project.sceneDivider || 'luna') === div.id;
+                            return (
+                              <button
+                                key={div.id}
+                                type="button"
+                                onClick={() => onUpdateProject({ ...project, sceneDivider: div.id })}
+                                className={`rounded-lg border py-1.5 px-2 text-xs flex items-center justify-center gap-1 transition-colors ${
+                                  active
+                                    ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37] font-semibold'
+                                    : 'border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/40'
+                                }`}
+                              >
+                                <span>{div.symbol}</span>
+                                <span className="hidden sm:inline">{div.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Hoja de escritura limpia estilo documento (Hoja Blanca por defecto / Hoja Nocturna) */}
+                <div
+                  className={`mx-auto max-w-3xl rounded-xl border px-5 py-6 sm:px-12 sm:py-10 transition-colors ${
+                    paperMode === 'blanca'
+                      ? 'write-paper-sheet-white bg-[#FFFFFF] text-[#1A1A1A] border-[#E5E0D8] shadow-[0_12px_36px_rgba(0,0,0,0.42)]'
+                      : 'border-[#3B161E] bg-[#140F11] text-[#F5EFE6] shadow-xl'
+                  }`}
+                >
+                  <div
+                    className={`pb-4 mb-5 border-b ${
+                      paperMode === 'blanca' ? 'border-[#ECE7DF]' : 'border-[#251116]'
+                    }`}
+                  >
+                    <input
+                      type="text"
+                      value={activeChapter.title}
+                      onChange={(e) => {
+                        onUpdateProject({
+                          ...project,
+                          chapters: project.chapters.map((c) =>
+                            c.id === activeChapter.id ? { ...c, title: e.target.value } : c,
+                          ),
+                        });
+                      }}
+                      placeholder="Título del capítulo..."
+                      className={`w-full font-display text-2xl sm:text-3xl font-semibold bg-transparent focus:outline-none ${
+                        paperMode === 'blanca'
+                          ? 'text-[#1A1A1A] placeholder-[#7A726B]'
+                          : 'text-[#F5EFE6] placeholder-[#6E625B]'
+                      }`}
+                    />
+                  </div>
+
+                  <textarea
+                    rows={distractionFree ? 22 : 18}
+                    value={activeChapter.content}
+                    onChange={(e) => handleEditorChange(e.target.value)}
+                    placeholder="Comenzá a escribir aquí... Cada palabra se guarda automáticamente en tu dispositivo. Usá *** en una línea aparte para insertar tu separador dorado."
+                    className={`w-full bg-transparent font-editorial text-base sm:text-[17px] leading-[1.85] focus:outline-none resize-y min-h-[420px] ${
+                      paperMode === 'blanca'
+                        ? 'text-[#1A1A1A] placeholder-[#7A726B]'
+                        : 'text-[#F5EFE6] placeholder-[#6E625B]'
+                    }`}
+                  />
+                </div>
+              </div>
             ) : (
               <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-8 text-center space-y-4">
                 {quickPublishFeedback && (
@@ -1242,38 +1461,60 @@ export const WriteView: React.FC<WriteViewProps> = ({
         </div>
       )}
 
-      {subTab === 'estadisticas' && (
-        <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] overflow-x-auto">
-          <table className="w-full min-w-[640px] text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[#3B161E] bg-[#190D11] text-xs text-[#C9BFAF]">
-                <th className="py-3.5 px-4">Capítulo</th>
-                <th className="py-3.5 px-4">Palabras</th>
-                <th className="py-3.5 px-4">Tiempo est.</th>
-                <th className="py-3.5 px-4">Lecturas</th>
-                <th className="py-3.5 px-4">Subrayados</th>
-                <th className="py-3.5 px-4">Comentarios</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#251116] text-sm font-mono-tabular">
-              {project.chapters.map((ch) => {
-                const words = ch.content.trim().split(/\s+/).filter(Boolean).length;
-                const mins = Math.max(1, Math.round(words / 200));
-                return (
-                  <tr key={ch.id}>
-                    <td className="py-3.5 px-4 font-sans text-[#F5EFE6]">{ch.title}</td>
-                    <td className="py-3.5 px-4 text-[#C9BFAF]">{words}</td>
-                    <td className="py-3.5 px-4 text-[#C9BFAF]">{mins} min</td>
-                    <td className="py-3.5 px-4 text-[#D4AF37]">{ch.reads}</td>
-                    <td className="py-3.5 px-4 text-[#F5EFE6]">{ch.highlightsCount}</td>
-                    <td className="py-3.5 px-4 text-[#F5EFE6]">{ch.commentsCount}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {subTab === 'estadisticas' && (() => {
+        const selectedNovel =
+          selectedStatsTarget !== 'current_project'
+            ? myPublishedNovels.find((n) => n.id === selectedStatsTarget)
+            : undefined;
+        const statsSummary = selectedNovel
+          ? computeNovelStatsSummary(selectedNovel, chapterReactions)
+          : computeWritingProjectStatsSummary(project, matchedPublishedNovel, chapterReactions);
+        const displayTitle = selectedNovel ? selectedNovel.title : project.title;
+        const displayAuthor = selectedNovel ? selectedNovel.authorName : authorName;
+        const displayCategory = selectedNovel ? selectedNovel.category : project.category;
+        const targetNovelForOpen = selectedNovel ?? matchedPublishedNovel;
+
+        return (
+          <div className="space-y-4">
+            {myPublishedNovels.length > 0 && (
+              <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-[#C9BFAF]">
+                  Seleccioná la obra que querés analizar en tiempo real:
+                </span>
+                <select
+                  value={selectedNovel ? selectedNovel.id : 'current_project'}
+                  onChange={(e) => setSelectedStatsTarget(e.target.value)}
+                  className="rounded-lg border border-[#5C1624] bg-[#0B090A] px-3 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                >
+                  <option value="current_project">
+                    Proyecto actual: {project.title}
+                  </option>
+                  {myPublishedNovels
+                    .filter((n) => n.id !== matchedPublishedNovel?.id)
+                    .map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {n.title} ({n.chapters.length} cap.)
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            <ChapterStatsPanel
+              novelTitle={displayTitle}
+              authorName={displayAuthor}
+              category={displayCategory}
+              summary={statsSummary}
+              isPublishedNovel={Boolean(targetNovelForOpen)}
+              onOpenReaderChapter={
+                targetNovelForOpen && onOpenReader
+                  ? (chIdx) => onOpenReader(targetNovelForOpen.id, chIdx)
+                  : undefined
+              }
+            />
+          </div>
+        );
+      })()}
 
       {subTab === 'beta' && (
         <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-6 space-y-5">
@@ -1527,6 +1768,37 @@ export const WriteView: React.FC<WriteViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showCoverEditor && (
+        <CoverEditorModal
+          initialTitle={project.title}
+          initialAuthorName={authorName}
+          initialCoverUrl={project.coverUrl}
+          category={project.category}
+          onClose={() => setShowCoverEditor(false)}
+          onSaveCover={(coverUrl, meta) => {
+            if (onUpdateNovelCover) {
+              onUpdateNovelCover({
+                novelTitle: project.title,
+                coverUrl,
+                title: meta.title,
+                authorName: meta.authorName,
+              });
+            } else {
+              onUpdateProject({
+                ...project,
+                coverUrl,
+                title: meta.title || project.title,
+              });
+            }
+            const msg = 'Portada guardada y actualizada en tu proyecto, Inicio, Mi Biblioteca y Perfil.';
+            setQuickPublishFeedback({ type: 'ok', text: msg });
+            window.setTimeout(() => {
+              setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
+            }, 4500);
+          }}
+        />
       )}
     </div>
   );

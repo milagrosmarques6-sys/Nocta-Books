@@ -61,6 +61,7 @@ interface QuoteCardEditorModalProps {
   initialDraft: QuoteCardDraftInput;
   onClose: () => void;
   onSaveCard: (card: SavedQuoteCard) => void;
+  onCardSharedOrSaved?: () => void;
 }
 
 interface EditorSnapshot {
@@ -92,7 +93,14 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   initialDraft,
   onClose,
   onSaveCard,
+  onCardSharedOrSaved,
 }) => {
+  const countedMetricRef = useRef(false);
+  const notifyMetricOnce = () => {
+    if (countedMetricRef.current) return;
+    countedMetricRef.current = true;
+    onCardSharedOrSaved?.();
+  };
   const [quoteText, setQuoteText] = useState(initialDraft.quoteText);
   const [design, setDesign] = useState<QuoteCardDesignConfig>(
     initialDraft.design
@@ -423,6 +431,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       const canvas = await renderExportCanvas();
       if (!canvas) throw new Error('No se pudo preparar el lienzo de exportación.');
       triggerCanvasDownload(canvas, ext);
+      notifyMetricOnce();
       setFeedbackMsg(`Tarjeta descargada en ${ext.toUpperCase()} (${dims.width * dims.exportScale}×${dims.height * dims.exportScale}px).`);
     } catch {
       setFeedbackMsg('No se pudo generar la imagen. Intentá nuevamente.');
@@ -458,9 +467,11 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
           title: `${initialDraft.novelTitle} — ${initialDraft.authorName}`,
           text: buildShareCaption(),
         });
+        notifyMetricOnce();
         setFeedbackMsg('Tarjeta lista y compartida desde tu dispositivo.');
       } else {
         triggerCanvasDownload(canvas, 'png');
+        notifyMetricOnce();
         setFeedbackMsg(
           mode === 'whatsapp'
             ? 'Tarjeta descargada en PNG. Subila a tu Estado de WhatsApp o Historia, o tocá "Abrir WhatsApp" para enviar la cita.'
@@ -474,6 +485,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
         try {
           const fallbackCanvas = await renderFallbackQuoteCanvas();
           triggerCanvasDownload(fallbackCanvas, 'png');
+          notifyMetricOnce();
           setFeedbackMsg(
             'Tarjeta descargada en PNG para compartir en WhatsApp, Instagram Stories u otras apps.',
           );
@@ -491,6 +503,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   const handleCopyCaption = async () => {
     try {
       await navigator.clipboard.writeText(buildShareCaption());
+      notifyMetricOnce();
       setCopiedCaption(true);
       setTimeout(() => setCopiedCaption(false), 2000);
       setFeedbackMsg('Cita con atribución copiada al portapapeles.');
@@ -514,6 +527,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       updatedAt: now,
     };
     onSaveCard(card);
+    notifyMetricOnce();
     setSavedConfirmed(true);
     setFeedbackMsg('Tarjeta guardada en «Mis Tarjetas» dentro de Mi Biblioteca.');
   };

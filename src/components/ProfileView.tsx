@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BarChart3,
   Bell,
   BellRing,
   BookOpen,
@@ -17,6 +18,7 @@ import {
   Gift,
   GitFork,
   History,
+  ImagePlus,
   KeyRound,
   LifeBuoy,
   Lock,
@@ -35,9 +37,11 @@ import {
   Trash2,
   Trophy,
   Users,
+  X,
 } from 'lucide-react';
 import { generateReferralCode } from '../data/seedData';
 import type {
+  ChapterReactionsMap,
   FanClubPost,
   LibraryEntry,
   NotificationPreferences,
@@ -64,8 +68,11 @@ import {
   moderateCommentText,
 } from '../utils/commentModeration';
 import { AnnualReadingSummary } from './AnnualReadingSummary';
+import { ChapterStatsPanel } from './ChapterStatsPanel';
+import { CoverEditorModal } from './CoverEditorModal';
 import { PushPermissionHelpCard } from './PushPermissionHelpCard';
 import { ThemeAccessibilitySelector } from './ThemeAccessibilitySelector';
+import { computeNovelStatsSummary } from '../utils/chapterStats';
 import { type AppThemeId, normalizeAppTheme } from '../utils/appTheme';
 import {
   evaluateAchievements,
@@ -79,11 +86,19 @@ interface ProfileViewProps {
   readingStreak: ReadingStreakState;
   library: LibraryEntry[];
   publishedNovels: Novel[];
+  chapterReactions?: ChapterReactionsMap;
   schedule: ScheduledRelease[];
   fanClubPosts: FanClubPost[];
   onUpdateUser: (updated: UserAccount) => void;
   onOpenReader: (novelId: string, chapterIndex?: number) => void;
   onOpenCharacterStudio: (novelId: string) => void;
+  onUpdateNovelCover?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    coverUrl: string;
+    title?: string;
+    authorName?: string;
+  }) => void;
   onUnpublishChapter?: (params: {
     novelId?: string;
     novelTitle?: string;
@@ -116,11 +131,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   readingStreak,
   library,
   publishedNovels,
+  chapterReactions = {},
   schedule,
   fanClubPosts,
   onUpdateUser,
   onOpenReader,
   onOpenCharacterStudio,
+  onUpdateNovelCover,
   onUnpublishChapter,
   onDeleteChapter,
   onAddFanClubPost,
@@ -141,6 +158,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [confirmingStatsReset, setConfirmingStatsReset] = useState(false);
   const [statsResetMsg, setStatsResetMsg] = useState<string | null>(null);
   const [expandedNovelId, setExpandedNovelId] = useState<string | null>(null);
+  const [novelEditingCover, setNovelEditingCover] = useState<Novel | null>(null);
+  const [statsNovel, setStatsNovel] = useState<Novel | null>(null);
   const [chapterManageFeedback, setChapterManageFeedback] = useState<string | null>(null);
   const [profileChapterPendingDelete, setProfileChapterPendingDelete] = useState<{
     novelId: string;
@@ -871,15 +890,27 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-4 space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h4 className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
-                      {novel.title}
-                    </h4>
-                    <p className="text-xs text-[#C9BFAF]">
-                      {novel.category} · {novel.chapters.length}{' '}
-                      {novel.chapters.length === 1 ? 'capítulo' : 'capítulos'} ·{' '}
-                      {novel.characters.length} personajes
-                    </p>
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={resolveSafeCoverUrl(
+                        novel.coverUrl,
+                        novel.title,
+                        novel.authorName,
+                        novel.category,
+                      )}
+                      alt={novel.title}
+                      className="w-11 h-16 rounded-md object-cover border border-[#3B161E] shrink-0 bg-[#140F11]"
+                    />
+                    <div className="min-w-0">
+                      <h4 className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
+                        {novel.title}
+                      </h4>
+                      <p className="text-xs text-[#C9BFAF]">
+                        {novel.category} · {novel.chapters.length}{' '}
+                        {novel.chapters.length === 1 ? 'capítulo' : 'capítulos'} ·{' '}
+                        {novel.characters.length} personajes
+                      </p>
+                    </div>
                   </div>
                   <div className="flex flex-wrap gap-2 shrink-0">
                     <button
@@ -889,6 +920,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>Leer</span>
                     </button>
+                    {isOwnNovel && (
+                      <button
+                        type="button"
+                        onClick={() => setStatsNovel(novel)}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/55 bg-[#5C1624]/80 px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#5C1624] min-h-[36px]"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>Estadísticas</span>
+                      </button>
+                    )}
+                    {isOwnNovel && onUpdateNovelCover && (
+                      <button
+                        type="button"
+                        onClick={() => setNovelEditingCover(novel)}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/55 bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#FAF3E0] hover:border-[#D4AF37] hover:bg-[#1E0F14] min-h-[36px]"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Editar Portada / Subir Foto</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => onOpenCharacterStudio(novel.id)}
                       className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] min-h-[36px]"
@@ -1048,6 +1099,72 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Sí, eliminar</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {novelEditingCover && onUpdateNovelCover && (
+          <CoverEditorModal
+            initialTitle={novelEditingCover.title}
+            initialAuthorName={novelEditingCover.authorName}
+            initialCoverUrl={novelEditingCover.coverUrl}
+            category={novelEditingCover.category}
+            onClose={() => setNovelEditingCover(null)}
+            onSaveCover={(coverUrl, meta) => {
+              const target = novelEditingCover;
+              setNovelEditingCover(null);
+              onUpdateNovelCover({
+                novelId: target.id,
+                novelTitle: target.title,
+                coverUrl,
+                title: meta.title,
+                authorName: meta.authorName,
+              });
+              const msg = `Portada de "${meta.title || target.title}" actualizada al instante en Inicio, Mi Biblioteca y Perfil.`;
+              setChapterManageFeedback(msg);
+              window.setTimeout(() => {
+                setChapterManageFeedback((prev) => (prev === msg ? null : prev));
+              }, 4500);
+            }}
+          />
+        )}
+
+        {statsNovel && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Estadísticas de ${statsNovel.title}`}
+            className="fixed inset-0 z-[88] flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-5 overflow-y-auto"
+          >
+            <div className="w-full max-w-4xl rounded-2xl border border-[#D4AF37]/45 bg-[#0B090A] text-[#F5EFE6] shadow-2xl overflow-hidden my-auto">
+              <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#3B161E] bg-[#140F11]">
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-[#D4AF37]">
+                  <BarChart3 className="w-4 h-4" />
+                  <span>Panel Privado de Estadísticas</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStatsNovel(null)}
+                  className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#F5EFE6]"
+                  aria-label="Cerrar estadísticas"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6 max-h-[82vh] overflow-y-auto">
+                <ChapterStatsPanel
+                  novelTitle={statsNovel.title}
+                  authorName={statsNovel.authorName}
+                  category={statsNovel.category}
+                  summary={computeNovelStatsSummary(statsNovel, chapterReactions)}
+                  isPublishedNovel
+                  onOpenReaderChapter={(chIdx) => {
+                    const id = statsNovel.id;
+                    setStatsNovel(null);
+                    onOpenReader(id, chIdx);
+                  }}
+                />
               </div>
             </div>
           </div>
