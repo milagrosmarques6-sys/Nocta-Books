@@ -43,6 +43,7 @@ import type {
   WritingProject,
 } from '../types';
 import { parseManuscriptFile } from '../utils/fileParser';
+import { moderateManuscriptLocally } from '../utils/publishModeration';
 
 interface WriteViewProps {
   project: WritingProject;
@@ -61,6 +62,7 @@ interface WriteViewProps {
       triggerWarnings?: string[];
       coAuthorName?: string;
       coAuthorEmail?: string;
+      sourceChapterId?: string;
     },
   ) => void;
   onScheduleRelease: (release: ScheduledRelease) => void;
@@ -142,6 +144,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [publishDate, setPublishDate] = useState('2026-12-01T21:00');
   const [moderating, setModerating] = useState(false);
   const [moderationMessage, setModerationMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [quickPublishFeedback, setQuickPublishFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   // Scene & Glossary inputs
   const [newSceneTitle, setNewSceneTitle] = useState('');
@@ -275,82 +278,88 @@ export const WriteView: React.FC<WriteViewProps> = ({
     });
   };
 
-  const handleModerateAndPublish = async (mode: 'now' | 'schedule') => {
+  const handleModerateAndPublish = (
+    mode: 'now' | 'schedule',
+    options?: { skipCheckboxCheck?: boolean },
+  ) => {
     if (!activeChapter) return;
-    if (!publishCopyrightConfirmed) {
+    if (!options?.skipCheckboxCheck && !publishCopyrightConfirmed) {
       setModerationMessage({
         type: 'error',
         text: 'Debés confirmar la declaración de autoría original y anti-plagio antes de publicar o programar.',
       });
       return;
     }
+
     setModerating(true);
     setModerationMessage(null);
+    setQuickPublishFeedback(null);
 
-    try {
-      const res = await fetch('/api/moderate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: `${project.title} — ${activeChapter.title}`,
-          text: activeChapter.content,
-          authorEmail,
-          declaredOriginality: true,
-        }),
-      });
-      const data = await res.json();
+    const check = moderateManuscriptLocally({
+      title: `${project.title} — ${activeChapter.title}`,
+      text: activeChapter.content,
+      declaredOriginality: true,
+    });
 
-      if (res.status === 403 && data.suspended) {
-        setModerationMessage({
-          type: 'error',
-          text: `Publicación bloqueada: ${data.reason}`,
-        });
-        onAccountSuspended(data.violatedLaw || 'Leyes de Noctabooks', data.reason);
-        return;
+    if (!check.allowed) {
+      const blockedMsg = check.suspended
+        ? `Publicación bloqueada: ${check.reason}`
+        : check.reason;
+      setModerationMessage({ type: 'error', text: blockedMsg });
+      setQuickPublishFeedback({ type: 'error', text: blockedMsg });
+      if (check.suspended) {
+        onAccountSuspended(check.violatedLaw || 'Leyes de Noctabooks', check.reason);
       }
-
-      if (!res.ok) {
-        setModerationMessage({
-          type: 'error',
-          text: data.error || 'No se pudo completar la verificación automática.',
-        });
-        return;
-      }
-
-      if (mode === 'now') {
-        onPublishChapter(project.title, activeChapter.title, activeChapter.content, project.category, {
-          soundtrack: activeChapter.soundtrack,
-          sceneDivider: project.sceneDivider || 'luna',
-          tropes: project.tropes ?? [],
-          triggerWarnings: project.triggerWarnings ?? [],
-          coAuthorName: project.coAuthorName?.trim() || undefined,
-          coAuthorEmail: project.coAuthorEmail?.trim() || undefined,
-        });
-        setModerationMessage({
-          type: 'ok',
-          text: 'Verificado por moderación automática y publicado en Noctabooks al instante.',
-        });
-      } else {
-        onScheduleRelease({
-          id: `sch_${Date.now()}`,
-          novelTitle: project.title,
-          chapterTitle: activeChapter.title,
-          scheduledFor: publishDate.replace('T', ' '),
-          status: 'Programado',
-        });
-        setModerationMessage({
-          type: 'ok',
-          text: `Estreno programado para el ${publishDate.replace('T', ' ')} y sincronizado en tu Cronograma.`,
-        });
-      }
-    } catch {
-      setModerationMessage({
-        type: 'error',
-        text: 'Se requiere conexión a internet para ejecutar la verificación automática previa a publicar.',
-      });
-    } finally {
       setModerating(false);
+      return;
     }
+
+    if (mode === 'now') {
+      const wasAlreadyPublished = Boolean(activeChapter.isPublished);
+      onPublishChapter(project.title, activeChapter.title, activeChapter.content, project.category, {
+        soundtrack: activeChapter.soundtrack,
+        sceneDivider: project.sceneDivider || 'luna',
+        tropes: project.tropes ?? [],
+        triggerWarnings: project.triggerWarnings ?? [],
+        coAuthorName: project.coAuthorName?.trim() || undefined,
+        coAuthorEmail: project.coAuthorEmail?.trim() || undefined,
+        sourceChapterId: activeChapter.id,
+      });
+      onUpdateProject({
+        ...project,
+        chapters: project.chapters.map((c) =>
+          c.id === activeChapter.id
+            ? {
+                ...c,
+                isPublished: true,
+                updatedAt: new Date().toLocaleString('es-ES'),
+              }
+            : c,
+        ),
+      });
+      const okMsg = wasAlreadyPublished
+        ? `"${activeChapter.title}" actualizado y publicado en el catálogo de Inicio y en tu perfil.`
+        : `"${activeChapter.title}" verificado y publicado al instante en el catálogo de Inicio y en tu perfil.`;
+      setModerationMessage({ type: 'ok', text: okMsg });
+      setQuickPublishFeedback({ type: 'ok', text: okMsg });
+      window.setTimeout(() => {
+        setQuickPublishFeedback((prev) => (prev?.text === okMsg ? null : prev));
+      }, 4500);
+    } else {
+      onScheduleRelease({
+        id: `sch_${Date.now()}`,
+        novelTitle: project.title,
+        chapterTitle: activeChapter.title,
+        scheduledFor: publishDate.replace('T', ' '),
+        status: 'Programado',
+      });
+      setModerationMessage({
+        type: 'ok',
+        text: `Estreno programado para el ${publishDate.replace('T', ' ')} y sincronizado en tu Cronograma.`,
+      });
+    }
+
+    setModerating(false);
   };
 
   const studioTabs: Array<{ id: WriteSubTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -569,8 +578,11 @@ export const WriteView: React.FC<WriteViewProps> = ({
                     }`}
                   >
                     <p className="font-medium truncate">{ch.title}</p>
-                    <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5">
-                      {ch.content.trim().split(/\s+/).filter(Boolean).length} palabras
+                    <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5 flex items-center justify-between gap-2">
+                      <span>{ch.content.trim().split(/\s+/).filter(Boolean).length} palabras</span>
+                      {ch.isPublished && (
+                        <span className="text-[#D4AF37] font-sans font-semibold">✓ Publicado</span>
+                      )}
                     </p>
                   </button>
                 ))}
@@ -615,8 +627,44 @@ export const WriteView: React.FC<WriteViewProps> = ({
                       <ChevronDown className="w-3.5 h-3.5 text-[#9C8D80]" />
                     )}
                   </button>
+                  <button
+                    type="button"
+                    disabled={moderating}
+                    onClick={() => handleModerateAndPublish('now', { skipCheckboxCheck: true })}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-sans text-xs font-semibold transition-colors whitespace-nowrap shadow-sm ${
+                      activeChapter.isPublished
+                        ? 'border border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37] hover:bg-[#D4AF37]/25'
+                        : 'bg-[#D4AF37] text-[#0B090A] hover:bg-[#E0BE4C]'
+                    } disabled:opacity-50`}
+                    title={
+                      activeChapter.isPublished
+                        ? 'Capítulo publicado en el catálogo · Clic para actualizar cambios'
+                        : 'Publicar este capítulo al instante en el catálogo'
+                    }
+                  >
+                    {activeChapter.isPublished ? (
+                      <span>✓ Publicado</span>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Publicar capítulo</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
+
+              {quickPublishFeedback && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                    quickPublishFeedback.type === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                      : 'border-red-500/40 bg-red-950/40 text-red-200'
+                  }`}
+                >
+                  {quickPublishFeedback.text}
+                </div>
+              )}
 
               {/* Banda sonora sugerida & Separador dorado de escenas (desplegable) */}
               {showChapterOptions && (

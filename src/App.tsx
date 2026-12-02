@@ -2294,20 +2294,66 @@ export default function App() {
       triggerWarnings?: string[];
       coAuthorName?: string;
       coAuthorEmail?: string;
+      sourceChapterId?: string;
     },
   ) => {
+    const cleanNovelTitle = novelTitle.trim() || 'Obra sin título';
+    const cleanChapterTitle = chapterTitle.trim() || 'Capítulo 1';
     const paragraphs = content
       .split(/\n{2,}/)
       .map((p) => p.trim())
       .filter(Boolean);
     const wordCount = content.trim().split(/\s+/).filter(Boolean).length;
+    const todayDate = new Date().toISOString().slice(0, 10);
 
     setNovels((prev) => {
-      const existing = prev.find((n) => n.title.toLowerCase() === novelTitle.toLowerCase());
+      const existing = prev.find(
+        (n) =>
+          n.title.trim().toLowerCase() === cleanNovelTitle.toLowerCase() &&
+          (n.authorId === user.id || n.authorName.toLowerCase() === user.name.toLowerCase()),
+      ) ?? prev.find((n) => n.title.trim().toLowerCase() === cleanNovelTitle.toLowerCase());
+
+      let nextNovels: Novel[];
       if (existing) {
-        const nextNum = existing.chapters.length + 1;
+        const matchedChapterIdx = existing.chapters.findIndex(
+          (ch) =>
+            (extras?.sourceChapterId && ch.id === extras.sourceChapterId) ||
+            ch.title.trim().toLowerCase() === cleanChapterTitle.toLowerCase(),
+        );
+        const nextChapters =
+          matchedChapterIdx >= 0
+            ? existing.chapters.map((ch, idx) =>
+                idx === matchedChapterIdx
+                  ? {
+                      ...ch,
+                      title: cleanChapterTitle,
+                      paragraphs: paragraphs.length > 0 ? paragraphs : [content],
+                      wordCount,
+                      soundtrack: extras?.soundtrack ?? ch.soundtrack,
+                      sceneDivider: extras?.sceneDivider ?? ch.sceneDivider,
+                    }
+                  : ch,
+              )
+            : [
+                ...existing.chapters,
+                {
+                  id: extras?.sourceChapterId || `ch_${Date.now()}`,
+                  number: existing.chapters.length + 1,
+                  title: cleanChapterTitle,
+                  paragraphs: paragraphs.length > 0 ? paragraphs : [content],
+                  publishedAt: todayDate,
+                  wordCount,
+                  reads: 1,
+                  soundtrack: extras?.soundtrack,
+                  sceneDivider: extras?.sceneDivider,
+                  comments: [],
+                },
+              ];
+
         const updatedNovel: Novel = {
           ...existing,
+          category,
+          isAdult: category === '+18' || category === 'Dark Romance',
           tropes: extras?.tropes && extras.tropes.length > 0 ? extras.tropes : existing.tropes,
           triggerWarnings:
             extras?.triggerWarnings && extras.triggerWarnings.length > 0
@@ -2316,76 +2362,70 @@ export default function App() {
           sceneDivider: extras?.sceneDivider ?? existing.sceneDivider,
           coAuthorName: extras?.coAuthorName ?? existing.coAuthorName,
           coAuthorEmail: extras?.coAuthorEmail ?? existing.coAuthorEmail,
-          chapters: [
-            ...existing.chapters,
-            {
-              id: `ch_${Date.now()}`,
-              number: nextNum,
-              title: chapterTitle,
-              paragraphs: paragraphs.length > 0 ? paragraphs : [content],
-              publishedAt: new Date().toISOString().slice(0, 10),
-              wordCount,
-              reads: 1,
-              soundtrack: extras?.soundtrack,
-              sceneDivider: extras?.sceneDivider,
-              comments: [],
-            },
-          ],
+          chapters: nextChapters,
         };
         saveDocToFirestore(
           COLLECTIONS.NOVELS,
           updatedNovel.id,
           updatedNovel as unknown as Record<string, unknown>,
         ).catch(() => {});
-        return prev.map((n) => (n.id === existing.id ? updatedNovel : n));
+        nextNovels = prev.map((n) => (n.id === existing.id ? updatedNovel : n));
+      } else {
+        const createdNovel: Novel = {
+          id: `novel_${Date.now()}`,
+          title: cleanNovelTitle,
+          authorId: user.id,
+          authorName: user.name,
+          authorIsFounder: user.isFounder,
+          coAuthorName: extras?.coAuthorName,
+          coAuthorEmail: extras?.coAuthorEmail,
+          category,
+          isAdult: category === '+18' || category === 'Dark Romance',
+          tropes: extras?.tropes ?? writingProject.tropes,
+          triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
+          sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider ?? 'luna',
+          synopsis: paragraphs[0]?.slice(0, 220) || 'Nueva obra estrenada en Noctabooks.',
+          coverUrl: getUnsplashBookCoverUrl(cleanNovelTitle, category),
+          rating: 5.0,
+          readsCount: 1,
+          publishedAt: todayDate,
+          chapters: [
+            {
+              id: extras?.sourceChapterId || `ch_${Date.now()}`,
+              number: 1,
+              title: cleanChapterTitle,
+              paragraphs: paragraphs.length > 0 ? paragraphs : [content],
+              publishedAt: todayDate,
+              wordCount,
+              reads: 1,
+              soundtrack: extras?.soundtrack,
+              sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider,
+              comments: [],
+            },
+          ],
+          characters: [],
+          relations: [],
+          glossary: writingProject.glossary.map((g) => ({
+            id: g.id,
+            term: g.term,
+            category: g.category,
+            definition: g.description,
+          })),
+        };
+        saveDocToFirestore(
+          COLLECTIONS.NOVELS,
+          createdNovel.id,
+          createdNovel as unknown as Record<string, unknown>,
+        ).catch(() => {});
+        nextNovels = [createdNovel, ...prev];
       }
-      const createdNovel: Novel = {
-        id: `novel_${Date.now()}`,
-        title: novelTitle,
-        authorId: user.id,
-        authorName: user.name,
-        authorIsFounder: user.isFounder,
-        coAuthorName: extras?.coAuthorName,
-        coAuthorEmail: extras?.coAuthorEmail,
-        category,
-        isAdult: category === '+18' || category === 'Dark Romance',
-        tropes: extras?.tropes ?? writingProject.tropes,
-        triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
-        sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider ?? 'luna',
-        synopsis: paragraphs[0]?.slice(0, 220) || 'Nueva obra estrenada en Noctabooks.',
-        coverUrl: getUnsplashBookCoverUrl(novelTitle, category),
-        rating: 5.0,
-        readsCount: 1,
-        publishedAt: new Date().toISOString().slice(0, 10),
-        chapters: [
-          {
-            id: `ch_${Date.now()}`,
-            number: 1,
-            title: chapterTitle,
-            paragraphs: paragraphs.length > 0 ? paragraphs : [content],
-            publishedAt: new Date().toISOString().slice(0, 10),
-            wordCount,
-            reads: 1,
-            soundtrack: extras?.soundtrack,
-            sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider,
-            comments: [],
-          },
-        ],
-        characters: [],
-        relations: [],
-        glossary: writingProject.glossary.map((g) => ({
-          id: g.id,
-          term: g.term,
-          category: g.category,
-          definition: g.description,
-        })),
-      };
-      saveDocToFirestore(
-        COLLECTIONS.NOVELS,
-        createdNovel.id,
-        createdNovel as unknown as Record<string, unknown>,
-      ).catch(() => {});
-      return [createdNovel, ...prev];
+
+      try {
+        window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+      } catch {
+        // ignore quota errors
+      }
+      return nextNovels;
     });
 
     pushNotification({

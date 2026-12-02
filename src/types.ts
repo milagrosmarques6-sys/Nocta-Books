@@ -393,6 +393,7 @@ export interface WritingProject {
     title: string;
     content: string;
     soundtrack?: string;
+    isPublished?: boolean;
     reads: number;
     highlightsCount: number;
     commentsCount: number;
