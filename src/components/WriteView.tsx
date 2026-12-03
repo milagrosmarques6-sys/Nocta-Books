@@ -61,6 +61,7 @@ import {
 } from '../utils/chapterStats';
 import {
   analyzeSpanishText,
+  applyAllSpellSuggestionsIteratively,
   applyLiveAutoPunctAndAccents,
   applySpellSuggestionsBatch,
   type SpellSuggestion,
@@ -454,6 +455,41 @@ export const WriteView: React.FC<WriteViewProps> = ({
       ? undefined
       : buildSpellBackupSnapshot(activeChapter);
 
+    handleEditorChange(nextText, snap);
+    setQuickPublishFeedback({ type: 'ok', text: feedbackLabel });
+    window.setTimeout(() => {
+      setQuickPublishFeedback((prev) => (prev?.text === feedbackLabel ? null : prev));
+    }, 4000);
+  };
+
+  const applyAllSpellSuggestionsIterativelySafely = (
+    predicate: (s: SpellSuggestion) => boolean,
+    buildFeedbackLabel: (count: number) => string,
+  ) => {
+    if (!activeChapter) return;
+    const chapterId = activeChapter.id;
+    const { text: nextText, totalApplied } = applyAllSpellSuggestionsIteratively(
+      activeChapter.content,
+      { protectedTerms: protectedGlossaryTerms },
+      (item) => !ignoredSpellKeys[makeSpellIgnoreKey(chapterId, item)] && predicate(item),
+    );
+    if (totalApplied === 0 || nextText === activeChapter.content) return;
+
+    setPreCorrectionBackup({
+      chapterId,
+      content: activeChapter.content,
+    });
+
+    const alreadyBackedUpExact = project.versions.some(
+      (v) =>
+        (v.chapterId === chapterId || v.chapterTitle.endsWith(activeChapter.title)) &&
+        v.fullContent === activeChapter.content,
+    );
+    const snap = alreadyBackedUpExact
+      ? undefined
+      : buildSpellBackupSnapshot(activeChapter);
+
+    const feedbackLabel = buildFeedbackLabel(totalApplied);
     handleEditorChange(nextText, snap);
     setQuickPublishFeedback({ type: 'ok', text: feedbackLabel });
     window.setTimeout(() => {
@@ -2084,20 +2120,25 @@ export const WriteView: React.FC<WriteViewProps> = ({
               [makeSpellIgnoreKey(activeChapter.id, item)]: true,
             }));
           }}
-          onApplyAllTildesAndPunct={() => {
-            const batch = spellSuggestions.filter(
-              (s) => s.category === 'tilde' || s.category === 'puntuacion',
+          onApplyAll={() => {
+            applyAllSpellSuggestionsIterativelySafely(
+              () => true,
+              (count) =>
+                `Se aplicaron ${count} correcciones de tildes, puntuación y ortografía. Tu borrador previo quedó guardado en Historial de Versiones.`,
             );
-            applySpellSuggestionsSafely(
-              batch,
-              `Se aplicaron ${batch.length} correcciones de tildes y puntuación. Tu borrador previo quedó guardado en Historial de Versiones.`,
+          }}
+          onApplyAllTildesAndPunct={() => {
+            applyAllSpellSuggestionsIterativelySafely(
+              (s) => s.category === 'tilde' || s.category === 'puntuacion',
+              (count) =>
+                `Se aplicaron ${count} correcciones de tildes y puntuación. Tu borrador previo quedó guardado en Historial de Versiones.`,
             );
           }}
           onApplyAllOrthography={() => {
-            const batch = spellSuggestions.filter((s) => s.category === 'ortografia');
-            applySpellSuggestionsSafely(
-              batch,
-              `Se aplicaron ${batch.length} correcciones ortográficas evidentes. Tu borrador previo quedó guardado en Historial de Versiones.`,
+            applyAllSpellSuggestionsIterativelySafely(
+              (s) => s.category === 'ortografia',
+              (count) =>
+                `Se aplicaron ${count} correcciones ortográficas evidentes. Tu borrador previo quedó guardado en Historial de Versiones.`,
             );
           }}
           onUndoLastCorrection={handleUndoLastSpellCorrection}

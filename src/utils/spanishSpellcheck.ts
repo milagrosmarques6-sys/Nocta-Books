@@ -20,7 +20,10 @@ export interface AnalyzeSpanishOptions {
 
 /**
  * Palabras reales, modismos argentinos/latinos, préstamos literarios o formas válidas
- * que JAMÁS deben ser reemplazadas ni alteradas.
+ * que JAMÁS deben ser reemplazadas de forma ciega por una lista automática.
+ * (Nota: las reglas contextuales explícitas de Paso 4 sí evalúan homógrafos como el/él,
+ * esta/está, sabia/sabía, hacia/hacía, echo/hecho, ay/hay/ahí, cayo/cayó cuando el contexto
+ * es 100 % inequívoco).
  */
 const SAFE_WORD_ALLOWLIST = new Set<string>([
   'paca',
@@ -42,7 +45,6 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'guita',
   'bondi',
   'mate',
-  'chabon',
   'chabón',
   'posta',
   'bancar',
@@ -61,9 +63,7 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'wey',
   'guey',
   'güey',
-  'chevere',
   'chévere',
-  'bacan',
   'bacán',
   'parce',
   'parcero',
@@ -82,11 +82,9 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'ahorita',
   'orita',
   'mande',
-  'orale',
   'órale',
   'chido',
   'chida',
-  'padrisimo',
   'padrísimo',
   'morro',
   'morra',
@@ -100,7 +98,6 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   're',
   'flashar',
   'flashear',
-  'bajon',
   'bajón',
   'groso',
   'grosa',
@@ -109,8 +106,6 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'bondiola',
   'fernet',
   'asado',
-  'sabia',
-  'seria',
   'numero',
   'genero',
   'titulo',
@@ -126,8 +121,6 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'deposito',
   'ejercito',
   'habito',
-  'esta',
-  'estas',
   'papa',
   'mama',
   'bebe',
@@ -148,7 +141,6 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'valla',
   'vaya',
   'callo',
-  'cayo',
   'rallo',
   'rayo',
   'halla',
@@ -158,13 +150,9 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'ola',
   'hola',
   'echa',
-  'echo',
   'hecha',
-  'hecho',
   'ora',
   'hora',
-  'ay',
-  'hay',
   'grava',
   'graba',
   'gravar',
@@ -191,13 +179,10 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'rivera',
   'baca',
   'vaca',
-  'varon',
   'varón',
-  'baron',
   'barón',
   'ves',
   'vez',
-  'has',
   'haz',
   'casa',
   'caza',
@@ -240,6 +225,8 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'errar',
   'herrar',
   'azahar',
+  'enano',
+  'enana',
   'pizza',
   'jazz',
   'mozzarella',
@@ -268,6 +255,10 @@ const SAFE_WORD_ALLOWLIST = new Set<string>([
   'lobby',
   'gourmet',
   'ballet',
+  'input',
+  'fanpage',
+  'unboxing',
+  'scion',
   'ok',
   'okay',
   'bye',
@@ -329,7 +320,7 @@ const CAPITALIZED_NAME_GUARD = new Set<string>([
  * Palabras en español que INEQUÍVOCAMENTE llevan tilde (sin homógrafo válido sin tilde).
  */
 const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
-  // Adverbios, nexos y frecuentes
+  // Adverbios, nexos, días y frecuentes
   aca: 'acá',
   ademas: 'además',
   adios: 'adiós',
@@ -345,323 +336,690 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   despues: 'después',
   detras: 'detrás',
   jamas: 'jamás',
+  miercoles: 'miércoles',
   ningun: 'ningún',
   ojala: 'ojalá',
   quiza: 'quizá',
   quizas: 'quizás',
   recien: 'recién',
   reves: 'revés',
+  sabado: 'sábado',
+  sabados: 'sábados',
   segun: 'según',
   tambien: 'también',
   todavia: 'todavía',
   traves: 'través',
 
-  // Sustantivos agudos en -ión / -ón / -ín / -án / -és / -ú / -í
-  accion: 'acción',
-  atencion: 'atención',
-  cancion: 'canción',
-  coleccion: 'colección',
-  compasion: 'compasión',
-  comprension: 'comprensión',
-  comunicacion: 'comunicación',
-  confesion: 'confesión',
-  confusion: 'confusión',
-  conspiracion: 'conspiración',
-  conversacion: 'conversación',
-  corazon: 'corazón',
-  creacion: 'creación',
-  decision: 'decisión',
-  declaracion: 'declaración',
-  desesperacion: 'desesperación',
-  destruccion: 'destrucción',
-  devocion: 'devoción',
-  direccion: 'dirección',
-  discusion: 'discusión',
-  distraccion: 'distracción',
-  edicion: 'edición',
-  educacion: 'educación',
-  eleccion: 'elección',
-  emocion: 'emoción',
-  estacion: 'estación',
-  excepcion: 'excepción',
-  explicacion: 'explicación',
-  explosion: 'explosión',
-  expresion: 'expresión',
-  extincion: 'extinción',
-  fascinacion: 'fascinación',
-  frustracion: 'frustración',
-  habitacion: 'habitación',
-  ilusion: 'ilusión',
-  imaginacion: 'imaginación',
-  impresion: 'impresión',
-  informacion: 'información',
-  inscripcion: 'inscripción',
-  intencion: 'intención',
-  interrupcion: 'interrupción',
-  invitacion: 'invitación',
-  leccion: 'lección',
-  maldicion: 'maldición',
-  mansion: 'mansión',
-  mision: 'misión',
-  nacion: 'nación',
-  narracion: 'narración',
-  obsesion: 'obsesión',
-  ocasion: 'ocasión',
-  operacion: 'operación',
-  opinion: 'opinión',
-  oracion: 'oración',
-  pasion: 'pasión',
-  perfeccion: 'perfección',
-  persecucion: 'persecución',
-  posesion: 'posesión',
-  precaucion: 'precaución',
-  preocupacion: 'preocupación',
-  presion: 'presión',
-  prision: 'prisión',
-  produccion: 'producción',
-  profesion: 'profesión',
-  promocion: 'promoción',
-  proteccion: 'protección',
-  puntuacion: 'puntuación',
-  razon: 'razón',
-  reaccion: 'reacción',
-  rebelion: 'rebelión',
-  redencion: 'redención',
-  reflexion: 'reflexión',
-  relacion: 'relación',
-  religion: 'religión',
-  rendicion: 'rendición',
-  reputacion: 'reputación',
-  respiracion: 'respiración',
-  reunion: 'reunión',
-  revelacion: 'revelación',
-  revolucion: 'revolución',
-  salvacion: 'salvación',
-  satisfaccion: 'satisfacción',
-  seduccion: 'seducción',
-  sensacion: 'sensación',
-  separacion: 'separación',
-  situacion: 'situación',
-  solucion: 'solución',
-  tentacion: 'tentación',
-  tension: 'tensión',
-  traicion: 'traición',
-  transformacion: 'transformación',
-  transicion: 'transición',
-  union: 'unión',
-  version: 'versión',
-  vision: 'visión',
-  vocacion: 'vocación',
-  bendicion: 'bendición',
-
-  // Otros agudos inequívocos
+  // Agudas inequívocas comunes (además la regla automática de -ción / -sión cubre cientos más)
+  acordeon: 'acordeón',
   alacran: 'alacrán',
   aleman: 'alemán',
+  algodon: 'algodón',
+  almidon: 'almidón',
+  anfitrion: 'anfitrión',
+  apagon: 'apagón',
+  armazon: 'armazón',
+  arpon: 'arpón',
+  ataud: 'ataúd',
+  ataudes: 'ataúdes',
+  atracon: 'atracón',
   avion: 'avión',
+  bacan: 'bacán',
+  bajon: 'bajón',
   balcon: 'balcón',
   bambu: 'bambú',
+  baron: 'barón',
+  baston: 'bastón',
+  baul: 'baúl',
+  baules: 'baúles',
+  bebes: 'bebés',
+  biberon: 'biberón',
+  bisturi: 'bisturí',
+  botellin: 'botellín',
   botin: 'botín',
   boton: 'botón',
+  bufon: 'bufón',
+  buzon: 'buzón',
   cafe: 'café',
+  cafes: 'cafés',
   cajon: 'cajón',
+  callejon: 'callejón',
+  calzon: 'calzón',
+  camaleon: 'camaleón',
+  camaron: 'camarón',
   camion: 'camión',
+  campeon: 'campeón',
+  caparazon: 'caparazón',
   capitan: 'capitán',
+  carbon: 'carbón',
   carmesi: 'carmesí',
+  carton: 'cartón',
+  caseron: 'caserón',
+  chabon: 'chabón',
+  chevere: 'chévere',
+  chillon: 'chillón',
+  cinturon: 'cinturón',
   cipres: 'ciprés',
   colchon: 'colchón',
+  colibri: 'colibrí',
+  comodin: 'comodín',
   comun: 'común',
-  cinturon: 'cinturón',
+  comunion: 'comunión',
+  comunmente: 'comúnmente',
+  conexion: 'conexión',
+  corazon: 'corazón',
+  cordon: 'cordón',
+  crespon: 'crespón',
+  cupon: 'cupón',
+  desden: 'desdén',
+  desvan: 'desván',
+  dormilon: 'dormilón',
   dragon: 'dragón',
+  eden: 'edén',
+  edredon: 'edredón',
+  empujon: 'empujón',
   escalon: 'escalón',
+  escorpion: 'escorpión',
+  eslabon: 'eslabón',
+  faraon: 'faraón',
+  fogon: 'fogón',
   frances: 'francés',
   frenesi: 'frenesí',
+  galardon: 'galardón',
+  galeon: 'galeón',
+  gorrion: 'gorrión',
+  griton: 'gritón',
   guardian: 'guardián',
   halcon: 'halcón',
+  hinchazon: 'hinchazón',
   huracan: 'huracán',
+  iman: 'imán',
   ingles: 'inglés',
   interes: 'interés',
+  jabali: 'jabalí',
+  jabon: 'jabón',
+  jamon: 'jamón',
+  japones: 'japonés',
   jardin: 'jardín',
+  jarron: 'jarrón',
+  ladron: 'ladrón',
+  latin: 'latín',
+  laton: 'latón',
+  laud: 'laúd',
+  legion: 'legión',
   leon: 'león',
+  limon: 'limón',
+  liston: 'listón',
+  lloron: 'llorón',
+  maiz: 'maíz',
+  malecon: 'malecón',
+  maletin: 'maletín',
+  maraton: 'maratón',
   martin: 'martín',
+  melon: 'melón',
   menu: 'menú',
+  millon: 'millón',
   monton: 'montón',
+  moreton: 'moretón',
+  neon: 'neón',
+  opinion: 'opinión',
+  orale: 'órale',
+  pabellon: 'pabellón',
+  padrisimo: 'padrísimo',
+  pais: 'país',
+  paises: 'países',
   pantalon: 'pantalón',
+  paredon: 'paredón',
+  patron: 'patrón',
+  peaton: 'peatón',
+  peon: 'peón',
+  perdon: 'perdón',
+  picazon: 'picazón',
   porton: 'portón',
   portugues: 'portugués',
+  pulmon: 'pulmón',
+  raiz: 'raíz',
+  raices: 'raíces',
+  raton: 'ratón',
+  razon: 'razón',
+  reflexion: 'reflexión',
+  region: 'región',
+  rehen: 'rehén',
+  religion: 'religión',
+  renglon: 'renglón',
+  resbalon: 'resbalón',
+  reunion: 'reunión',
   rincon: 'rincón',
   rubi: 'rubí',
   salon: 'salón',
+  sarampion: 'sarampión',
+  sarten: 'sartén',
+  sazon: 'sazón',
+  sermon: 'sermón',
   sillon: 'sillón',
   sofa: 'sofá',
+  sofas: 'sofás',
+  soplon: 'soplón',
+  sosten: 'sostén',
   tabu: 'tabú',
+  tacon: 'tacón',
+  talisman: 'talismán',
+  talon: 'talón',
+  tapon: 'tapón',
+  tazon: 'tazón',
+  telon: 'telón',
+  tiburon: 'tiburón',
+  timon: 'timón',
+  tiron: 'tirón',
+  tobogan: 'tobogán',
+  tropezon: 'tropezón',
+  turron: 'turrón',
+  union: 'unión',
+  vagon: 'vagón',
+  varon: 'varón',
+  violin: 'violín',
   volcan: 'volcán',
 
-  // Graves con tilde inequívocos
+  // Graves con tilde inequívocos + plurales irregulares
   agil: 'ágil',
+  agiles: 'ágiles',
   album: 'álbum',
+  albumes: 'álbumes',
   angel: 'ángel',
+  angeles: 'ángeles',
   arbol: 'árbol',
+  arboles: 'árboles',
   azucar: 'azúcar',
   cadaver: 'cadáver',
+  cadaveres: 'cadáveres',
   caliz: 'cáliz',
+  calices: 'cálices',
   caracter: 'carácter',
   carcel: 'cárcel',
+  carceles: 'cárceles',
   cesped: 'césped',
   climax: 'clímax',
   crater: 'cráter',
+  crateres: 'cráteres',
   debil: 'débil',
+  debiles: 'débiles',
+  deficit: 'déficit',
   dificil: 'difícil',
+  dificiles: 'difíciles',
   docil: 'dócil',
+  dociles: 'dóciles',
   dolar: 'dólar',
+  dolares: 'dólares',
   esteril: 'estéril',
+  esteriles: 'estériles',
   facil: 'fácil',
+  faciles: 'fáciles',
   fenix: 'fénix',
+  fertil: 'fértil',
+  fertiles: 'fértiles',
+  fosil: 'fósil',
+  fosiles: 'fósiles',
   fragil: 'frágil',
+  fragiles: 'frágiles',
+  futil: 'fútil',
   habil: 'hábil',
+  habiles: 'hábiles',
   huesped: 'huésped',
+  huespedes: 'huéspedes',
+  imbecil: 'imbécil',
+  imbeciles: 'imbéciles',
+  inmovil: 'inmóvil',
+  inmoviles: 'inmóviles',
   inutil: 'inútil',
+  inutiles: 'inútiles',
   lapiz: 'lápiz',
+  lapices: 'lápices',
   lider: 'líder',
+  lideres: 'líderes',
   marmol: 'mármol',
+  marmoles: 'mármoles',
   martir: 'mártir',
+  martires: 'mártires',
   movil: 'móvil',
+  moviles: 'móviles',
+  nectar: 'néctar',
   poster: 'póster',
+  posters: 'pósters',
   simil: 'símil',
+  tactil: 'táctil',
   torax: 'tórax',
   trebol: 'trébol',
+  treboles: 'tréboles',
   tunel: 'túnel',
+  tuneles: 'túneles',
   util: 'útil',
+  utiles: 'útiles',
 
-  // Hiatos acentuales inequívocos (-ía, -ío, -úo, etc.)
+  // Hiatos acentuales inequívocos (-ía, -ío, -úo, verbos imperfectos y condicionales)
+  abria: 'abría',
+  abrian: 'abrían',
+  abrias: 'abrías',
+  acudia: 'acudía',
+  acudian: 'acudían',
   agonia: 'agonía',
+  agonias: 'agonías',
   albedrio: 'albedrío',
   alegria: 'alegría',
+  alegrias: 'alegrías',
+  amaria: 'amaría',
+  amarian: 'amarían',
   anatomia: 'anatomía',
   anarquia: 'anarquía',
+  aparecia: 'aparecía',
+  aparecian: 'aparecían',
+  aprendia: 'aprendía',
+  aprendian: 'aprendían',
+  ardia: 'ardía',
+  ardian: 'ardían',
   armonia: 'armonía',
+  armonias: 'armonías',
+  atrevia: 'atrevía',
+  atrevian: 'atrevían',
+  aulla: 'aúlla',
+  aullan: 'aúllan',
+  ayudaria: 'ayudaría',
+  ayudarian: 'ayudarían',
+  bateria: 'batería',
+  baterias: 'baterías',
+  bebia: 'bebía',
+  bebian: 'bebían',
+  biografia: 'biografía',
   biologia: 'biología',
   brujeria: 'brujería',
+  brujerias: 'brujerías',
+  buho: 'búho',
+  buhos: 'búhos',
+  buscaria: 'buscaría',
+  buscarian: 'buscarían',
+  cabria: 'cabría',
   caia: 'caía',
+  caian: 'caían',
+  caias: 'caías',
   caida: 'caída',
   caidas: 'caídas',
   caido: 'caído',
   caidos: 'caídos',
+  callaria: 'callaría',
+  callarian: 'callarían',
+  cambiaria: 'cambiaría',
   categoria: 'categoría',
   categorias: 'categorías',
   cercania: 'cercanía',
+  cercanias: 'cercanías',
+  cirugia: 'cirugía',
   cobardia: 'cobardía',
+  cogia: 'cogía',
+  cogian: 'cogían',
+  comeria: 'comería',
+  comia: 'comía',
+  comian: 'comían',
+  compania: 'compañía',
   compañia: 'compañía',
+  comprendia: 'comprendía',
+  comprendian: 'comprendían',
+  conocia: 'conocía',
+  conocian: 'conocían',
+  conocias: 'conocías',
+  conseguia: 'conseguía',
+  conseguian: 'conseguían',
+  conseguirian: 'conseguirían',
+  construia: 'construía',
+  construian: 'construían',
+  contaria: 'contaría',
+  contendria: 'contendría',
+  corria: 'corría',
+  corrian: 'corrían',
+  corrias: 'corrías',
   cortesia: 'cortesía',
+  crecia: 'crecía',
+  crecian: 'crecían',
+  creeria: 'creería',
   creia: 'creía',
   creian: 'creían',
   creias: 'creías',
+  creiamos: 'creíamos',
+  crujia: 'crujía',
+  crujian: 'crujían',
+  cubria: 'cubría',
+  cubrian: 'cubrían',
+  cumplia: 'cumplía',
+  cumplian: 'cumplían',
+  daria: 'daría',
+  darian: 'darían',
   deberia: 'debería',
+  deberiam: 'debería',
+  deberiamos: 'deberíamos',
   deberian: 'deberían',
   deberias: 'deberías',
+  debia: 'debía',
+  debiamos: 'debíamos',
+  debian: 'debían',
+  debias: 'debías',
   decia: 'decía',
+  deciamos: 'decíamos',
   decian: 'decían',
   decias: 'decías',
+  decidia: 'decidía',
+  decidian: 'decidían',
+  defendia: 'defendía',
+  dejaria: 'dejaría',
+  dejarian: 'dejarían',
   desafio: 'desafío',
   desafios: 'desafíos',
+  desaparecia: 'desaparecía',
+  desaparecian: 'desaparecían',
+  descubria: 'descubría',
+  desearia: 'desearía',
+  desearian: 'desearían',
   desvario: 'desvarío',
+  detendria: 'detendría',
+  detenia: 'detenía',
+  detenian: 'detenían',
   dia: 'día',
   dias: 'días',
   dinastia: 'dinastía',
   diria: 'diría',
+  diriamos: 'diríamos',
   dirian: 'dirían',
+  dirias: 'dirías',
+  dirigia: 'dirigía',
+  dirigian: 'dirigían',
   distopia: 'distopía',
+  dolia: 'dolía',
+  dolian: 'dolían',
   dormia: 'dormía',
   dormian: 'dormían',
+  dormias: 'dormías',
+  dormiria: 'dormiría',
+  duo: 'dúo',
   economia: 'economía',
+  egoista: 'egoísta',
+  egoistas: 'egoístas',
+  elegia: 'elegía',
+  empatia: 'empatía',
+  encantaria: 'encantaría',
+  encendia: 'encendía',
+  encontraria: 'encontraría',
+  encontrarian: 'encontrarían',
   energia: 'energía',
   energias: 'energías',
   enfermeria: 'enfermería',
+  entendia: 'entendía',
+  entendian: 'entendían',
+  entenderia: 'entendería',
+  entenderian: 'entenderían',
+  envia: 'envía',
+  envian: 'envían',
+  envias: 'envías',
   escalofrio: 'escalofrío',
   escalofrios: 'escalofríos',
+  escaparia: 'escaparía',
+  escribia: 'escribía',
+  escribian: 'escribían',
+  escondia: 'escondía',
+  escondian: 'escondían',
+  esperaria: 'esperaría',
+  esperarian: 'esperarían',
   estanteria: 'estantería',
   estaria: 'estaría',
+  estariamos: 'estaríamos',
   estarian: 'estarían',
   estarias: 'estarías',
+  estremecia: 'estremecía',
+  estremecian: 'estremecían',
+  exigia: 'exigía',
+  exigian: 'exigían',
+  existia: 'existía',
+  existian: 'existían',
+  explicaria: 'explicaría',
+  extendia: 'extendía',
   fantasia: 'fantasía',
   fantasias: 'fantasías',
   filosofia: 'filosofía',
+  fingia: 'fingía',
+  fingian: 'fingían',
+  florecia: 'florecía',
+  fluia: 'fluía',
   fria: 'fría',
   frias: 'frías',
   frio: 'frío',
   frios: 'fríos',
   galeria: 'galería',
+  galerias: 'galerías',
+  ganaria: 'ganaría',
   garantia: 'garantía',
+  garantias: 'garantías',
+  geografia: 'geografía',
+  geometria: 'geometría',
+  gritaria: 'gritaría',
+  gruñia: 'gruñía',
+  grunia: 'gruñía',
   guia: 'guía',
   guias: 'guías',
+  gustaria: 'gustaría',
+  gustarian: 'gustarían',
   habia: 'había',
+  habiamos: 'habíamos',
   habian: 'habían',
   habias: 'habías',
-  habiamos: 'habíamos',
+  hablaria: 'hablaría',
+  hablarian: 'hablarían',
   habria: 'habría',
+  habriamos: 'habríamos',
   habrian: 'habrían',
   habrias: 'habrías',
+  haciamos: 'hacíamos',
+  hacian: 'hacían',
+  hacias: 'hacías',
   haria: 'haría',
+  hariamos: 'haríamos',
   harian: 'harían',
   harias: 'harías',
   hechiceria: 'hechicería',
+  herida: 'herida',
   heroina: 'heroína',
+  heroinas: 'heroínas',
+  heroismo: 'heroísmo',
+  hervia: 'hervía',
   hipocresia: 'hipocresía',
+  huia: 'huía',
+  huian: 'huían',
+  hundia: 'hundía',
+  hundian: 'hundían',
+  importaria: 'importaría',
+  incluia: 'incluía',
+  incluian: 'incluían',
+  insistia: 'insistía',
+  insistian: 'insistían',
+  intentaria: 'intentaría',
+  iria: 'iría',
+  iriamos: 'iríamos',
+  irian: 'irían',
+  irias: 'irías',
   ironia: 'ironía',
+  ironias: 'ironías',
   joyeria: 'joyería',
   judio: 'judío',
   latia: 'latía',
   latian: 'latían',
+  leeria: 'leería',
   leia: 'leía',
   leian: 'leían',
+  leias: 'leías',
   lejania: 'lejanía',
   libreria: 'librería',
+  llegaria: 'llegaría',
+  llegarian: 'llegarían',
+  llevaria: 'llevaría',
+  lloraria: 'lloraría',
+  lograria: 'lograría',
+  mantendria: 'mantendría',
+  mantenia: 'mantenía',
+  mantenian: 'mantenían',
+  mataria: 'mataría',
   mayoria: 'mayoría',
   melancolia: 'melancolía',
   melodia: 'melodía',
+  melodias: 'melodías',
+  mentia: 'mentía',
+  mentian: 'mentían',
+  merecia: 'merecía',
+  merecian: 'merecían',
   mia: 'mía',
   mias: 'mías',
   minoria: 'minoría',
   mio: 'mío',
   mios: 'míos',
+  miraria: 'miraría',
   monarquia: 'monarquía',
+  monotonia: 'monotonía',
+  mordia: 'mordía',
+  mordian: 'mordían',
+  moria: 'moría',
   morian: 'morían',
   moriria: 'moriría',
+  moririan: 'morirían',
+  movia: 'movía',
+  movian: 'movían',
+  nacia: 'nacía',
+  nacian: 'nacían',
   navio: 'navío',
+  necesitaria: 'necesitaría',
+  obedecia: 'obedecía',
+  obedecian: 'obedecían',
+  obtendria: 'obtendría',
+  ocurria: 'ocurría',
+  ocurriria: 'ocurriría',
+  odiaria: 'odiaría',
+  ofrecia: 'ofrecía',
+  ofrecian: 'ofrecían',
   oia: 'oía',
   oian: 'oían',
+  oias: 'oías',
   oido: 'oído',
   oidos: 'oídos',
+  oiria: 'oiría',
+  olvidaria: 'olvidaría',
   ortografia: 'ortografía',
   osadia: 'osadía',
+  oscurecia: 'oscurecía',
   panaderia: 'panadería',
   paraiso: 'paraíso',
+  paraisos: 'paraísos',
+  pareceria: 'parecería',
   parecia: 'parecía',
   parecian: 'parecían',
+  partia: 'partía',
+  partian: 'partían',
+  pasaria: 'pasaría',
+  pasarian: 'pasarían',
+  pedia: 'pedía',
+  pedian: 'pedían',
+  pensaria: 'pensaría',
+  perderia: 'perdería',
+  perdia: 'perdía',
+  perdian: 'perdían',
+  permanecia: 'permanecía',
+  permanecian: 'permanecían',
+  permitia: 'permitía',
+  permitian: 'permitían',
+  permitiria: 'permitiría',
+  perseguia: 'perseguía',
+  perseguian: 'perseguían',
+  pertenecia: 'pertenecía',
+  pertenecian: 'pertenecían',
   podia: 'podía',
+  podiamos: 'podíamos',
   podian: 'podían',
   podias: 'podías',
   podria: 'podría',
+  podriamos: 'podríamos',
   podrian: 'podrían',
   podrias: 'podrías',
   poesia: 'poesía',
+  poesias: 'poesías',
+  pondria: 'pondría',
+  pondrian: 'pondrían',
+  poseia: 'poseía',
+  poseian: 'poseían',
+  preferia: 'prefería',
+  preferian: 'preferían',
+  preferiria: 'preferiría',
+  pretendia: 'pretendía',
+  pretendian: 'pretendían',
   profecia: 'profecía',
+  profecias: 'profecías',
+  prometia: 'prometía',
+  protegeria: 'protegería',
+  protegia: 'protegía',
+  protegian: 'protegían',
   psicologia: 'psicología',
+  quedaria: 'quedaría',
+  quedarian: 'quedarían',
   queria: 'quería',
+  queriamos: 'queríamos',
   querian: 'querían',
   querias: 'querías',
   querria: 'querría',
+  querriamos: 'querríamos',
+  querrian: 'querrían',
+  querrias: 'querrías',
   rebeldia: 'rebeldía',
+  recibia: 'recibía',
+  recibian: 'recibían',
+  recogia: 'recogía',
+  recogian: 'recogían',
+  recordaria: 'recordaría',
   reia: 'reía',
   reian: 'reían',
+  reias: 'reías',
   reir: 'reír',
+  resistia: 'resistía',
+  resistian: 'resistían',
+  respondia: 'respondía',
+  respondian: 'respondían',
+  retendria: 'retendría',
   rocio: 'rocío',
+  romperia: 'rompería',
+  rompia: 'rompía',
+  rompian: 'rompían',
+  rugia: 'rugía',
+  rugian: 'rugían',
+  sabiamos: 'sabíamos',
   sabian: 'sabían',
+  sabias: 'sabías',
   sabria: 'sabría',
+  sabriamos: 'sabríamos',
   sabrian: 'sabrían',
+  sabrias: 'sabrías',
+  saldria: 'saldría',
+  saldrian: 'saldrían',
+  salia: 'salía',
+  salian: 'salían',
+  salias: 'salías',
+  salvaia: 'salvaría',
+  salvaria: 'salvaría',
+  seguia: 'seguía',
+  seguian: 'seguían',
+  seguiría: 'seguiría',
+  seguiria: 'seguiría',
+  seguirian: 'seguirían',
   sentia: 'sentía',
+  sentiamos: 'sentíamos',
   sentian: 'sentían',
   sentias: 'sentías',
   sentiria: 'sentiría',
+  sentirian: 'sentirían',
+  seriamos: 'seríamos',
+  serian: 'serían',
+  serias: 'serías',
+  servia: 'servía',
+  servian: 'servían',
   simetria: 'simetría',
   sinfonia: 'sinfonía',
   sombria: 'sombría',
@@ -671,26 +1029,52 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   sonrei: 'sonreí',
   sonreia: 'sonreía',
   sonreian: 'sonreían',
+  sonreias: 'sonreías',
   sonreir: 'sonreír',
+  sonreiria: 'sonreiría',
+  sonrie: 'sonríe',
+  sonrien: 'sonríen',
+  sonries: 'sonríes',
+  sonrio: 'sonrió',
+  soportaria: 'soportaría',
+  sorprendia: 'sorprendía',
+  sostendria: 'sostendría',
+  sostenia: 'sostenía',
+  sostenian: 'sostenían',
+  subia: 'subía',
+  subian: 'subían',
+  sucederia: 'sucedería',
+  sucedia: 'sucedía',
   sufria: 'sufría',
   sufrian: 'sufrían',
+  sufriria: 'sufriría',
+  surgia: 'surgía',
+  surgian: 'surgían',
+  tardaria: 'tardaría',
   tardio: 'tardío',
   tecnologia: 'tecnología',
   temia: 'temía',
   temian: 'temían',
   tendria: 'tendría',
+  tendriamos: 'tendríamos',
   tendrian: 'tendrían',
+  tendrias: 'tendrías',
   tenia: 'tenía',
+  teniamos: 'teníamos',
   tenian: 'tenían',
   tenias: 'tenías',
-  teniamos: 'teníamos',
   teoria: 'teoría',
+  teorias: 'teorías',
+  terminaria: 'terminaría',
   tia: 'tía',
   tias: 'tías',
   tio: 'tío',
   tios: 'tíos',
   tirania: 'tiranía',
+  tomaria: 'tomaría',
   tonteria: 'tontería',
+  tonterias: 'tonterías',
+  traeria: 'traería',
   traia: 'traía',
   traian: 'traían',
   utopia: 'utopía',
@@ -698,157 +1082,421 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   vacias: 'vacías',
   vacio: 'vacío',
   vacios: 'vacíos',
+  valdria: 'valdría',
   valentia: 'valentía',
   veia: 'veía',
+  veiamos: 'veíamos',
   veian: 'veían',
+  veias: 'veías',
   vendria: 'vendría',
+  vendriamos: 'vendríamos',
+  vendrian: 'vendrían',
+  vendrias: 'vendrías',
   venia: 'venía',
+  veniamos: 'veníamos',
   venian: 'venían',
+  venias: 'venías',
+  vivia: 'vivía',
+  viviamos: 'vivíamos',
   vivian: 'vivían',
+  vivias: 'vivías',
   viviria: 'viviría',
-  volvia: 'volvía',
-  volvian: 'volvían',
+  vivirian: 'vivirían',
   volveria: 'volvería',
-  buhos: 'búhos',
-  buho: 'búho',
+  volverian: 'volverían',
+  volvia: 'volvía',
+  volviamos: 'volvíamos',
+  volvian: 'volvían',
+  volvias: 'volvías',
 
-  // Esdrújulas y sobresdrújulas inequívocas
+  // Esdrújulas y sobresdrújulas inequívocas (incluyendo femeninos y plurales)
   acida: 'ácida',
   acido: 'ácido',
+  acidos: 'ácidos',
+  aerea: 'aérea',
+  aereo: 'aéreo',
+  aguila: 'águila',
+  aguilas: 'águilas',
+  alamo: 'álamo',
+  algebra: 'álgebra',
+  ambar: 'ámbar',
+  ambito: 'ámbito',
   analisis: 'análisis',
-  angulos: 'ángulos',
   angulo: 'ángulo',
+  angulos: 'ángulos',
+  anonima: 'anónima',
+  anonimo: 'anónimo',
+  antidoto: 'antídoto',
   antonimo: 'antónimo',
+  arabe: 'árabe',
+  arabes: 'árabes',
+  arbitro: 'árbitro',
   area: 'área',
   areas: 'áreas',
+  arida: 'árida',
+  arido: 'árido',
+  aritmetica: 'aritmética',
   articulo: 'artículo',
   articulos: 'artículos',
+  aspera: 'áspera',
+  aspero: 'áspero',
+  atlantico: 'atlántico',
+  atletica: 'atlética',
+  atletico: 'atlético',
   atmosfera: 'atmósfera',
+  atomo: 'átomo',
+  atomos: 'átomos',
   autentica: 'auténtica',
   autentico: 'auténtico',
+  automatica: 'automática',
+  automatico: 'automático',
+  autonoma: 'autónoma',
+  autonomo: 'autónomo',
+  barbara: 'bárbara',
+  barbaro: 'bárbaro',
+  basica: 'básica',
+  basico: 'básico',
+  basicos: 'básicos',
+  boveda: 'bóveda',
+  bovedas: 'bóvedas',
   brujula: 'brújula',
+  brujulas: 'brújulas',
+  busqueda: 'búsqueda',
+  busquedas: 'búsquedas',
   calida: 'cálida',
+  calidas: 'cálidas',
   calido: 'cálido',
+  calidos: 'cálidos',
   camara: 'cámara',
   camaras: 'cámaras',
+  candida: 'cándida',
+  candido: 'cándido',
+  cantico: 'cántico',
+  caotica: 'caótica',
+  caotico: 'caótico',
   capitulo: 'capítulo',
   capitulos: 'capítulos',
+  capsula: 'cápsula',
+  caratula: 'carátula',
+  carismatica: 'carismática',
+  carismatico: 'carismático',
+  cascara: 'cáscara',
   catalogo: 'catálogo',
+  catalogos: 'catálogos',
+  catastrofe: 'catástrofe',
+  catedra: 'cátedra',
+  celula: 'célula',
+  celulas: 'células',
   centimetro: 'centímetro',
+  centimetros: 'centímetros',
   cinica: 'cínica',
   cinico: 'cínico',
   clasica: 'clásica',
+  clasicas: 'clásicas',
   clasico: 'clásico',
+  clasicos: 'clásicos',
+  clausula: 'cláusula',
   codigo: 'código',
   codigos: 'códigos',
+  colera: 'cólera',
+  comica: 'cómica',
+  comico: 'cómico',
+  comoda: 'cómoda',
+  comodo: 'cómodo',
+  comodos: 'cómodos',
+  complice: 'cómplice',
+  complices: 'cómplices',
+  conyuge: 'cónyuge',
   craneo: 'cráneo',
+  craneos: 'cráneos',
   credito: 'crédito',
+  creditos: 'créditos',
   crepusculo: 'crepúsculo',
   crepusculos: 'crepúsculos',
   crimenes: 'crímenes',
+  cronica: 'crónica',
+  cronicas: 'crónicas',
   cupula: 'cúpula',
   cupulas: 'cúpulas',
+  cuspide: 'cúspide',
+  decada: 'década',
+  decadas: 'décadas',
   decima: 'décima',
   decimo: 'décimo',
+  desanimo: 'desánimo',
+  diabolica: 'diabólica',
+  diabolico: 'diabólico',
+  diafana: 'diáfana',
+  diafano: 'diáfano',
   dialogo: 'diálogo',
   dialogos: 'diálogos',
+  diametro: 'diámetro',
   dificilmente: 'difícilmente',
+  digito: 'dígito',
+  dinamica: 'dinámica',
+  dinamico: 'dinámico',
+  domestica: 'doméstica',
+  domestico: 'doméstico',
+  dramatica: 'dramática',
+  dramatico: 'dramático',
   ebano: 'ébano',
+  eclectica: 'ecléctica',
+  eclectico: 'ecléctico',
+  ecologica: 'ecológica',
+  ecologico: 'ecológico',
   economica: 'económica',
   economico: 'económico',
+  elastica: 'elástica',
+  elastico: 'elástico',
+  electrica: 'eléctrica',
+  electrico: 'eléctrico',
+  electricos: 'eléctricos',
+  enfasis: 'énfasis',
+  energica: 'enérgica',
+  energico: 'enérgico',
   epilogo: 'epílogo',
   epoca: 'época',
   epocas: 'épocas',
   espectaculo: 'espectáculo',
+  espectaculos: 'espectáculos',
   espiritu: 'espíritu',
   espiritus: 'espíritus',
+  esplendida: 'espléndida',
+  esplendido: 'espléndido',
   espontanea: 'espontánea',
   espontaneo: 'espontáneo',
+  estatica: 'estática',
+  estatico: 'estático',
   estetica: 'estética',
   estetico: 'estético',
+  esteticos: 'estéticos',
+  estomago: 'estómago',
+  estrepito: 'estrépito',
+  estupida: 'estúpida',
+  estupidas: 'estúpidas',
+  estupido: 'estúpido',
+  estupidos: 'estúpidos',
   eterea: 'etérea',
   etereo: 'etéreo',
   etica: 'ética',
   etico: 'ético',
+  etnica: 'étnica',
+  etnico: 'étnico',
   examenes: 'exámenes',
+  excentrica: 'excéntrica',
+  excentrico: 'excéntrico',
+  exito: 'éxito',
+  exitos: 'éxitos',
+  exodo: 'éxodo',
+  exotica: 'exótica',
+  exotico: 'exótico',
+  explicita: 'explícita',
+  explicito: 'explícito',
   extasis: 'éxtasis',
+  fabula: 'fábula',
   facilmente: 'fácilmente',
+  fanatica: 'fanática',
+  fanatico: 'fanático',
   fantastica: 'fantástica',
+  fantasticas: 'fantásticas',
   fantastico: 'fantástico',
+  fantasticos: 'fantásticos',
+  farmaco: 'fármaco',
   fisica: 'física',
   fisico: 'físico',
+  fisicos: 'físicos',
+  flacida: 'flácida',
+  flacido: 'flácido',
+  formula: 'fórmula',
+  formulas: 'fórmulas',
+  fosforo: 'fósforo',
+  frenetica: 'frenética',
+  frenetico: 'frenético',
+  frivola: 'frívola',
+  frivolo: 'frívolo',
+  funebre: 'fúnebre',
+  funebres: 'fúnebres',
+  gargola: 'gárgola',
+  gargolas: 'gárgolas',
+  genetica: 'genética',
+  genetico: 'genético',
   gotica: 'gótica',
   goticas: 'góticas',
   gotico: 'gótico',
   goticos: 'góticos',
+  grafica: 'gráfica',
+  grafico: 'gráfico',
   gramatica: 'gramática',
+  helice: 'hélice',
   heroe: 'héroe',
   heroes: 'héroes',
+  higado: 'hígado',
+  hipocrita: 'hipócrita',
+  hipocritas: 'hipócritas',
   hipotesis: 'hipótesis',
+  histerica: 'histérica',
+  histerico: 'histérico',
   historica: 'histórica',
   historico: 'histórico',
+  historicos: 'históricos',
   humeda: 'húmeda',
+  humedas: 'húmedas',
   humedo: 'húmedo',
+  humedos: 'húmedos',
   identica: 'idéntica',
+  identicas: 'idénticas',
   identico: 'idéntico',
+  identicos: 'idénticos',
+  idolo: 'ídolo',
+  idolos: 'ídolos',
   imagenes: 'imágenes',
+  impetu: 'ímpetu',
+  implicita: 'implícita',
+  implicito: 'implícito',
+  incognita: 'incógnita',
+  incomoda: 'incómoda',
+  incomodo: 'incómodo',
+  incomodos: 'incómodos',
+  indole: 'índole',
+  inedita: 'inédita',
+  inedito: 'inédito',
+  infima: 'ínfima',
+  infimo: 'ínfimo',
+  informatica: 'informática',
+  inhospita: 'inhóspita',
+  inhospito: 'inhóspito',
   instantanea: 'instantánea',
   instantaneo: 'instantáneo',
+  integra: 'íntegra',
+  integro: 'íntegro',
   intima: 'íntima',
   intimas: 'íntimas',
   intimo: 'íntimo',
   intimos: 'íntimos',
+  intrepida: 'intrépida',
+  intrepido: 'intrépido',
   ironica: 'irónica',
   ironico: 'irónico',
   jovenes: 'jóvenes',
+  jubilo: 'júbilo',
   kilometro: 'kilómetro',
   kilometros: 'kilómetros',
   lagrima: 'lágrima',
   lagrimas: 'lágrimas',
   lampara: 'lámpara',
   lamparas: 'lámparas',
+  lapida: 'lápida',
+  lapidas: 'lápidas',
+  latigo: 'látigo',
+  latigos: 'látigos',
+  legitima: 'legítima',
+  legitimo: 'legítimo',
+  lexico: 'léxico',
   linea: 'línea',
   lineas: 'líneas',
   liquida: 'líquida',
   liquido: 'líquido',
+  liquidos: 'líquidos',
+  lirica: 'lírica',
+  lirico: 'lírico',
   logica: 'lógica',
   logico: 'lógico',
   lucida: 'lúcida',
   lucido: 'lúcido',
+  lugubre: 'lúgubre',
+  lugubres: 'lúgubres',
+  lunatica: 'lunática',
+  lunatico: 'lunático',
   magica: 'mágica',
   magicas: 'mágicas',
   magico: 'mágico',
   magicos: 'mágicos',
+  magnetica: 'magnética',
+  magnetico: 'magnético',
+  magnifica: 'magnífica',
+  magnifico: 'magnífico',
+  malevola: 'malévola',
+  malevolo: 'malévolo',
+  maquina: 'máquina',
+  maquinas: 'máquinas',
   margenes: 'márgenes',
+  mascara: 'máscara',
+  mascaras: 'máscaras',
+  matematica: 'matemática',
+  matematicas: 'matemáticas',
   maxima: 'máxima',
   maximo: 'máximo',
+  mecanica: 'mecánica',
+  mecanico: 'mecánico',
+  medicos: 'médicos',
+  melancolica: 'melancólica',
+  melancolico: 'melancólico',
   merito: 'mérito',
+  meritos: 'méritos',
+  metafora: 'metáfora',
+  metaforas: 'metáforas',
+  metalica: 'metálica',
+  metalico: 'metálico',
   metodo: 'método',
   metodos: 'métodos',
+  metrica: 'métrica',
   microfono: 'micrófono',
-  miercoles: 'miércoles',
+  microfonos: 'micrófonos',
   minima: 'mínima',
   minimo: 'mínimo',
+  minimos: 'mínimos',
   mistica: 'mística',
   mistico: 'místico',
   mitica: 'mítica',
   mitico: 'mítico',
   monologo: 'monólogo',
+  monologos: 'monólogos',
+  monotona: 'monótona',
+  monotono: 'monótono',
+  morbida: 'mórbida',
+  morbido: 'mórbido',
+  multiple: 'múltiple',
+  multiples: 'múltiples',
   murcielago: 'murciélago',
   murcielagos: 'murciélagos',
   musculo: 'músculo',
   musculos: 'músculos',
   musica: 'música',
+  nauseas: 'náuseas',
+  nausea: 'náusea',
+  neurotica: 'neurótica',
+  neurotico: 'neurótico',
+  nivea: 'nívea',
+  niveo: 'níveo',
+  nomada: 'nómada',
+  nostalgica: 'nostálgica',
+  nostalgico: 'nostálgico',
+  nucleo: 'núcleo',
+  nucleos: 'núcleos',
+  numeros: 'números',
   obstaculo: 'obstáculo',
+  obstaculos: 'obstáculos',
   oceano: 'océano',
   oceanos: 'océanos',
+  oleo: 'óleo',
+  olimpica: 'olímpica',
+  olimpico: 'olímpico',
   onix: 'ónix',
   opalo: 'ópalo',
+  opalos: 'ópalos',
+  optica: 'óptica',
   optima: 'óptima',
   optimo: 'óptimo',
   oraculo: 'oráculo',
+  orbita: 'órbita',
   ordenes: 'órdenes',
+  organica: 'orgánica',
+  organico: 'orgánico',
+  organo: 'órgano',
+  organos: 'órganos',
   origenes: 'orígenes',
+  orquidea: 'orquídea',
+  oxigeno: 'oxígeno',
   pagina: 'página',
   paginas: 'páginas',
   pajaro: 'pájaro',
@@ -858,33 +1506,67 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   palido: 'pálido',
   palidos: 'pálidos',
   panico: 'pánico',
+  parpado: 'párpado',
+  parpados: 'párpados',
   parrafo: 'párrafo',
   parrafos: 'párrafos',
+  particula: 'partícula',
+  particulas: 'partículas',
   patetica: 'patética',
   patetico: 'patético',
   pelicula: 'película',
   peliculas: 'películas',
   pendulo: 'péndulo',
+  peninsula: 'península',
+  perimetro: 'perímetro',
   periodo: 'período',
+  periodos: 'períodos',
+  pesima: 'pésima',
+  pesimo: 'pésimo',
   petalo: 'pétalo',
   petalos: 'pétalos',
+  picara: 'pícara',
+  picaro: 'pícaro',
+  pildora: 'píldora',
+  piramide: 'pirámide',
+  plastica: 'plástica',
+  plastico: 'plástico',
   poetica: 'poética',
   poetico: 'poético',
+  polemica: 'polémica',
+  polemico: 'polémico',
+  politica: 'política',
   politico: 'político',
+  politicos: 'políticos',
+  polvora: 'pólvora',
+  pomulo: 'pómulo',
+  pomulos: 'pómulos',
   practicamente: 'prácticamente',
+  practicos: 'prácticos',
   principe: 'príncipe',
   principes: 'príncipes',
+  profuga: 'prófuga',
+  profugo: 'prófugo',
   prologo: 'prólogo',
+  prologos: 'prólogos',
   proposito: 'propósito',
   propositos: 'propósitos',
+  prospera: 'próspera',
+  prospero: 'próspero',
   proxima: 'próxima',
   proximas: 'próximas',
   proximo: 'próximo',
   proximos: 'próximos',
+  psicologica: 'psicológica',
+  psicologico: 'psicológico',
   psiquica: 'psíquica',
   psiquico: 'psíquico',
+  publicos: 'públicos',
+  purpura: 'púrpura',
   quimica: 'química',
   quimico: 'químico',
+  rafaga: 'ráfaga',
+  rafagas: 'ráfagas',
   rapida: 'rápida',
   rapidamente: 'rápidamente',
   rapidas: 'rápidas',
@@ -893,40 +1575,102 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   relampago: 'relámpago',
   relampagos: 'relámpagos',
   resumenes: 'resúmenes',
+  retorica: 'retórica',
   ridicula: 'ridícula',
   ridiculo: 'ridículo',
   rigida: 'rígida',
   rigido: 'rígido',
   romantica: 'romántica',
+  romanticas: 'románticas',
   romantico: 'romántico',
-  sabado: 'sábado',
-  sabados: 'sábados',
+  romanticos: 'románticos',
+  rotulo: 'rótulo',
+  rubrica: 'rúbrica',
+  rustica: 'rústica',
+  rustico: 'rústico',
+  sadica: 'sádica',
+  sadico: 'sádico',
+  sarcastica: 'sarcástica',
+  sarcastico: 'sarcástico',
+  satanica: 'satánica',
+  satanico: 'satánico',
   satelite: 'satélite',
+  satelites: 'satélites',
+  semantica: 'semántica',
   septima: 'séptima',
   septimo: 'séptimo',
   silaba: 'sílaba',
+  silabas: 'sílabas',
+  simbolica: 'simbólica',
+  simbolico: 'simbólico',
   simbolo: 'símbolo',
   simbolos: 'símbolos',
+  simpatica: 'simpática',
+  simpatico: 'simpático',
   simultanea: 'simultánea',
   simultaneo: 'simultáneo',
+  sinfonica: 'sinfónica',
+  sinfonico: 'sinfónico',
   sinonimo: 'sinónimo',
+  sinonimos: 'sinónimos',
   sintesis: 'síntesis',
   sintoma: 'síntoma',
   sintomas: 'síntomas',
+  sistematica: 'sistemática',
+  sistematico: 'sistemático',
   solida: 'sólida',
+  solidas: 'sólidas',
   solido: 'sólido',
+  solidos: 'sólidos',
+  sotano: 'sótano',
+  sotanos: 'sótanos',
+  subdita: 'súbdita',
+  subdito: 'súbdito',
+  subita: 'súbita',
+  subitamente: 'súbitamente',
+  subito: 'súbito',
   subterranea: 'subterránea',
   subterraneo: 'subterráneo',
+  tacita: 'tácita',
+  tacito: 'tácito',
+  tactica: 'táctica',
+  tactico: 'táctico',
+  talamo: 'tálamo',
+  tecnica: 'técnica',
+  tecnicas: 'técnicas',
+  tecnico: 'técnico',
+  tecnicos: 'técnicos',
   telefono: 'teléfono',
   telefonos: 'teléfonos',
+  telegrafo: 'telégrafo',
+  tematica: 'temática',
+  tematico: 'temático',
+  tentaculo: 'tentáculo',
+  tentaculos: 'tentáculos',
   timida: 'tímida',
   timidas: 'tímidas',
   timido: 'tímido',
   timidos: 'tímidos',
+  timpano: 'tímpano',
   tipica: 'típica',
+  tipicas: 'típicas',
   tipico: 'típico',
+  tipicos: 'típicos',
+  tiranica: 'tiránica',
+  tiranico: 'tiránico',
+  torax_alt: 'tórax',
+  toxica: 'tóxica',
+  toxico: 'tóxico',
   tragica: 'trágica',
+  tragicas: 'trágicas',
   tragico: 'trágico',
+  tragicos: 'trágicos',
+  tramite: 'trámite',
+  tramites: 'trámites',
+  tremula: 'trémula',
+  tremulo: 'trémulo',
+  triangulo: 'triángulo',
+  triangulos: 'triángulos',
   tunica: 'túnica',
   tunicas: 'túnicas',
   ultima: 'última',
@@ -939,36 +1683,39 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   unicas: 'únicas',
   unico: 'único',
   unicos: 'únicos',
+  valido: 'válido',
+  valvula: 'válvula',
+  vandalo: 'vándalo',
   vehiculo: 'vehículo',
   vehiculos: 'vehículos',
+  vertice: 'vértice',
   vertigo: 'vértigo',
+  vibora: 'víbora',
+  viboras: 'víboras',
   victima: 'víctima',
   victimas: 'víctimas',
   vinculo: 'vínculo',
   vinculos: 'vínculos',
+  virgenes: 'vírgenes',
+  vispera: 'víspera',
+  visperas: 'vísperas',
   volumenes: 'volúmenes',
+  zangano: 'zángano',
+  zocalo: 'zócalo',
 
-  // Pretéritos perfectos simples inequívocos (-ió / -ó sin sustantivo homógrafo)
+  // Pretéritos perfectos simples inequívocos (formas sin homógrafo en presente ni sustantivo)
   abrio: 'abrió',
-  acepto: 'aceptó',
-  acerco: 'acercó',
   admitio: 'admitió',
   advirtio: 'advirtió',
-  alejo: 'alejó',
   amanecio: 'amaneció',
   aparecio: 'apareció',
   aprendio: 'aprendió',
-  atrapo: 'atrapó',
-  aullo: 'aulló',
   balbuceo: 'balbuceó',
-  cayo: 'cayó',
   comenzo: 'comenzó',
   comprendio: 'comprendió',
-  confeso: 'confesó',
   conocio: 'conoció',
   consiguio: 'consiguió',
   construyo: 'construyó',
-  contesto: 'contestó',
   convirtio: 'convirtió',
   corrio: 'corrió',
   crecio: 'creció',
@@ -976,10 +1723,12 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   cubrio: 'cubrió',
   cumplio: 'cumplió',
   decidio: 'decidió',
+  defendio: 'defendió',
   desaparecio: 'desapareció',
   descubrio: 'descubrió',
   despidio: 'despidió',
   destruyo: 'destruyó',
+  detuvo: 'detuvo',
   durmio: 'durmió',
   eligio: 'eligió',
   empezo: 'empezó',
@@ -988,58 +1737,90 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   escondio: 'escondió',
   escribio: 'escribió',
   estallo: 'estalló',
+  estremecio: 'estremeció',
   exigio: 'exigió',
-  explico: 'explicó',
-  gano: 'ganó',
-  grabo: 'grabó',
-  gruño: 'gruñó',
+  fingio: 'fingió',
   gruno: 'gruñó',
-  guardo: 'guardó',
+  gruño: 'gruñó',
+  hundio: 'hundió',
   huyo: 'huyó',
-  indico: 'indicó',
   insistio: 'insistió',
   latio: 'latió',
   leyo: 'leyó',
-  llamo: 'llamó',
-  lloro: 'lloró',
-  lucho: 'luchó',
   mintio: 'mintió',
+  mordio: 'mordió',
   murio: 'murió',
   murmuro: 'murmuró',
   nacio: 'nació',
   nego: 'negó',
-  olvido: 'olvidó',
-  ordeno: 'ordenó',
+  obedecio: 'obedeció',
+  ofrecio: 'ofreció',
   oscurecio: 'oscureció',
   oyo: 'oyó',
   parecio: 'pareció',
   partio: 'partió',
   perdio: 'perdió',
+  permanecio: 'permaneció',
   permitio: 'permitió',
   persiguio: 'persiguió',
   pidio: 'pidió',
   prefirio: 'prefirió',
-  pregunto: 'preguntó',
   prometio: 'prometió',
+  protegio: 'protegió',
   recibio: 'recibió',
+  recogio: 'recogió',
   recordo: 'recordó',
   respondio: 'respondió',
   rompio: 'rompió',
   rugio: 'rugió',
   salio: 'salió',
-  señalo: 'señaló',
   siguio: 'siguió',
   sintio: 'sintió',
   solto: 'soltó',
-  sonrio: 'sonrió',
+  sorprendio: 'sorprendió',
   subio: 'subió',
+  sufrio: 'sufrió',
+  surgio: 'surgió',
   tartamudeo: 'tartamudeó',
   temblo: 'tembló',
   temio: 'temió',
   vivio: 'vivió',
   volvio: 'volvió',
 
-  // Presente / subjuntivo / condicional inequívocos con tilde
+  // Imperativos con enclíticos inequívocos frecuentes
+  abrazame: 'abrázame',
+  acercate: 'acércate',
+  alejate: 'aléjate',
+  ayudame: 'ayúdame',
+  besame: 'bésame',
+  callate: 'cállate',
+  calmate: 'cálmate',
+  creeme: 'créeme',
+  cuentame: 'cuéntame',
+  cuidate: 'cuídate',
+  damelo: 'dámelo',
+  darmelo: 'dármelo',
+  decirmelo: 'decírmelo',
+  dejame: 'déjame',
+  despiertate: 'despiértate',
+  dimelo: 'dímelo',
+  duermete: 'duérmete',
+  escuchame: 'escúchame',
+  esperame: 'espérame',
+  hacermelo: 'hacérmelo',
+  levantate: 'levántate',
+  llamame: 'llámame',
+  llevame: 'llévame',
+  mirame: 'mírame',
+  olvidame: 'olvídame',
+  perdoname: 'perdóname',
+  preparate: 'prepárate',
+  quedate: 'quédate',
+  sientate: 'siéntate',
+  sigueme: 'sígueme',
+  sueltame: 'suéltame',
+
+  // Presente / futuro inequívocos con tilde
   estan: 'están',
   estaras: 'estarás',
   estaran: 'estarán',
@@ -1063,10 +1844,91 @@ const UNAMBIGUOUS_ACCENTS: Record<string, string> = {
   saldran: 'saldrán',
   volveras: 'volverás',
   volveran: 'volverán',
+  haras: 'harás',
+  haran: 'harán',
+  diras: 'dirás',
+  diran: 'dirán',
+  iras: 'irás',
+  iran: 'irán',
+  daras: 'darás',
+  daran: 'darán',
+  habra: 'habrá',
+  habras: 'habrás',
+  habran: 'habrán',
+
+  // Imperfectos adicionales en -ía y pretéritos 1.ª persona (-í / diptongantes -é) sin homógrafos
+  atraia: 'atraía',
+  atraian: 'atraían',
+  cabia: 'cabía',
+  cabian: 'cabían',
+  elegian: 'elegían',
+  lucian: 'lucían',
+  metia: 'metía',
+  metian: 'metían',
+  olia: 'olía',
+  olian: 'olían',
+  ponia: 'ponía',
+  ponian: 'ponían',
+  prometian: 'prometían',
+  solia: 'solía',
+  solian: 'solían',
+  valia: 'valía',
+  valian: 'valían',
+  abri: 'abrí',
+  aprendi: 'aprendí',
+  bebi: 'bebí',
+  cai: 'caí',
+  cerre: 'cerré',
+  comence: 'comencé',
+  comi: 'comí',
+  comprendi: 'comprendí',
+  conoci: 'conocí',
+  consegui: 'conseguí',
+  conte: 'conté',
+  corri: 'corrí',
+  crei: 'creí',
+  decidi: 'decidí',
+  descubri: 'descubrí',
+  desperte: 'desperté',
+  dormi: 'dormí',
+  elegi: 'elegí',
+  empece: 'empecé',
+  encontre: 'encontré',
+  entendi: 'entendí',
+  escribi: 'escribí',
+  lei: 'leí',
+  menti: 'mentí',
+  mori: 'morí',
+  mostre: 'mostré',
+  naci: 'nací',
+  oi: 'oí',
+  pedi: 'pedí',
+  pense: 'pensé',
+  perdi: 'perdí',
+  prometi: 'prometí',
+  recibi: 'recibí',
+  recorde: 'recordé',
+  respondi: 'respondí',
+  sali: 'salí',
+  segui: 'seguí',
+  sente: 'senté',
+  senti: 'sentí',
+  sone: 'soñé',
+  soñe: 'soñé',
+  subi: 'subí',
+  vivi: 'viví',
+  volvi: 'volví',
 };
 
+delete UNAMBIGUOUS_ACCENTS.detuvo;
+delete UNAMBIGUOUS_ACCENTS.herida;
+delete UNAMBIGUOUS_ACCENTS.torax_alt;
+delete UNAMBIGUOUS_ACCENTS.deberiam;
+delete UNAMBIGUOUS_ACCENTS.salvaia;
+delete UNAMBIGUOUS_ACCENTS['seguiría'];
+
 /**
- * Faltas de ortografía evidentes (b/v, h, s/c/z, g/j y errores de tipeo claros)
+ * Faltas de ortografía evidentes (b/v, h, s/c/z, g/j, rr/r, ñ y errores de tipeo claros)
  * donde la grafía errónea NO es ninguna palabra válida en español.
  */
 const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
@@ -1087,6 +1949,7 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   bacaciones: { fix: 'vacaciones', reason: 'Ortografía: se escribe con v (vacaciones)' },
   bacio: { fix: 'vacío', reason: 'Ortografía: se escribe con v y tilde (vacío)' },
   baliente: { fix: 'valiente', reason: 'Ortografía: se escribe con v (valiente)' },
+  balla: { fix: 'vaya', reason: 'Ortografía: del verbo ir se escribe con v y y (vaya)' },
   balor: { fix: 'valor', reason: 'Ortografía: se escribe con v (valor)' },
   bampiro: { fix: 'vampiro', reason: 'Ortografía: se escribe con v (vampiro)' },
   banidad: { fix: 'vanidad', reason: 'Ortografía: se escribe con v (vanidad)' },
@@ -1161,7 +2024,9 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   huebo: { fix: 'huevo', reason: 'Ortografía: se escribe con v (huevo)' },
   huebos: { fix: 'huevos', reason: 'Ortografía: se escribe con v (huevos)' },
   imposivle: { fix: 'imposible', reason: 'Ortografía: se escribe con b (imposible)' },
+  iva: { fix: 'iba', reason: 'Ortografía: el verbo ir se escribe con b (iba)' },
   ivamos: { fix: 'íbamos', reason: 'Ortografía: se escribe con b y tilde (íbamos)' },
+  ivan: { fix: 'iban', reason: 'Ortografía: se escribe con b (iban)' },
   llobizna: { fix: 'llovizna', reason: 'Ortografía: se escribe con v (llovizna)' },
   llorava: { fix: 'lloraba', reason: 'Ortografía: terminación -aba con b' },
   llubia: { fix: 'lluvia', reason: 'Ortografía: se escribe con v (lluvia)' },
@@ -1191,6 +2056,7 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   savemos: { fix: 'sabemos', reason: 'Ortografía: se escribe con b (sabemos)' },
   saven: { fix: 'saben', reason: 'Ortografía: se escribe con b (saben)' },
   saver: { fix: 'saber', reason: 'Ortografía: se escribe con b (saber)' },
+  savia: { fix: 'sabía', reason: 'Ortografía: se escribe con b y tilde (sabía)' },
   savido: { fix: 'sabido', reason: 'Ortografía: se escribe con b (sabido)' },
   serbir: { fix: 'servir', reason: 'Ortografía: se escribe con v (servir)' },
   somvra: { fix: 'sombra', reason: 'Ortografía: se escribe mb (sombra)' },
@@ -1264,9 +2130,9 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   exalar: { fix: 'exhalar', reason: 'Ortografía: lleva h intercalada (exhalar)' },
   exalo: { fix: 'exhaló', reason: 'Ortografía: lleva h intercalada y tilde (exhaló)' },
   exibir: { fix: 'exhibir', reason: 'Ortografía: lleva h intercalada (exhibir)' },
+  haiga: { fix: 'haya', reason: 'Ortografía: forma correcta del verbo haber (haya)' },
   haora: { fix: 'ahora', reason: 'Ortografía: la h va intercalada (ahora)' },
   herror: { fix: 'error', reason: 'Ortografía: error se escribe sin h' },
-  hicieron: 'hicieron' === 'hicieron' ? undefined as never : undefined as never,
   icieron: { fix: 'hicieron', reason: 'Ortografía: del verbo hacer, lleva h' },
   icimos: { fix: 'hicimos', reason: 'Ortografía: del verbo hacer, lleva h' },
   iciste: { fix: 'hiciste', reason: 'Ortografía: del verbo hacer, lleva h' },
@@ -1278,8 +2144,10 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   ilo: { fix: 'hilo', reason: 'Ortografía: lleva h inicial (hilo)' },
   inala: { fix: 'inhala', reason: 'Ortografía: lleva h intercalada (inhala)' },
   inalar: { fix: 'inhalar', reason: 'Ortografía: lleva h intercalada (inhalar)' },
+  iso: { fix: 'hizo', reason: 'Ortografía: del verbo hacer, lleva h y z (hizo)' },
   istoria: { fix: 'historia', reason: 'Ortografía: lleva h inicial (historia)' },
   izo: { fix: 'hizo', reason: 'Ortografía: del verbo hacer, lleva h y z (hizo)' },
+  llendo: { fix: 'yendo', reason: 'Ortografía: gerundio de ir se escribe con y (yendo)' },
   ogar: { fix: 'hogar', reason: 'Ortografía: lleva h inicial (hogar)' },
   oja: { fix: 'hoja', reason: 'Ortografía: lleva h inicial (hoja)' },
   ojas: { fix: 'hojas', reason: 'Ortografía: lleva h inicial (hojas)' },
@@ -1291,12 +2159,16 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   onor: { fix: 'honor', reason: 'Ortografía: lleva h inicial (honor)' },
   orrible: { fix: 'horrible', reason: 'Ortografía: lleva h inicial (horrible)' },
   orror: { fix: 'horror', reason: 'Ortografía: lleva h inicial (horror)' },
+  preveer: { fix: 'prever', reason: 'Ortografía: se escribe con una sola e (prever)' },
   prohibicion: { fix: 'prohibición', reason: 'Ortografía: falta tilde (prohibición)' },
   prohivido: { fix: 'prohibido', reason: 'Ortografía: se escribe con b (prohibido)' },
   proibido: { fix: 'prohibido', reason: 'Ortografía: lleva h intercalada (prohibido)' },
   proibir: { fix: 'prohibir', reason: 'Ortografía: lleva h intercalada (prohibir)' },
   proivir: { fix: 'prohibir', reason: 'Ortografía: lleva h intercalada y b (prohibir)' },
   reacer: { fix: 'rehacer', reason: 'Ortografía: lleva h intercalada (rehacer)' },
+  ubo: { fix: 'hubo', reason: 'Ortografía: del verbo haber lleva h (hubo)' },
+  ubiera: { fix: 'hubiera', reason: 'Ortografía: del verbo haber lleva h (hubiera)' },
+  ubiese: { fix: 'hubiese', reason: 'Ortografía: del verbo haber lleva h (hubiese)' },
   ueco: { fix: 'hueco', reason: 'Ortografía: lleva h inicial (hueco)' },
   uella: { fix: 'huella', reason: 'Ortografía: lleva h inicial (huella)' },
   uellas: { fix: 'huellas', reason: 'Ortografía: lleva h inicial (huellas)' },
@@ -1315,18 +2187,30 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   veiculo: { fix: 'vehículo', reason: 'Ortografía: lleva h intercalada y tilde (vehículo)' },
   zanaoria: { fix: 'zanahoria', reason: 'Ortografía: lleva h intercalada (zanahoria)' },
 
-  // Uso de S / C / Z / X / G / J
+  // Uso de S / C / Z / X / G / J / RR / Ñ
+  acontesimiento: { fix: 'acontecimiento', reason: 'Ortografía: se escribe con c (acontecimiento)' },
   agradesco: { fix: 'agradezco', reason: 'Ortografía: se escribe con zc (agradezco)' },
   agradeser: { fix: 'agradecer', reason: 'Ortografía: terminación -ecer con c' },
+  agregla: { fix: 'arregla', reason: 'Error de tipeo evidente (arregla)' },
   amanese: { fix: 'amanece', reason: 'Ortografía: se escribe con c (amanece)' },
   aparese: { fix: 'aparece', reason: 'Ortografía: se escribe con c (aparece)' },
+  aregla: { fix: 'arregla', reason: 'Ortografía: se escribe con rr (arregla)' },
+  areglar: { fix: 'arreglar', reason: 'Ortografía: se escribe con rr (arreglar)' },
+  areglo: { fix: 'arreglo', reason: 'Ortografía: se escribe con rr (arreglo)' },
   asemos: { fix: 'hacemos', reason: 'Ortografía: lleva h y c (hacemos)' },
   asen: { fix: 'hacen', reason: 'Ortografía: lleva h y c (hacen)' },
   aser: { fix: 'hacer', reason: 'Ortografía: lleva h y c (hacer)' },
   boces: { fix: 'voces', reason: 'Ortografía: se escribe con v y c (voces)' },
   cabesa: { fix: 'cabeza', reason: 'Ortografía: se escribe con z (cabeza)' },
   cabesas: { fix: 'cabezas', reason: 'Ortografía: se escribe con z (cabezas)' },
+  carino: { fix: 'cariño', reason: 'Ortografía: lleva ñ (cariño)' },
   ciguiente: { fix: 'siguiente', reason: 'Ortografía: se escribe con s (siguiente)' },
+  cojer: { fix: 'coger', reason: 'Ortografía: se escribe con g (coger)' },
+  cojio: { fix: 'cogió', reason: 'Ortografía: se escribe con g y tilde (cogió)' },
+  companera: { fix: 'compañera', reason: 'Ortografía: lleva ñ (compañera)' },
+  companeras: { fix: 'compañeras', reason: 'Ortografía: lleva ñ (compañeras)' },
+  companero: { fix: 'compañero', reason: 'Ortografía: lleva ñ (compañero)' },
+  companeros: { fix: 'compañeros', reason: 'Ortografía: lleva ñ (compañeros)' },
   conose: { fix: 'conoce', reason: 'Ortografía: se escribe con c (conoce)' },
   conoser: { fix: 'conocer', reason: 'Ortografía: se escribe con c (conocer)' },
   conosia: { fix: 'conocía', reason: 'Ortografía: se escribe con c y tilde (conocía)' },
@@ -1337,7 +2221,6 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   corasón: { fix: 'corazón', reason: 'Ortografía: se escribe con z (corazón)' },
   crese: { fix: 'crece', reason: 'Ortografía: se escribe con c (crece)' },
   crugir: { fix: 'crujir', reason: 'Ortografía: se escribe con j (crujir)' },
-  decepcion: { fix: 'decepción', reason: 'Ortografía: falta tilde (decepción)' },
   decicion: { fix: 'decisión', reason: 'Ortografía: se escribe decisión (c / s y tilde)' },
   desalluno: { fix: 'desayuno', reason: 'Ortografía: se escribe con y (desayuno)' },
   desaparese: { fix: 'desaparece', reason: 'Ortografía: se escribe con c (desaparece)' },
@@ -1358,6 +2241,7 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   ensima: { fix: 'encima', reason: 'Ortografía: se escribe con c (encima)' },
   entonses: { fix: 'entonces', reason: 'Ortografía: se escribe con c (entonces)' },
   equipage: { fix: 'equipaje', reason: 'Ortografía: terminación -aje con j' },
+  esandalo: { fix: 'escándalo', reason: 'Error de tipeo / falta tilde (escándalo)' },
   escojer: { fix: 'escoger', reason: 'Ortografía: terminación -ger con g' },
   escusa: { fix: 'excusa', reason: 'Ortografía: se escribe con x (excusa)' },
   eselente: { fix: 'excelente', reason: 'Ortografía: se escribe con xc (excelente)' },
@@ -1370,6 +2254,8 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   esistencia: { fix: 'existencia', reason: 'Ortografía: se escribe con x (existencia)' },
   esistir: { fix: 'existir', reason: 'Ortografía: se escribe con x (existir)' },
   esito: { fix: 'éxito', reason: 'Ortografía: se escribe con x y tilde (éxito)' },
+  espanol: { fix: 'español', reason: 'Ortografía: lleva ñ (español)' },
+  espanola: { fix: 'española', reason: 'Ortografía: lleva ñ (española)' },
   espegismo: { fix: 'espejismo', reason: 'Ortografía: se escribe con j (espejismo)' },
   esplicar: { fix: 'explicar', reason: 'Ortografía: se escribe con x (explicar)' },
   esplosion: { fix: 'explosión', reason: 'Ortografía: se escribe con x y tilde (explosión)' },
@@ -1378,6 +2264,7 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   estenso: { fix: 'extenso', reason: 'Ortografía: se escribe con x (extenso)' },
   esterior: { fix: 'exterior', reason: 'Ortografía: se escribe con x (exterior)' },
   estraer: { fix: 'extraer', reason: 'Ortografía: se escribe con x (extraer)' },
+  estrana: { fix: 'extraña', reason: 'Ortografía: se escribe con x y ñ (extraña)' },
   estranio: { fix: 'extraño', reason: 'Ortografía: se escribe con x y ñ (extraño)' },
   estrano: { fix: 'extraño', reason: 'Ortografía: se escribe con x y ñ (extraño)' },
   estraño: { fix: 'extraño', reason: 'Ortografía: se escribe con x (extraño)' },
@@ -1386,7 +2273,7 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   exelente: { fix: 'excelente', reason: 'Ortografía: se escribe con xc (excelente)' },
   exepcion: { fix: 'excepción', reason: 'Ortografía: se escribe con xc y tilde (excepción)' },
   exijir: { fix: 'exigir', reason: 'Ortografía: terminación -gir con g' },
-  exito: { fix: 'éxito', reason: 'Ortografía: falta tilde (éxito)' },
+  extrana: { fix: 'extraña', reason: 'Ortografía: lleva ñ (extraña)' },
   felis: { fix: 'feliz', reason: 'Ortografía: se escribe con z (feliz)' },
   felises: { fix: 'felices', reason: 'Ortografía: se escribe con c (felices)' },
   felisidad: { fix: 'felicidad', reason: 'Ortografía: se escribe con c (felicidad)' },
@@ -1416,21 +2303,29 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   luses: { fix: 'luces', reason: 'Ortografía: se escribe con c (luces)' },
   majia: { fix: 'magia', reason: 'Ortografía: se escribe con g (magia)' },
   majico: { fix: 'mágico', reason: 'Ortografía: se escribe con g y tilde (mágico)' },
+  manana: { fix: 'mañana', reason: 'Ortografía: lleva ñ (mañana)' },
   marjen: { fix: 'margen', reason: 'Ortografía: se escribe con g (margen)' },
   mensage: { fix: 'mensaje', reason: 'Ortografía: terminación -aje con j' },
   merese: { fix: 'merece', reason: 'Ortografía: se escribe con c (merece)' },
+  montana: { fix: 'montaña', reason: 'Ortografía: lleva ñ (montaña)' },
+  montanas: { fix: 'montañas', reason: 'Ortografía: lleva ñ (montañas)' },
   nase: { fix: 'nace', reason: 'Ortografía: se escribe con c (nace)' },
   nesecita: { fix: 'necesita', reason: 'Ortografía: se escribe con c y s (necesita)' },
   nesecito: { fix: 'necesito', reason: 'Ortografía: se escribe con c y s (necesito)' },
   nesesario: { fix: 'necesario', reason: 'Ortografía: se escribe con c (necesario)' },
   nesesita: { fix: 'necesita', reason: 'Ortografía: se escribe con c (necesita)' },
   nesesito: { fix: 'necesito', reason: 'Ortografía: se escribe con c (necesito)' },
+  nina: { fix: 'niña', reason: 'Ortografía: lleva ñ (niña)' },
+  ninas: { fix: 'niñas', reason: 'Ortografía: lleva ñ (niñas)' },
+  nino: { fix: 'niño', reason: 'Ortografía: lleva ñ (niño)' },
+  ninos: { fix: 'niños', reason: 'Ortografía: lleva ñ (niños)' },
   nosion: { fix: 'noción', reason: 'Ortografía: se escribe con c y tilde (noción)' },
   obedeser: { fix: 'obedecer', reason: 'Ortografía: terminación -ecer con c' },
   ofrese: { fix: 'ofrece', reason: 'Ortografía: se escribe con c (ofrece)' },
   ofreser: { fix: 'ofrecer', reason: 'Ortografía: terminación -ecer con c' },
   orijen: { fix: 'origen', reason: 'Ortografía: se escribe con g (origen)' },
   oscureser: { fix: 'oscurecer', reason: 'Ortografía: terminación -ecer con c' },
+  otono: { fix: 'otoño', reason: 'Ortografía: lleva ñ (otoño)' },
   pacion: { fix: 'pasión', reason: 'Ortografía: se escribe con s y tilde (pasión)' },
   paisage: { fix: 'paisaje', reason: 'Ortografía: terminación -aje con j' },
   pajina: { fix: 'página', reason: 'Ortografía: se escribe con g y tilde (página)' },
@@ -1442,6 +2337,10 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   penso: { fix: 'pensó', reason: 'Falta tilde ortográfica (pensó)' },
   penzar: { fix: 'pensar', reason: 'Ortografía: se escribe con s (pensar)' },
   penzo: { fix: 'pensó', reason: 'Ortografía: se escribe con s y tilde (pensó)' },
+  pequena: { fix: 'pequeña', reason: 'Ortografía: lleva ñ (pequeña)' },
+  pequenas: { fix: 'pequeñas', reason: 'Ortografía: lleva ñ (pequeñas)' },
+  pequeno: { fix: 'pequeño', reason: 'Ortografía: lleva ñ (pequeño)' },
+  pequenos: { fix: 'pequeños', reason: 'Ortografía: lleva ñ (pequeños)' },
   permaneser: { fix: 'permanecer', reason: 'Ortografía: terminación -ecer con c' },
   personage: { fix: 'personaje', reason: 'Ortografía: terminación -aje con j' },
   perteneser: { fix: 'pertenecer', reason: 'Ortografía: terminación -ecer con c' },
@@ -1465,6 +2364,10 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   rujir: { fix: 'rugir', reason: 'Ortografía: terminación -gir con g' },
   salvage: { fix: 'salvaje', reason: 'Ortografía: terminación -aje con j' },
   sencacion: { fix: 'sensación', reason: 'Ortografía: se escribe con s, c y tilde (sensación)' },
+  senor: { fix: 'señor', reason: 'Ortografía: lleva ñ (señor)' },
+  senora: { fix: 'señora', reason: 'Ortografía: lleva ñ (señora)' },
+  senores: { fix: 'señores', reason: 'Ortografía: lleva ñ (señores)' },
+  senorita: { fix: 'señorita', reason: 'Ortografía: lleva ñ (señorita)' },
   sensasion: { fix: 'sensación', reason: 'Ortografía: se escribe con c y tilde (sensación)' },
   serca: { fix: 'cerca', reason: 'Ortografía: se escribe con c (cerca)' },
   sercania: { fix: 'cercanía', reason: 'Ortografía: se escribe con c y tilde (cercanía)' },
@@ -1477,6 +2380,7 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   sinco: { fix: 'cinco', reason: 'Ortografía: se escribe con c (cinco)' },
   sonriza: { fix: 'sonrisa', reason: 'Ortografía: se escribe con s (sonrisa)' },
   sonrizas: { fix: 'sonrisas', reason: 'Ortografía: se escribe con s (sonrisas)' },
+  suenos: { fix: 'sueños', reason: 'Ortografía: lleva ñ (sueños)' },
   surjir: { fix: 'surgir', reason: 'Ortografía: terminación -gir con g' },
   suseso: { fix: 'suceso', reason: 'Ortografía: se escribe con c (suceso)' },
   teger: { fix: 'tejer', reason: 'Ortografía: se escribe con j (tejer)' },
@@ -1494,25 +2398,60 @@ const UNAMBIGUOUS_SPELLING: Record<string, { fix: string; reason: string }> = {
   zentimiento: { fix: 'sentimiento', reason: 'Ortografía: se escribe con s (sentimiento)' },
   zentir: { fix: 'sentir', reason: 'Ortografía: se escribe con s (sentir)' },
 
-  // Errores claros de tipeo / inversión
+  alrededor_err: { fix: 'alrededor', reason: 'dummy' },
+  alrrededor: { fix: 'alrededor', reason: 'Ortografía: tras l va una sola r (alrededor)' },
+  aci: { fix: 'así', reason: 'Ortografía: se escribe con s y tilde (así)' },
   ahroa: { fix: 'ahora', reason: 'Error de tipeo evidente (ahora)' },
+  almenos: { fix: 'al menos', reason: 'Ortografía: se escribe en dos palabras (al menos)' },
+  alomejor: { fix: 'a lo mejor', reason: 'Ortografía: se escribe separado (a lo mejor)' },
   aohra: { fix: 'ahora', reason: 'Error de tipeo evidente (ahora)' },
+  apartir: { fix: 'a partir', reason: 'Ortografía: se escribe separado (a partir)' },
+  atraves: { fix: 'a través', reason: 'Ortografía: se escribe separado y con tilde (a través)' },
+  através: { fix: 'a través', reason: 'Ortografía: se escribe separado (a través)' },
+  atravez: { fix: 'a través', reason: 'Ortografía: se escribe separado, con s y tilde (a través)' },
+  aunqe: { fix: 'aunque', reason: 'Error de tipeo evidente (aunque)' },
+  aveces: { fix: 'a veces', reason: 'Ortografía: se escribe en dos palabras (a veces)' },
   commigo: { fix: 'conmigo', reason: 'Ortografía: se escribe conmigo (nm)' },
   comtigo: { fix: 'contigo', reason: 'Ortografía: se escribe contigo (nt)' },
   cuadno: { fix: 'cuando', reason: 'Error de tipeo evidente (cuando)' },
   cundo: { fix: 'cuando', reason: 'Error de tipeo evidente (cuando)' },
+  deacuerdo: { fix: 'de acuerdo', reason: 'Ortografía: se escribe separado (de acuerdo)' },
+  derepente: { fix: 'de repente', reason: 'Ortografía: se escribe en dos palabras (de repente)' },
+  derrepente: { fix: 'de repente', reason: 'Ortografía: se escribe separado y con una r (de repente)' },
   despeus: { fix: 'después', reason: 'Error de tipeo evidente (después)' },
   despúes: { fix: 'después', reason: 'Tilde mal ubicada: va en la e (después)' },
+  deverdad: { fix: 'de verdad', reason: 'Ortografía: se escribe separado (de verdad)' },
+  encambio: { fix: 'en cambio', reason: 'Ortografía: se escribe separado (en cambio)' },
+  encuanto: { fix: 'en cuanto', reason: 'Ortografía: se escribe en dos palabras (en cuanto)' },
+  enfin: { fix: 'en fin', reason: 'Ortografía: se escribe separado (en fin)' },
+  enmedio: { fix: 'en medio', reason: 'Ortografía: se escribe en dos palabras (en medio)' },
+  enrredar: { fix: 'enredar', reason: 'Ortografía: tras n va una sola r (enredar)' },
+  enrredo: { fix: 'enredo', reason: 'Ortografía: tras n va una sola r (enredo)' },
+  enserio: { fix: 'en serio', reason: 'Ortografía: se escribe en dos palabras (en serio)' },
+  enverdad: { fix: 'en verdad', reason: 'Ortografía: se escribe separado (en verdad)' },
+  haci: { fix: 'así', reason: 'Ortografía: se escribe sin h, con s y tilde (así)' },
+  hasi: { fix: 'así', reason: 'Ortografía: se escribe sin h y con tilde (así)' },
+  nomas: { fix: 'no más', reason: 'Ortografía: se escribe separado y con tilde (no más)' },
+  ocacion: { fix: 'ocasión', reason: 'Ortografía: se escribe con s y tilde (ocasión)' },
+  ocación: { fix: 'ocasión', reason: 'Ortografía: se escribe con s (ocasión)' },
+  osea: { fix: 'o sea', reason: 'Ortografía: se escribe separado (o sea)' },
+  porcierto: { fix: 'por cierto', reason: 'Ortografía: se escribe separado (por cierto)' },
+  porfavor: { fix: 'por favor', reason: 'Ortografía: se escribe separado (por favor)' },
+  porsupuesto: { fix: 'por supuesto', reason: 'Ortografía: se escribe separado (por supuesto)' },
   poruqe: { fix: 'porque', reason: 'Error de tipeo evidente (porque)' },
   proque: { fix: 'porque', reason: 'Error de tipeo evidente (porque)' },
   qeu: { fix: 'que', reason: 'Error de tipeo evidente (que)' },
+  sinembargo: { fix: 'sin embargo', reason: 'Ortografía: se escribe en dos palabras (sin embargo)' },
+  sonrreir: { fix: 'sonreír', reason: 'Ortografía: tras n va una sola r y tilde (sonreír)' },
+  sonrrie: { fix: 'sonríe', reason: 'Ortografía: tras n va una sola r y tilde (sonríe)' },
+  sonrrisa: { fix: 'sonrisa', reason: 'Ortografía: tras n va una sola r (sonrisa)' },
+  talvez: { fix: 'tal vez', reason: 'Ortografía: se escribe en dos palabras (tal vez)' },
   tambein: { fix: 'también', reason: 'Error de tipeo evidente (también)' },
   tamben: { fix: 'también', reason: 'Error de tipeo evidente (también)' },
   tambiéen: { fix: 'también', reason: 'Error de tipeo evidente (también)' },
 };
 
-// Clean out placeholder undefined sentinel if any
-delete UNAMBIGUOUS_SPELLING.hicieron;
+delete UNAMBIGUOUS_SPELLING.alrededor_err;
 
 const SPANISH_ABBREVIATIONS = new Set<string>([
   'sr',
@@ -1792,6 +2731,208 @@ const SECOND_PERSON_VERBS = new Set<string>([
   'sabras',
 ]);
 
+const INTERROGATIVE_WORDS_MAP: Record<string, string> = {
+  que: 'qué',
+  como: 'cómo',
+  cuando: 'cuándo',
+  donde: 'dónde',
+  adonde: 'adónde',
+  quien: 'quién',
+  quienes: 'quiénes',
+  cual: 'cuál',
+  cuales: 'cuáles',
+  cuanto: 'cuánto',
+  cuanta: 'cuánta',
+  cuantos: 'cuántos',
+  cuantas: 'cuántas',
+};
+
+const INDIRECT_QUESTION_TRIGGERS = new Set<string>([
+  'se',
+  'sé',
+  'sabia',
+  'sabía',
+  'sabe',
+  'sabes',
+  'sabemos',
+  'saben',
+  'saber',
+  'entiendo',
+  'entiende',
+  'entiendes',
+  'entender',
+  'comprendo',
+  'comprende',
+  'comprender',
+  'dime',
+  'decime',
+  'contame',
+  'cuentame',
+  'cuéntame',
+  'pregunto',
+  'preguntó',
+  'preguntaba',
+  'preguntar',
+  'averiguar',
+  'explica',
+  'explicar',
+  'explicame',
+  'explícame',
+  'importa',
+  'recuerdo',
+  'olvide',
+  'olvidé',
+  'imagino',
+  'imaginas',
+]);
+
+const ESTA_FOLLOWED_BY_SAFE = new Set<string>([
+  'bien',
+  'mal',
+  'aquí',
+  'aqui',
+  'ahí',
+  'ahi',
+  'allí',
+  'alli',
+  'acá',
+  'aca',
+  'allá',
+  'alla',
+  'listo',
+  'vivo',
+  'muerto',
+  'solo',
+  'seguro',
+  'lleno',
+  'vacío',
+  'vacio',
+  'oscuro',
+  'dormido',
+  'despierto',
+  'enamorado',
+  'herido',
+  'cansado',
+  'enfermo',
+  'loco',
+  'cerca',
+  'lejos',
+  'dentro',
+  'fuera',
+  'afuera',
+  'arriba',
+  'abajo',
+  'claro',
+  'peor',
+  'mejor',
+  'pasando',
+  'mirando',
+  'esperando',
+  'llorando',
+  'mintiendo',
+  'durmiendo',
+  'pensando',
+  'buscando',
+  'hablando',
+  'sucediendo',
+  'ocurriendo',
+  'haciendo',
+  'diciendo',
+]);
+
+const PAST_PARTICIPLES_AFTER_HABER = new Set<string>([
+  'hablado',
+  'dicho',
+  'hecho',
+  'visto',
+  'ido',
+  'sido',
+  'estado',
+  'tenido',
+  'podido',
+  'querido',
+  'sabido',
+  'venido',
+  'vuelto',
+  'puesto',
+  'escrito',
+  'abierto',
+  'roto',
+  'muerto',
+  'llamado',
+  'mirado',
+  'llegado',
+  'pasado',
+  'quedado',
+  'dejado',
+  'sentido',
+  'pensado',
+  'creido',
+  'creído',
+  'oido',
+  'oído',
+  'caido',
+  'caído',
+  'leido',
+  'leído',
+  'traido',
+  'traído',
+  'dado',
+  'tomado',
+  'amado',
+  'odiado',
+  'esperado',
+  'buscado',
+  'encontrado',
+  'perdido',
+  'ganado',
+  'dormido',
+  'corrido',
+  'salido',
+  'entrado',
+  'subido',
+  'bajado',
+  'empezado',
+  'comenzado',
+  'terminado',
+  'acabado',
+  'cambiado',
+  'tocado',
+  'besado',
+  'abrazado',
+  'llorado',
+  'reido',
+  'reído',
+  'sonreido',
+  'sonreído',
+  'gritado',
+  'susurrado',
+  'prometido',
+  'mentido',
+  'confesado',
+  'decidido',
+  'elegido',
+  'olvidado',
+  'recordado',
+  'imaginado',
+  'sonado',
+  'soñado',
+  'intentado',
+  'logrado',
+  'conseguido',
+  'sufrido',
+  'vivido',
+  'nacido',
+  'crecido',
+  'desaparecido',
+  'aparecido',
+  'ocurrido',
+  'sucedido',
+  'rotos',
+  'vueltos',
+  'abiertos',
+]);
+
 const COLLAPSE_DOUBLE_WHITELIST = new Set<string>([
   'que',
   'por',
@@ -1916,7 +3057,9 @@ function buildProtectedTokenSet(protectedTerms: string[] = []): Set<string> {
   return set;
 }
 
-function getParagraphBounds(text: string): Array<{ index: number; start: number; end: number; content: string }> {
+function getParagraphBounds(
+  text: string,
+): Array<{ index: number; start: number; end: number; content: string }> {
   const result: Array<{ index: number; start: number; end: number; content: string }> = [];
   let start = 0;
   let idx = 0;
@@ -1935,7 +3078,10 @@ function getParagraphBounds(text: string): Array<{ index: number; start: number;
   return result;
 }
 
-function findParagraphIndex(bounds: Array<{ index: number; start: number; end: number }>, offset: number): number {
+function findParagraphIndex(
+  bounds: Array<{ index: number; start: number; end: number }>,
+  offset: number,
+): number {
   for (const b of bounds) {
     if (offset >= b.start && offset <= b.end) return b.index;
   }
@@ -1961,7 +3107,96 @@ function isAtSentenceStart(text: string, wordStart: number): boolean {
   if (text[i] === '.' || text[i] === '!' || text[i] === '?' || text[i] === ':') {
     return true;
   }
+  // Guion corto de diálogo al inicio de línea (antes de convertirse en —)
+  if (text[i] === '-') {
+    const lineStart = text.lastIndexOf('\n', i - 1) + 1;
+    if (/^[ \t-]*$/.test(text.slice(lineStart, i + 1))) {
+      return true;
+    }
+  }
   return false;
+}
+
+/**
+ * Reglas morfológicas 100 % seguras de acentuación en español
+ * (sufijos -ción/-sión, gerundios con enclíticos -ándo/-iéndo, y adverbios en -mente).
+ */
+function detectAlgorithmicAccent(rawWord: string, lower: string): { replacement: string; reason: string } | null {
+  if (SAFE_WORD_ALLOWLIST.has(lower)) return null;
+
+  // 1) Sustantivos agudos en -ción y -sión sin tilde
+  if (lower.length >= 5 && lower.endsWith('cion')) {
+    const fixed = `${lower.slice(0, -4)}ción`;
+    return {
+      replacement: preserveCase(rawWord, fixed),
+      reason: `Falta tilde en la terminación «-ción» (${preserveCase(rawWord, fixed)})`,
+    };
+  }
+  if (lower.length >= 5 && lower.endsWith('sion') && !lower.endsWith('ssion')) {
+    const fixed = `${lower.slice(0, -4)}sión`;
+    return {
+      replacement: preserveCase(rawWord, fixed),
+      reason: `Falta tilde en la terminación «-sión» (${preserveCase(rawWord, fixed)})`,
+    };
+  }
+
+  // 2) Gerundios con pronombres enclíticos (-ándose, -iéndolo, -ándoselo, etc.)
+  const gerundDouble = lower.match(
+    /^([a-záéíóúüñ]+?)(ando|iendo)(me|te|se|nos|os)(lo|la|los|las)$/,
+  );
+  if (gerundDouble) {
+    const [, stem, ending, p1, p2] = gerundDouble;
+    const accentedEnding = ending === 'ando' ? 'ándo' : 'iéndo';
+    const fixed = `${stem}${accentedEnding}${p1}${p2}`;
+    return {
+      replacement: preserveCase(rawWord, fixed),
+      reason: `Falta tilde en el gerundio con pronombres (${preserveCase(rawWord, fixed)})`,
+    };
+  }
+  const gerundSingle = lower.match(
+    /^([a-záéíóúüñ]+?)(ando|iendo)(me|te|se|nos|os|lo|la|los|las|le|les)$/,
+  );
+  if (gerundSingle) {
+    const [, stem, ending, p1] = gerundSingle;
+    const accentedEnding = ending === 'ando' ? 'ándo' : 'iéndo';
+    const fixed = `${stem}${accentedEnding}${p1}`;
+    return {
+      replacement: preserveCase(rawWord, fixed),
+      reason: `Falta tilde en el gerundio con pronombre (${preserveCase(rawWord, fixed)})`,
+    };
+  }
+
+  // 3) Adverbios en -mente cuyo adjetivo base lleva tilde inequívoca
+  if (lower.length > 7 && lower.endsWith('mente')) {
+    const base = lower.slice(0, -5);
+    const accentedBase = UNAMBIGUOUS_ACCENTS[base];
+    if (accentedBase) {
+      const fixed = `${accentedBase}mente`;
+      return {
+        replacement: preserveCase(rawWord, fixed),
+        reason: `Los adverbios en «-mente» conservan la tilde del adjetivo (${preserveCase(rawWord, fixed)})`,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Regla ortográfica universal nb -> mb y np -> mp (y luego verificación de tilde).
+ */
+function detectMbMpOrthography(rawWord: string, lower: string): { replacement: string; reason: string } | null {
+  if (SAFE_WORD_ALLOWLIST.has(lower)) return null;
+  if (!/(?:nb|np)/.test(lower)) return null;
+  // Evitar palabras compuestas extranjeras obvias
+  if (lower.startsWith('non') && lower.length > 6) return null;
+  const fixedBase = lower.replace(/n([bp])/g, 'm$1');
+  if (fixedBase === lower) return null;
+  const withAccent = UNAMBIGUOUS_ACCENTS[fixedBase] ?? detectAlgorithmicAccent(fixedBase, fixedBase)?.replacement ?? fixedBase;
+  return {
+    replacement: preserveCase(rawWord, withAccent),
+    reason: `Ortografía: siempre se escribe m antes de b o p (${preserveCase(rawWord, withAccent)})`,
+  };
 }
 
 function detectTypoRepeatedLetters(
@@ -1994,7 +3229,25 @@ function detectTypoRepeatedLetters(
   }
 
   // 3) Consonantes dobles inválidas en español (no ll, rr, cc, nn) cuando reducida coincide con palabra española conocida
-  const invalidDoubles = ['bb', 'dd', 'ff', 'gg', 'hh', 'jj', 'kk', 'mm', 'pp', 'qq', 'ss', 'tt', 'vv', 'ww', 'xx', 'yy', 'zz'];
+  const invalidDoubles = [
+    'bb',
+    'dd',
+    'ff',
+    'gg',
+    'hh',
+    'jj',
+    'kk',
+    'mm',
+    'pp',
+    'qq',
+    'ss',
+    'tt',
+    'vv',
+    'ww',
+    'xx',
+    'yy',
+    'zz',
+  ];
   for (const dbl of invalidDoubles) {
     if (lower.includes(dbl)) {
       const candidate = lower.replace(new RegExp(dbl, 'g'), dbl[0]);
@@ -2011,6 +3264,632 @@ function detectTypoRepeatedLetters(
           reason: 'Consonante duplicada por error de tipeo',
         };
       }
+    }
+  }
+
+  return null;
+}
+
+interface TokenInfo {
+  raw: string;
+  lower: string;
+  start: number;
+  end: number;
+}
+
+function tokenizeWords(text: string): TokenInfo[] {
+  const tokens: TokenInfo[] = [];
+  const wordRegex = /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = wordRegex.exec(text)) !== null) {
+    tokens.push({
+      raw: m[0],
+      lower: m[0].toLowerCase(),
+      start: m.index,
+      end: m.index + m[0].length,
+    });
+  }
+  return tokens;
+}
+
+function isInsideQuestionOrExclamationClause(text: string, wordStart: number): {
+  isQuestion: boolean;
+  isExclamation: boolean;
+  startsRightAfterOpener: boolean;
+} {
+  const lineStart = text.lastIndexOf('\n', wordStart - 1) + 1;
+  const lineEndRaw = text.indexOf('\n', wordStart);
+  const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+
+  let startsRightAfterOpener = false;
+  let k = wordStart - 1;
+  while (k >= lineStart && /[ \t"«“(\[—-]/.test(text[k])) {
+    k -= 1;
+  }
+  if (k >= lineStart && (text[k] === '¿' || text[k] === '¡')) {
+    startsRightAfterOpener = true;
+  }
+
+  let hasQOpen = false;
+  let hasEOpen = false;
+  for (let i = wordStart - 1; i >= lineStart; i -= 1) {
+    const ch = text[i];
+    if (ch === '¿') {
+      hasQOpen = true;
+      break;
+    }
+    if (ch === '¡') {
+      hasEOpen = true;
+      break;
+    }
+    if (ch === '.' || ch === '?' || ch === '!' || ch === '…' || ch === ';' || ch === '—') {
+      break;
+    }
+  }
+
+  let hasQClose = false;
+  let hasEClose = false;
+  for (let i = wordStart; i < lineEnd; i += 1) {
+    const ch = text[i];
+    if (ch === '?') {
+      hasQClose = true;
+      break;
+    }
+    if (ch === '!') {
+      hasEClose = true;
+      break;
+    }
+    if (ch === '.' || ch === '¿' || ch === '¡' || ch === '…' || ch === ';' || ch === '—') {
+      break;
+    }
+  }
+
+  return {
+    isQuestion: hasQOpen || hasQClose,
+    isExclamation: hasEOpen || hasEClose,
+    startsRightAfterOpener,
+  };
+}
+
+function detectContextualRule(
+  text: string,
+  tokens: TokenInfo[],
+  idx: number,
+  options?: { allowOpenClauseEnd?: boolean },
+): { category: SpellSuggestionCategory; label: string; replacement: string; reason: string } | null {
+  const allowOpenClauseEnd = options?.allowOpenClauseEnd ?? true;
+  const tok = tokens[idx];
+  const { raw, lower, start, end } = tok;
+  const prevTok = idx > 0 ? tokens[idx - 1] : null;
+  const nextTok = idx + 1 < tokens.length ? tokens[idx + 1] : null;
+  const prev2Tok = idx > 1 ? tokens[idx - 2] : null;
+  const next2Tok = idx + 2 < tokens.length ? tokens[idx + 2] : null;
+
+  const betweenPrevAndCurr = prevTok ? text.slice(prevTok.end, start) : '';
+  const betweenCurrAndNext = nextTok ? text.slice(end, nextTok.start) : text.slice(end);
+  const charRightAfter = text[end] ?? '';
+  const rightTail = text.slice(end, end + 6);
+  const endsWithRealPunctOrNewline = /^[ \t]*(?:[.,;:!?—)\]\n])/.test(rightTail);
+  const endsAtBufferEnd = charRightAfter === '' || /^[ \t]*$/.test(text.slice(end));
+  const endsClauseOrPunct = endsWithRealPunctOrNewline || (allowOpenClauseEnd && endsAtBufferEnd);
+
+  // 1) "el" -> "él"
+  if (lower === 'el') {
+    let isPronounEl = false;
+    if (nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext)) {
+      if (THIRD_PERSON_VERBS_AFTER_EL.has(nextTok.lower)) {
+        isPronounEl = true;
+      } else if (NEGATION_OR_ADVERB_BEFORE_VERB.has(nextTok.lower) && next2Tok) {
+        const gap2 = text.slice(nextTok.end, next2Tok.start);
+        if (!/[.,;:!?¿¡\n—]/.test(gap2) && THIRD_PERSON_VERBS_AFTER_EL.has(next2Tok.lower)) {
+          isPronounEl = true;
+        }
+      }
+    }
+    if (
+      !isPronounEl &&
+      prevTok &&
+      PREPOSITIONS_BEFORE_PRONOUN.has(prevTok.lower) &&
+      !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) &&
+      endsClauseOrPunct
+    ) {
+      isPronounEl = true;
+    }
+    if (isPronounEl) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'él'),
+        reason: 'Aquí «él» funciona como pronombre personal y lleva tilde',
+      };
+    }
+  }
+
+  // 2) "mi" -> "mí"
+  if (lower === 'mi') {
+    if (
+      prevTok &&
+      PREPOSITIONS_BEFORE_PRONOUN.has(prevTok.lower) &&
+      !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) &&
+      endsClauseOrPunct
+    ) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'mí'),
+        reason: 'Después de preposición y sin sustantivo, «mí» es pronombre y lleva tilde',
+      };
+    }
+  }
+
+  // 3) "tu" -> "tú"
+  if (lower === 'tu') {
+    if (
+      nextTok &&
+      !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) &&
+      SECOND_PERSON_VERBS.has(nextTok.lower)
+    ) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'tú'),
+        reason: 'Aquí «tú» es pronombre personal y lleva tilde',
+      };
+    }
+  }
+
+  // 4) "mas" -> "más"
+  if (lower === 'mas') {
+    const prevPhrase = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextPhrase = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const isQuantifierMas =
+      ['mucho', 'poco', 'nada', 'algo', 'aun', 'aún', 'todavia', 'todavía', 'cada'].includes(prevPhrase) ||
+      ['que', 'de', 'tarde', 'temprano', 'lejos', 'cerca', 'fuerte', 'rápido', 'rapido', 'alto', 'bajo', 'grande', 'pequeño', 'oscuro', 'claro', 'frío', 'frio', 'allá', 'alla', 'acá', 'aca', 'o', 'bien'].includes(nextPhrase);
+    if (isQuantifierMas) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'más'),
+        reason: 'En comparaciones o adverbio de cantidad, «más» lleva tilde',
+      };
+    }
+  }
+
+  // 5) "esta" -> "está"
+  if (lower === 'esta') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const prevForcesVerb = [
+      'no',
+      'ya',
+      'él',
+      'el',
+      'ella',
+      'eso',
+      'esto',
+      'aquello',
+      'todo',
+      'nada',
+      'alguien',
+      'nadie',
+      'quien',
+      'quién',
+      'donde',
+      'dónde',
+      'como',
+      'cómo',
+      'aquí',
+      'aqui',
+      'ahí',
+      'ahi',
+      'allí',
+      'alli',
+      'acá',
+      'aca',
+      'allá',
+      'alla',
+      'todavía',
+      'todavia',
+      'aún',
+      'aun',
+    ].includes(prevClean);
+    const nextForcesVerb = ESTA_FOLLOWED_BY_SAFE.has(nextClean);
+    if (prevForcesVerb || nextForcesVerb) {
+      return {
+        category: 'tilde',
+        label: 'Tilde',
+        replacement: preserveCase(raw, 'está'),
+        reason: 'Aquí «está» es verbo (del verbo estar) y lleva tilde',
+      };
+    }
+  }
+
+  // 6) "estas" -> "estás"
+  if (lower === 'estas') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const clause = isInsideQuestionOrExclamationClause(text, start);
+    const prevForcesVerb = ['tú', 'tu', 'vos', 'no', 'ya', 'cómo', 'como', 'dónde', 'donde', 'todavía', 'todavia', 'aún', 'aun'].includes(prevClean);
+    const nextForcesVerb = ESTA_FOLLOWED_BY_SAFE.has(nextClean);
+    const atEndOfQuestion = clause.isQuestion && /^[ \t]*[?!]+/.test(text.slice(end, end + 6));
+    if (prevForcesVerb || nextForcesVerb || atEndOfQuestion) {
+      return {
+        category: 'tilde',
+        label: 'Tilde',
+        replacement: preserveCase(raw, 'estás'),
+        reason: 'Aquí «estás» es verbo (del verbo estar) y lleva tilde',
+      };
+    }
+  }
+
+  // 7) "si" -> "sí"
+  if (lower === 'si') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const isQueSiEnd = prevClean === 'que' && endsClauseOrPunct;
+    const isReflexiveSi =
+      ['por', 'para', 'entre', 'sobre', 'a', 'en'].includes(prevClean) &&
+      (nextClean === 'mismo' || nextClean === 'misma' || nextClean === 'solo' || nextClean === 'sola' || (prevClean !== 'por' && prevClean !== 'a' && endsClauseOrPunct));
+    const isDialogueAffirmation =
+      /^(?:—|¡)?[ \t]*$/.test(text.slice(Math.max(0, text.lastIndexOf('\n', start - 1) + 1), start)) &&
+      /^[ \t]*[,!.]/.test(text.slice(end, end + 4));
+    if (isQueSiEnd || isReflexiveSi || isDialogueAffirmation) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'sí'),
+        reason: 'Como afirmación o pronombre reflexivo, «sí» lleva tilde',
+      };
+    }
+  }
+
+  // 8) "se" -> "sé"
+  if (lower === 'se') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const prev2Clean = prev2Tok && prevTok && !/[.,;:!?¿¡\n—]/.test(text.slice(prev2Tok.end, prevTok.start)) ? prev2Tok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const next2Clean =
+      nextTok && next2Tok && !/[.,;:!?¿¡\n—]/.test(text.slice(nextTok.end, next2Tok.start))
+        ? next2Tok.lower
+        : '';
+    const isNoSe =
+      prevClean === 'no' &&
+      (endsClauseOrPunct ||
+        nextClean in INTERROGATIVE_WORDS_MAP ||
+        nextClean === 'si' ||
+        (nextClean === 'por' && (next2Clean === 'que' || next2Clean === 'qué')));
+    const isLoSe =
+      (prevClean === 'lo' && (prev2Clean === 'no' || prev2Clean === 'ya' || prev2Clean === 'yo')) ||
+      (prevClean === 'yo' && (nextClean === 'que' || nextClean in INTERROGATIVE_WORDS_MAP || endsClauseOrPunct)) ||
+      (prevClean === 'solo' && nextClean === 'que');
+    if (isNoSe || isLoSe) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'sé'),
+        reason: 'Del verbo saber, «sé» lleva tilde diacrítica',
+      };
+    }
+  }
+
+  // 9) "aun" -> "aún" (cuando equivale a "todavía")
+  if (lower === 'aun') {
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    if (['no', 'mas', 'más', 'menos', 'esta', 'está', 'estaba', 'tenia', 'tenía', 'queda', 'falta', 'así', 'asi'].includes(nextClean)) {
+      return {
+        category: 'tilde',
+        label: 'Tilde diacrítica',
+        replacement: preserveCase(raw, 'aún'),
+        reason: 'Cuando equivale a «todavía», «aún» lleva tilde',
+      };
+    }
+  }
+
+  // 10) "hacia" -> "hacía"
+  if (lower === 'hacia') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    if (
+      ['no', 'él', 'el', 'ella', 'lo', 'me', 'te', 'le', 'se', 'qué', 'que', 'quien', 'quién'].includes(prevClean) ||
+      ['frío', 'frio', 'calor', 'falta', 'tiempo', 'años', 'días', 'dias', 'meses', 'horas', 'nada', 'todo'].includes(nextClean)
+    ) {
+      return {
+        category: 'tilde',
+        label: 'Tilde',
+        replacement: preserveCase(raw, 'hacía'),
+        reason: 'Del verbo hacer en pretérito imperfecto, «hacía» lleva tilde',
+      };
+    }
+  }
+
+  // 11) "sabia" -> "sabía"
+  if (lower === 'sabia') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const prevIndicatesAdjective = [
+      'una',
+      'la',
+      'esta',
+      'esa',
+      'aquella',
+      'mi',
+      'tu',
+      'su',
+      'muy',
+      'tan',
+      'más',
+      'mas',
+      'mujer',
+      'persona',
+      'anciana',
+      'maestra',
+      'dama',
+      'reina',
+      'chica',
+      'joven',
+      'hechicera',
+      'consejera',
+      'decisión',
+      'decision',
+      'elección',
+      'eleccion',
+      'respuesta',
+      'idea',
+      'frase',
+      'palabra',
+      'opinión',
+      'opinion',
+      'medida',
+      'regla',
+      'norma',
+      'ley',
+      'mente',
+      'voz',
+      'forma',
+      'manera',
+    ].includes(prevClean);
+    if (
+      !prevIndicatesAdjective &&
+      (['no', 'yo', 'él', 'el', 'ella', 'lo', 'ya', 'nunca', 'tampoco', 'siempre'].includes(prevClean) ||
+        nextClean === 'que' ||
+        nextClean === 'si' ||
+        nextClean in INTERROGATIVE_WORDS_MAP)
+    ) {
+      return {
+        category: 'tilde',
+        label: 'Tilde',
+        replacement: preserveCase(raw, 'sabía'),
+        reason: 'Del verbo saber en pretérito imperfecto, «sabía» lleva tilde',
+      };
+    }
+  }
+
+  // 12) "seria" -> "sería"
+  if (lower === 'seria') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    if (
+      ['no', 'eso', 'esto', 'aquello', 'lo', 'él', 'el', 'ella', 'cual', 'cuál'].includes(prevClean) ||
+      ['mejor', 'peor', 'posible', 'imposible', 'fácil', 'facil', 'difícil', 'dificil', 'capaz', 'un', 'una', 'el', 'la', 'lo', 'absurdo', 'injusto', 'terrible', 'horrible', 'genial'].includes(nextClean)
+    ) {
+      return {
+        category: 'tilde',
+        label: 'Tilde',
+        replacement: preserveCase(raw, 'sería'),
+        reason: 'Del verbo ser en condicional, «sería» lleva tilde',
+      };
+    }
+  }
+
+  // 13) "cayo" -> "cayó"
+  if (lower === 'cayo') {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    if (['se', 'le', 'me', 'te', 'nos', 'él', 'el', 'ella', 'no', 'casi', 'finalmente'].includes(prevClean)) {
+      return {
+        category: 'tilde',
+        label: 'Tilde',
+        replacement: preserveCase(raw, 'cayó'),
+        reason: 'Del verbo caer en pretérito, «cayó» lleva tilde',
+      };
+    }
+  }
+
+  // 14) Interrogativos y exclamativos (¿qué, ¿cómo, ¿dónde, ¿cuándo, ¿quién, ¿cuál, ¿cuánto, ¿por qué?)
+  if (lower in INTERROGATIVE_WORDS_MAP) {
+    const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+    const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+    const clause = isInsideQuestionOrExclamationClause(text, start);
+
+    // 14a) "por que" -> "por qué" dentro de pregunta o pregunta indirecta
+    if (lower === 'que' && prevClean === 'por') {
+      const prev2Clean = prev2Tok && prevTok && !/[.,;:!?¿¡\n—]/.test(text.slice(prev2Tok.end, prevTok.start)) ? prev2Tok.lower : '';
+      if (clause.isQuestion || INDIRECT_QUESTION_TRIGGERS.has(prev2Clean)) {
+        return {
+          category: 'tilde',
+          label: 'Tilde diacrítica',
+          replacement: preserveCase(raw, 'qué'),
+          reason: 'En preguntas directas o indirectas, «por qué» lleva tilde',
+        };
+      }
+    }
+
+    // 14b) Palabra interrogativa justo al inicio de ¿...?, ¡...! o cláusula con ?/!
+    if (
+      (clause.startsRightAfterOpener || ((clause.isQuestion || clause.isExclamation) && isAtSentenceStart(text, start))) &&
+      !(lower === 'que' && nextClean === 'si')
+    ) {
+      // Evitar convertir "como" si la oración termina en "?" pero empieza con "Como te..."? No, "Como estás?" -> "¿Cómo estás?"
+      // En "¡Que..." / "¿Que..." / "¿Como..." / "¿Donde..." / "¿Cuando..." / "¿Quien..." / "¿Cual..." siempre es interrogativo/exclamativo
+      const accented = INTERROGATIVE_WORDS_MAP[lower];
+      return {
+        category: 'tilde',
+        label: 'Tilde interrogativa',
+        replacement: preserveCase(raw, accented),
+        reason: `En preguntas o exclamaciones, «${preserveCase(raw, accented)}» lleva tilde`,
+      };
+    }
+
+    // 14c) Preguntas indirectas ("no sé qué hacer", "no sabía cómo", "dime dónde")
+    if (INDIRECT_QUESTION_TRIGGERS.has(prevClean)) {
+      if (
+        lower !== 'que' ||
+        endsClauseOrPunct ||
+        ['hacer', 'decir', 'pensar', 'ver', 'es', 'era', 'fue', 'será', 'sera', 'pasa', 'pasó', 'paso', 'ocurre', 'ocurrió', 'significa', 'quieres', 'quiere', 'tienes', 'tiene', 'hay', 'había', 'habia'].includes(nextClean)
+      ) {
+        const accented = INTERROGATIVE_WORDS_MAP[lower];
+        return {
+          category: 'tilde',
+          label: 'Tilde interrogativa',
+          replacement: preserveCase(raw, accented),
+          reason: `En estilo indirecto interrogativo, «${preserveCase(raw, accented)}» lleva tilde`,
+        };
+      }
+    }
+  }
+
+  // 15) Confusiones frecuentes de H / Y en contexto inequívoco
+  const prevClean = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
+  const nextClean = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
+
+  if (lower === 'echo' && ['he', 'has', 'ha', 'había', 'habia', 'habían', 'habian', 'habría', 'habria', 'haya', 'hubiera', 'hubiese', 'hemos', 'han', 'de'].includes(prevClean)) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: preserveCase(raw, 'hecho'),
+      reason: 'Del verbo hacer / locución «de hecho», se escribe con h (hecho)',
+    };
+  }
+
+  if (lower === 'a' && PAST_PARTICIPLES_AFTER_HABER.has(nextClean) && ['se', 'le', 'me', 'te', 'nos', 'lo', 'la', 'no', 'ya', 'nunca', 'siempre', 'él', 'el', 'ella', 'alguien', 'nadie', 'quién', 'quien', 'todo'].includes(prevClean)) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: preserveCase(raw, 'ha'),
+      reason: 'Verbo auxiliar haber antes de participio lleva h (ha)',
+    };
+  }
+
+  if (lower === 'as' && PAST_PARTICIPLES_AFTER_HABER.has(nextClean)) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: preserveCase(raw, 'has'),
+      reason: 'Del verbo haber antes de participio lleva h (has)',
+    };
+  }
+
+  if (lower === 'e' && PAST_PARTICIPLES_AFTER_HABER.has(nextClean) && ['yo', 'no', 'ya', 'te', 'me', 'le', 'se', 'lo', 'la', 'nunca', 'siempre', ''].includes(prevClean)) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: preserveCase(raw, 'he'),
+      reason: 'Del verbo haber antes de participio lleva h (he)',
+    };
+  }
+
+  if (lower === 'ay') {
+    if (prevClean === 'no' || ['que', 'alguien', 'nadie', 'algo', 'nada', 'un', 'una', 'mucho', 'mucha', 'muchos', 'muchas'].includes(nextClean)) {
+      return {
+        category: 'ortografia',
+        label: 'Ortografía',
+        replacement: preserveCase(raw, 'hay'),
+        reason: 'Del verbo haber se escribe «hay»',
+      };
+    }
+    if (['por', 'desde', 'hasta', 'hacia', 'justo'].includes(prevClean)) {
+      return {
+        category: 'ortografia',
+        label: 'Ortografía',
+        replacement: preserveCase(raw, 'ahí'),
+        reason: 'El adverbio de lugar se escribe «ahí»',
+      };
+    }
+  }
+
+  if (lower === 'haber' && ['si', 'que', 'qué', 'cómo', 'como', 'quién', 'quien', 'cuándo', 'cuando'].includes(nextClean) && !['va', 'puede', 'debe', 'suele', 'parece', 'sin', 'por', 'al', 'de'].includes(prevClean)) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: preserveCase(raw, 'a ver'),
+      reason: 'Para expresar expectación o comprobación se escribe «a ver»',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Evalúa una palabra aislada (sin contexto) contra el diccionario inequívoco y reglas morfológicas,
+ * respetando siempre glosario, nombres propios y palabras válidas/modismos.
+ */
+function evaluateStandaloneWordFix(
+  text: string,
+  rawWord: string,
+  wordStart: number,
+  protectedSet: Set<string>,
+): { category: SpellSuggestionCategory; label: string; replacement: string; reason: string } | null {
+  const lower = rawWord.toLowerCase();
+
+  if (protectedSet.has(lower)) return null;
+  if (SAFE_WORD_ALLOWLIST.has(lower)) return null;
+
+  const startsUpper = rawWord[0] !== rawWord[0].toLowerCase() && rawWord[0] === rawWord[0].toUpperCase();
+  const isAllCaps = rawWord.length > 1 && rawWord === rawWord.toUpperCase() && rawWord !== rawWord.toLowerCase();
+  const atSentenceStart = isAtSentenceStart(text, wordStart);
+
+  if (startsUpper && !isAllCaps && !atSentenceStart) return null;
+  if (startsUpper && CAPITALIZED_NAME_GUARD.has(lower)) return null;
+
+  const accentFix = UNAMBIGUOUS_ACCENTS[lower];
+  if (accentFix && accentFix !== lower) {
+    const fixed = preserveCase(rawWord, accentFix);
+    return {
+      category: 'tilde',
+      label: 'Tilde',
+      replacement: fixed,
+      reason: `Falta tilde ortográfica en «${fixed}»`,
+    };
+  }
+
+  const algAccent = detectAlgorithmicAccent(rawWord, lower);
+  if (algAccent) {
+    return {
+      category: 'tilde',
+      label: 'Tilde',
+      replacement: algAccent.replacement,
+      reason: algAccent.reason,
+    };
+  }
+
+  const spellingEntry = UNAMBIGUOUS_SPELLING[lower];
+  if (spellingEntry) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: preserveCase(rawWord, spellingEntry.fix),
+      reason: spellingEntry.reason,
+    };
+  }
+
+  const mbMpFix = detectMbMpOrthography(rawWord, lower);
+  if (mbMpFix) {
+    return {
+      category: 'ortografia',
+      label: 'Ortografía',
+      replacement: mbMpFix.replacement,
+      reason: mbMpFix.reason,
+    };
+  }
+
+  if (!startsUpper) {
+    const typoFix = detectTypoRepeatedLetters(rawWord, lower);
+    if (typoFix) {
+      return {
+        category: 'ortografia',
+        label: 'Error de tipeo',
+        replacement: typoFix.replacement,
+        reason: typoFix.reason,
+      };
     }
   }
 
@@ -2066,7 +3945,6 @@ export function analyzeSpanishText(
   const doubleSpaceRegex = /[^\S\r\n]{2,}/g;
   let m: RegExpExecArray | null;
   while ((m = doubleSpaceRegex.exec(text)) !== null) {
-    // Ignorar espacios al inicio exacto de un párrafo si el autor indentó manualmente
     const lineStart = text.lastIndexOf('\n', m.index - 1) + 1;
     if (m.index === lineStart) continue;
     pushSuggestion(
@@ -2102,7 +3980,6 @@ export function analyzeSpanishText(
     if (!line.trim()) continue;
     if (/^\s*(\*{3,}|-{3,}|_{3,})\s*$/.test(line)) continue;
 
-    // Inicio con guión corto: "-Hola" o "- Hola" o "--Hola" o "-- Hola"
     const hyphenDialogue = line.match(/^(\s*)(--|-)([ \t]*)(?=[A-ZÁÉÍÓÚÜÑa-záéíóúüñ¿¡"«])/);
     if (hyphenDialogue) {
       const start = para.start + hyphenDialogue[1].length;
@@ -2117,7 +3994,6 @@ export function analyzeSpanishText(
         'Usar raya de diálogo literario (—) en lugar de guion corto',
       );
     } else {
-      // Raya em-dash con espacio después al inicio de diálogo: "— Hola" -> "—Hola"
       const spacedEmDash = line.match(/^(\s*)(—)([ \t]+)(?=[A-ZÁÉÍÓÚÜÑa-záéíóúüñ¿¡"«])/);
       if (spacedEmDash) {
         const start = para.start + spacedEmDash[1].length;
@@ -2134,11 +4010,9 @@ export function analyzeSpanishText(
       }
     }
 
-    // Doble guion "--" dentro del párrafo -> "—"
     const inlineDoubleDash = /(?<!-)--(?!-)/g;
     let dm: RegExpExecArray | null;
     while ((dm = inlineDoubleDash.exec(line)) !== null) {
-      // Evitar duplicar si ya se detectó al inicio
       if (dm.index === (line.match(/^\s*/)?.[0].length ?? 0)) continue;
       pushSuggestion(
         'puntuacion',
@@ -2151,7 +4025,6 @@ export function analyzeSpanishText(
       );
     }
 
-    // Inciso con guion corto dentro de diálogo: " —dijo" escrito como " -dijo" o " - dijo"
     const inlineDialogueVerb = /([A-Za-zÁÉÍÓÚÜÑáéíóúüñ.?!,"»])[ \t]+(-)[ \t]*(?=(?:dijo|susurr[oó]|murmur[oó]|pregunt[oó]|respond[ií]o|respondió|grit[oó]|añadi[oó]|exclam[oó]|interrumpi[oó]|musit[oó]|pens[oó]|sonri[oó]|explic[oó]|confes[oó]|contest[oó]|prometi[oó]|admiti[oó])\b)/g;
     let iv: RegExpExecArray | null;
     while ((iv = inlineDialogueVerb.exec(line)) !== null) {
@@ -2184,13 +4057,11 @@ export function analyzeSpanishText(
       if (ch === '?' || ch === '!') {
         const opener = ch === '?' ? '¿' : '¡';
         const otherOpener = ch === '?' ? '¡' : '¿';
-        // Saltar cierres múltiples como "??" o "?!"
         let closeEnd = i;
         while (closeEnd + 1 < line.length && (line[closeEnd + 1] === '?' || line[closeEnd + 1] === '!')) {
           closeEnd += 1;
         }
 
-        // Buscar hacia atrás el inicio de la cláusula
         let j = i - 1;
         let foundOpener = false;
         while (j >= 0) {
@@ -2219,12 +4090,10 @@ export function analyzeSpanishText(
         if (j < 0) j = 0;
 
         if (!foundOpener) {
-          // Avanzar los espacios iniciales y posibles guiones de diálogo iniciales
           let insertAt = j;
           while (insertAt < i && (line[insertAt] === ' ' || line[insertAt] === '\t')) {
             insertAt += 1;
           }
-          // Si empieza justo con "-" que será convertido a "—", ubicar después del guion
           if (insertAt < i && line[insertAt] === '-') {
             insertAt += 1;
             while (insertAt < i && (line[insertAt] === ' ' || line[insertAt] === '\t')) {
@@ -2257,7 +4126,6 @@ export function analyzeSpanishText(
     if (!line.trim()) continue;
     if (/^\s*(\*{3,}|-{3,}|_{3,})\s*$/.test(line)) continue;
 
-    // Al inicio del párrafo (permitiendo espacios, —, -, ¿, ¡, ", «)
     const startLowerMatch = line.match(/^([ \t]*(?:—|--|-)?[ \t]*[¿¡"«“(\[]*)([a-záéíóúüñ])/);
     if (startLowerMatch && startLowerMatch[2]) {
       const charIdx = startLowerMatch[1].length;
@@ -2273,15 +4141,12 @@ export function analyzeSpanishText(
       );
     }
 
-    // Después de . / ! / ? seguido de espacio
     const afterPunctRegex = /([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]*)([.!?])([ \t]+[¿¡"«“(\[]*)([a-záéíóúüñ])/g;
     let ap: RegExpExecArray | null;
     while ((ap = afterPunctRegex.exec(line)) !== null) {
       const prevWord = (ap[1] || '').toLowerCase();
       if (ap[2] === '.' && SPANISH_ABBREVIATIONS.has(prevWord)) continue;
-      // Evitar puntos suspensivos ("...") donde puede continuar en minúscula
       if (ap[2] === '.' && ap.index > 0 && line[ap.index + ap[1].length - 1] === '.') continue;
-      // Evitar inciso dialogado tras cierre de pregunta/exclamación: "¿Qué dices? —preguntó"
       if (ap[3].includes('—')) continue;
 
       const charOffsetInLine = ap.index + ap[1].length + ap[2].length + ap[3].length;
@@ -2331,23 +4196,7 @@ export function analyzeSpanishText(
   // =====================================================================
   // PASO 2: Tildes, Diacríticos Contextuales y Ortografía Evidente
   // =====================================================================
-  interface TokenInfo {
-    raw: string;
-    lower: string;
-    start: number;
-    end: number;
-  }
-
-  const tokens: TokenInfo[] = [];
-  const wordRegex = /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+/g;
-  while ((m = wordRegex.exec(text)) !== null) {
-    tokens.push({
-      raw: m[0],
-      lower: m[0].toLowerCase(),
-      start: m.index,
-      end: m.index + m[0].length,
-    });
-  }
+  const tokens = tokenizeWords(text);
 
   for (let idx = 0; idx < tokens.length; idx += 1) {
     const tok = tokens[idx];
@@ -2356,175 +4205,43 @@ export function analyzeSpanishText(
     // 1. Si existe en el Glosario privado o personajes de la obra -> ignorar por completo
     if (protectedSet.has(lower)) continue;
 
-    // 2. Si está en la lista segura de palabras reales/modismos/homógrafos -> ignorar
-    if (SAFE_WORD_ALLOWLIST.has(lower)) continue;
-
-    // 3. Regla de mayúsculas (nombres propios):
+    // 2. Respetar nombres propios (mayúscula en mitad de oración o nombre propio conocido al inicio)
     const startsUpper = raw[0] !== raw[0].toLowerCase() && raw[0] === raw[0].toUpperCase();
     const isAllCaps = raw.length > 1 && raw === raw.toUpperCase() && raw !== raw.toLowerCase();
     const atSentenceStart = isAtSentenceStart(text, start);
 
-    // Si empieza con mayúscula en mitad de oración y no es todo mayúsculas, es nombre propio -> ignorar por completo
     if (startsUpper && !isAllCaps && !atSentenceStart) continue;
-
-    // Si empieza con mayúscula al inicio de oración y coincide con un nombre propio común -> ignorar
     if (startsUpper && CAPITALIZED_NAME_GUARD.has(lower)) continue;
 
-    // 4. Reglas contextuales inequívocas (el/él, mas/más, mi/mí, tu/tú)
-    const prevTok = idx > 0 ? tokens[idx - 1] : null;
-    const nextTok = idx + 1 < tokens.length ? tokens[idx + 1] : null;
-    const betweenPrevAndCurr = prevTok ? text.slice(prevTok.end, start) : '';
-    const betweenCurrAndNext = nextTok ? text.slice(end, nextTok.start) : text.slice(end);
-    const charRightAfter = text[end] ?? '';
-
-    if (lower === 'el') {
-      // Caso A: "el" seguido de verbo conjugado claro en 3.ª persona (o adverbio de negación + verbo)
-      let isPronounEl = false;
-      if (nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext)) {
-        if (THIRD_PERSON_VERBS_AFTER_EL.has(nextTok.lower)) {
-          isPronounEl = true;
-        } else if (
-          NEGATION_OR_ADVERB_BEFORE_VERB.has(nextTok.lower) &&
-          idx + 2 < tokens.length
-        ) {
-          const next2 = tokens[idx + 2];
-          const gap2 = text.slice(nextTok.end, next2.start);
-          if (!/[.,;:!?¿¡\n—]/.test(gap2) && THIRD_PERSON_VERBS_AFTER_EL.has(next2.lower)) {
-            isPronounEl = true;
-          }
-        }
-      }
-
-      // Caso B: Preposición + "el" al final de cláusula / antes de puntuación o pausa
-      if (
-        !isPronounEl &&
-        prevTok &&
-        PREPOSITIONS_BEFORE_PRONOUN.has(prevTok.lower) &&
-        !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) &&
-        (charRightAfter === '' ||
-          /^[ \t]*(?:[.,;:!?—)\]\n]|$)/.test(text.slice(end, end + 6)))
-      ) {
-        isPronounEl = true;
-      }
-
-      if (isPronounEl) {
-        pushSuggestion(
-          'tilde',
-          'Tilde diacrítica',
-          start,
-          end,
-          raw,
-          preserveCase(raw, 'él'),
-          'Aquí «él» funciona como pronombre personal y lleva tilde',
-        );
-        continue;
-      }
-    }
-
-    if (lower === 'mi') {
-      if (
-        prevTok &&
-        PREPOSITIONS_BEFORE_PRONOUN.has(prevTok.lower) &&
-        !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) &&
-        (charRightAfter === '' ||
-          /^[ \t]*(?:[.,;:!?—)\]\n]|$)/.test(text.slice(end, end + 6)))
-      ) {
-        pushSuggestion(
-          'tilde',
-          'Tilde diacrítica',
-          start,
-          end,
-          raw,
-          preserveCase(raw, 'mí'),
-          'Después de preposición y sin sustantivo, «mí» es pronombre y lleva tilde',
-        );
-        continue;
-      }
-    }
-
-    if (lower === 'tu') {
-      const followedBy2ndVerb =
-        nextTok &&
-        !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) &&
-        SECOND_PERSON_VERBS.has(nextTok.lower);
-      if (followedBy2ndVerb) {
-        pushSuggestion(
-          'tilde',
-          'Tilde diacrítica',
-          start,
-          end,
-          raw,
-          preserveCase(raw, 'tú'),
-          'Aquí «tú» es pronombre personal y lleva tilde',
-        );
-        continue;
-      }
-    }
-
-    if (lower === 'mas') {
-      const prevPhrase = prevTok && !/[.,;:!?¿¡\n—]/.test(betweenPrevAndCurr) ? prevTok.lower : '';
-      const nextPhrase = nextTok && !/[.,;:!?¿¡\n—]/.test(betweenCurrAndNext) ? nextTok.lower : '';
-      const isQuantifierMas =
-        ['mucho', 'poco', 'nada', 'algo', 'aun', 'aún', 'todavia', 'todavía', 'cada'].includes(prevPhrase) ||
-        ['que', 'de', 'tarde', 'temprano', 'lejos', 'cerca', 'fuerte', 'rápido', 'rapido', 'alto', 'bajo', 'grande', 'pequeño', 'oscuro', 'claro', 'frío', 'frio', 'allá', 'alla', 'acá', 'aca', 'o'].includes(nextPhrase);
-      if (isQuantifierMas) {
-        pushSuggestion(
-          'tilde',
-          'Tilde diacrítica',
-          start,
-          end,
-          raw,
-          preserveCase(raw, 'más'),
-          'En comparaciones o adverbio de cantidad, «más» lleva tilde',
-        );
-        continue;
-      }
-    }
-
-    // 5. Tildes faltantes inequívocas
-    const accentFix = UNAMBIGUOUS_ACCENTS[lower];
-    if (accentFix && accentFix !== lower) {
+    // 3. Reglas contextuales seguras (el/él, mi/mí, tu/tú, mas/más, esta/está, estas/estás,
+    //    si/sí, se/sé, aun/aún, hacia/hacía, sabia/sabía, seria/sería, cayo/cayó,
+    //    interrogativos ¿qué/cómo/dónde?, echo/hecho, a/ha, as/has, e/he, ay/hay/ahí, haber/a ver)
+    const contextualFix = detectContextualRule(text, tokens, idx);
+    if (contextualFix) {
       pushSuggestion(
-        'tilde',
-        'Tilde',
+        contextualFix.category,
+        contextualFix.label,
         start,
         end,
         raw,
-        preserveCase(raw, accentFix),
-        `Falta tilde ortográfica en «${preserveCase(raw, accentFix)}»`,
+        contextualFix.replacement,
+        contextualFix.reason,
       );
       continue;
     }
 
-    // 6. Ortografía evidente (b/v, h, s/c/z, g/j y errores de tipeo claros)
-    const spellingEntry = UNAMBIGUOUS_SPELLING[lower];
-    if (spellingEntry) {
+    // 4. Evaluación standalone (diccionario inequívoco, sufijos seguros, nb/np y typos repetidos)
+    const standaloneFix = evaluateStandaloneWordFix(text, raw, start, protectedSet);
+    if (standaloneFix) {
       pushSuggestion(
-        'ortografia',
-        'Ortografía',
+        standaloneFix.category,
+        standaloneFix.label,
         start,
         end,
         raw,
-        preserveCase(raw, spellingEntry.fix),
-        spellingEntry.reason,
+        standaloneFix.replacement,
+        standaloneFix.reason,
       );
-      continue;
-    }
-
-    // 7. Letras repetidas accidentales (solo consonantes dobles inválidas, nunca palabras reales ni nombres)
-    if (!startsUpper) {
-      const typoFix = detectTypoRepeatedLetters(raw, lower);
-      if (typoFix) {
-        pushSuggestion(
-          'ortografia',
-          'Error de tipeo',
-          start,
-          end,
-          raw,
-          typoFix.replacement,
-          typoFix.reason,
-        );
-      }
     }
   }
 
@@ -2539,7 +4256,7 @@ export function analyzeSpanishText(
       continue;
     }
 
-    // Mismo span exacto (ej. 'e' -> '¡e' y 'e' -> 'E')
+    // Mismo span de 1 carácter: opener (¿/¡) + mayúscula (c -> ¿c y c -> C) => c -> ¿C
     if (prev.start === item.start && prev.end === item.end) {
       const openerItem = /^[¿¡]/.test(prev.replacement)
         ? prev
@@ -2565,58 +4282,114 @@ export function analyzeSpanishText(
       }
     }
 
-    // Mayúscula de 1 carácter solapada con palabra completa en el mismo inicio (ej. 'h'->'H' + 'habia'->'había')
+    // Corrección de 1 carácter (mayúscula, ¿/¡, o ¿C) solapada al inicio de palabra completa
     if (prev.start === item.start && prev.end === prev.start + 1 && item.end > item.start + 1) {
-      if (prev.categoryLabel === 'Mayúscula' && (item.category === 'tilde' || item.category === 'ortografia')) {
-        const capitalizedReplacement =
-          item.replacement[0].toUpperCase() + item.replacement.slice(1);
-        merged[merged.length - 1] = {
-          ...item,
-          id: `${item.category}_cap_${item.start}_${item.end}`,
-          replacement: capitalizedReplacement,
-          reason: `${item.reason} y mayúscula inicial`,
-        };
-        continue;
+      if (item.category === 'tilde' || item.category === 'ortografia') {
+        const isOpenerPlusCap = /^[¿¡][A-ZÁÉÍÓÚÜÑ]$/.test(prev.replacement);
+        const isOpenerOnly = /^[¿¡]/.test(prev.replacement) && !isOpenerPlusCap;
+        const isCapOnly = prev.categoryLabel === 'Mayúscula';
+
+        if (isOpenerPlusCap) {
+          const opener = prev.replacement[0];
+          const capWord = item.replacement[0].toUpperCase() + item.replacement.slice(1);
+          merged[merged.length - 1] = {
+            ...item,
+            id: `${item.category}_open_cap_${item.start}_${item.end}`,
+            replacement: `${opener}${capWord}`,
+            reason: `${item.reason}, «${opener}» de apertura y mayúscula inicial`,
+          };
+          continue;
+        }
+        if (isCapOnly) {
+          const capWord = item.replacement[0].toUpperCase() + item.replacement.slice(1);
+          merged[merged.length - 1] = {
+            ...item,
+            id: `${item.category}_cap_${item.start}_${item.end}`,
+            replacement: capWord,
+            reason: `${item.reason} y mayúscula inicial`,
+          };
+          continue;
+        }
+        if (isOpenerOnly) {
+          const opener = prev.replacement[0];
+          merged[merged.length - 1] = {
+            ...item,
+            id: `${item.category}_open_${item.start}_${item.end}`,
+            replacement: `${opener}${item.replacement}`,
+            reason: `${item.reason} y «${opener}» de apertura`,
+          };
+          continue;
+        }
       }
-      // Ej. opener 'c' -> '¿c' solapado con palabra completa? Normalmente no hace falta fusionar, dejar primero opener y en segunda pasada la palabra
     }
 
-    // Palabra completa + punto final en la misma última palabra del párrafo:
-    // Priorizar el punto final para que 'Aplicar todas las tildes y puntos' no dependa de ortografía,
-    // o dejar la tilde primero si la última palabra es una tilde (ambas están en 'tildes y puntos').
+    // Mismo manejo cuando la palabra completa vino antes que el span de 1 carácter
+    if (prev.start === item.start && item.end === item.start + 1 && prev.end > prev.start + 1) {
+      if (prev.category === 'tilde' || prev.category === 'ortografia') {
+        const isOpenerPlusCap = /^[¿¡][A-ZÁÉÍÓÚÜÑ]$/.test(item.replacement);
+        const isOpenerOnly = /^[¿¡]/.test(item.replacement) && !isOpenerPlusCap;
+        const isCapOnly = item.categoryLabel === 'Mayúscula';
+
+        if (isOpenerPlusCap) {
+          const opener = item.replacement[0];
+          const capWord = prev.replacement[0].toUpperCase() + prev.replacement.slice(1);
+          merged[merged.length - 1] = {
+            ...prev,
+            id: `${prev.category}_open_cap_${prev.start}_${prev.end}`,
+            replacement: `${opener}${capWord}`,
+            reason: `${prev.reason}, «${opener}» de apertura y mayúscula inicial`,
+          };
+          continue;
+        }
+        if (isCapOnly) {
+          const capWord = prev.replacement[0].toUpperCase() + prev.replacement.slice(1);
+          merged[merged.length - 1] = {
+            ...prev,
+            id: `${prev.category}_cap_${prev.start}_${prev.end}`,
+            replacement: capWord,
+            reason: `${prev.reason} y mayúscula inicial`,
+          };
+          continue;
+        }
+        if (isOpenerOnly) {
+          const opener = item.replacement[0];
+          merged[merged.length - 1] = {
+            ...prev,
+            id: `${prev.category}_open_${prev.start}_${prev.end}`,
+            replacement: `${opener}${prev.replacement}`,
+            reason: `${prev.reason} y «${opener}» de apertura`,
+          };
+          continue;
+        }
+      }
+    }
+
+    // Palabra completa + punto final al cerrar el párrafo
     if (prev.start < item.end && item.start < prev.end) {
       if (
         prev.reason === 'Falta punto final al cerrar el párrafo' &&
         (item.category === 'tilde' || item.category === 'ortografia')
       ) {
-        // Reemplazar con la palabra corregida + '.' si ambas pertenecen a tildes+puntos, o conservar punto final
-        if (item.category === 'tilde') {
-          merged[merged.length - 1] = {
-            ...item,
-            id: `tilde_dot_${item.start}_${item.end}`,
-            replacement: `${item.replacement}.`,
-            reason: `${item.reason} y punto final`,
-          };
-        }
+        merged[merged.length - 1] = {
+          ...item,
+          id: `${item.category}_dot_${item.start}_${item.end}`,
+          replacement: `${item.replacement}.`,
+          reason: `${item.reason} y punto final`,
+        };
         continue;
       }
       if (
         item.reason === 'Falta punto final al cerrar el párrafo' &&
-        prev.category === 'tilde'
+        (prev.category === 'tilde' || prev.category === 'ortografia')
       ) {
         merged[merged.length - 1] = {
           ...prev,
-          id: `tilde_dot_${prev.start}_${prev.end}`,
+          id: `${prev.category}_dot_${prev.start}_${prev.end}`,
           replacement: `${prev.replacement}.`,
           reason: `${prev.reason} y punto final`,
         };
         continue;
       }
-      if (item.reason === 'Falta punto final al cerrar el párrafo' && prev.category === 'ortografia') {
-        merged[merged.length - 1] = item;
-        continue;
-      }
-      // Cualquier otro solapamiento: conservar el primero
       continue;
     }
 
@@ -2639,7 +4412,7 @@ export function applySpellSuggestionsBatch(
   let prevStart = Infinity;
 
   for (const s of sortedDesc) {
-    if (s.end > prevStart) continue; // evitar solapamientos
+    if (s.end > prevStart) continue;
     if (result.slice(s.start, s.end) !== s.original) continue;
     result = result.slice(0, s.start) + s.replacement + result.slice(s.end);
     prevStart = s.start;
@@ -2648,9 +4421,34 @@ export function applySpellSuggestionsBatch(
 }
 
 /**
+ * Aplica sugerencias en múltiples pasadas de estabilización (hasta 4 ciclos) para que
+ * correcciones encadenadas (por ejemplo: "- como estas?" -> "—Hola, ¿cómo estás?")
+ * queden 100 % resueltas en un solo clic.
+ */
+export function applyAllSpellSuggestionsIteratively(
+  text: string,
+  options: AnalyzeSpanishOptions = {},
+  predicate: (s: SpellSuggestion) => boolean = () => true,
+): { text: string; totalApplied: number } {
+  let current = text;
+  let totalApplied = 0;
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    const found = analyzeSpanishText(current, options).filter(predicate);
+    if (found.length === 0) break;
+    const next = applySpellSuggestionsBatch(current, found);
+    if (next === current) break;
+    totalApplied += found.length;
+    current = next;
+  }
+
+  return { text: current, totalApplied };
+}
+
+/**
  * Corrección segura en tiempo real mientras se escribe (solo cuando el interruptor está activado).
- * Corrige únicamente palabras ya cerradas con espacio/puntuación o signos de puntuación claros
- * justo antes del cursor, sin tocar nunca palabras en curso, modismos ni términos del Glosario.
+ * Corrige palabras recién terminadas (tildes, diacríticos contextuales, ortografía evidente y
+ * puntuación editorial clara) sin tocar palabras en curso, modismos, nombres propios ni el Glosario.
  */
 export function applyLiveAutoPunctAndAccents(params: {
   prevText: string;
@@ -2660,13 +4458,12 @@ export function applyLiveAutoPunctAndAccents(params: {
 }): { text: string; cursorPos: number; changed: boolean } {
   const { prevText, nextText, cursorPos, protectedTerms = [] } = params;
 
-  // Solo actuar cuando se inserta texto (no al borrar) y el cursor está al final de una palabra/signo recién cerrado
   if (nextText.length <= prevText.length || cursorPos <= 0 || cursorPos > nextText.length) {
     return { text: nextText, cursorPos, changed: false };
   }
 
   const typedChar = nextText[cursorPos - 1];
-  if (!/[ .,;:!?\n]/.test(typedChar)) {
+  if (!/[ .,;:!?)\n]/.test(typedChar)) {
     return { text: nextText, cursorPos, changed: false };
   }
 
@@ -2684,51 +4481,165 @@ export function applyLiveAutoPunctAndAccents(params: {
     }
   }
 
-  // 2) Raya de diálogo literario al escribir "- " o "-- " al inicio de párrafo
+  // 2) Espacio sobrante antes de signo de puntuación (ej. "hola ,") -> "hola,"
+  if (/^[,.;:?!]$/.test(typedChar) && newCursor >= 2 && (updated[newCursor - 2] === ' ' || updated[newCursor - 2] === '\t')) {
+    let spaceStart = newCursor - 2;
+    while (spaceStart > 0 && (updated[spaceStart - 1] === ' ' || updated[spaceStart - 1] === '\t')) {
+      spaceStart -= 1;
+    }
+    const lineStart = updated.lastIndexOf('\n', newCursor - 2) + 1;
+    if (spaceStart > lineStart) {
+      const removedLen = newCursor - 1 - spaceStart;
+      updated = updated.slice(0, spaceStart) + updated.slice(newCursor - 1);
+      newCursor -= removedLen;
+      changed = true;
+    }
+  }
+
+  // 3) Raya de diálogo literario al escribir "- " o "-- " al inicio de párrafo, o "--" inline
   if (typedChar === ' ') {
     const lineStart = updated.lastIndexOf('\n', newCursor - 1) + 1;
     const prefix = updated.slice(lineStart, newCursor);
     const dashMatch = prefix.match(/^([ \t]*)(--|-)[ ]$/);
     if (dashMatch) {
       const replaceStart = lineStart + dashMatch[1].length;
-      const replaceEnd = newCursor;
-      updated = updated.slice(0, replaceStart) + '—' + updated.slice(replaceEnd);
-      newCursor = replaceStart + 1;
+      const removed = newCursor - replaceStart - 1;
+      updated = updated.slice(0, replaceStart) + '—' + updated.slice(newCursor);
+      newCursor -= removed;
+      changed = true;
+    }
+  }
+  if (newCursor >= 3 && updated.slice(newCursor - 3, newCursor - 1) === '--') {
+    const lineStart = updated.lastIndexOf('\n', newCursor - 3) + 1;
+    if (newCursor - 3 > lineStart && updated[newCursor - 4] !== '-') {
+      updated = updated.slice(0, newCursor - 3) + '—' + updated.slice(newCursor - 1);
+      newCursor -= 1;
       changed = true;
     }
   }
 
-  // 3) Tilde segura en la palabra recién cerrada justo antes del delimitador
+  // 4) Corrección segura de la palabra recién cerrada antes del delimitador (tildes, contextuales y ortografía evidente)
   const protectedSet = buildProtectedTokenSet(protectedTerms);
   const beforeDelimiter = updated.slice(0, newCursor - 1);
   const wordMatch = beforeDelimiter.match(/([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)$/);
   if (wordMatch) {
-    const rawWord = wordMatch[1];
+    let rawWord = wordMatch[1];
+    let wordStart = beforeDelimiter.length - rawWord.length;
+
+    // 4a) Mayúscula inicial automática al terminar la primera palabra de un párrafo o tras . / ! / ?
+    if (/^[a-záéíóúüñ]/.test(rawWord)) {
+      const beforeWord = updated.slice(0, wordStart);
+      const lineStart = updated.lastIndexOf('\n', wordStart - 1) + 1;
+      const linePrefix = updated.slice(lineStart, wordStart);
+      const isParagraphStart = /^[ \t]*(?:—|--|-)?[ \t]*[¿¡"«“(\[]*$/.test(linePrefix);
+      const afterSentencePunct = beforeWord.match(/([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]*)([.!?])([ \t]+[¿¡"«“(\[]*)$/);
+      let shouldCap = isParagraphStart;
+
+      if (!shouldCap && afterSentencePunct) {
+        const prevWord = (afterSentencePunct[1] || '').toLowerCase();
+        const isEllipsis =
+          afterSentencePunct[2] === '.' &&
+          beforeWord.slice(0, afterSentencePunct.index! + afterSentencePunct[1].length).endsWith('.');
+        if (!(afterSentencePunct[2] === '.' && SPANISH_ABBREVIATIONS.has(prevWord)) && !isEllipsis) {
+          shouldCap = true;
+        }
+      }
+
+      if (shouldCap) {
+        const capWord = rawWord[0].toUpperCase() + rawWord.slice(1);
+        updated = updated.slice(0, wordStart) + capWord + updated.slice(wordStart + rawWord.length);
+        rawWord = capWord;
+        changed = true;
+      }
+    }
+
+    // 4b) Tilde / Ortografía / Regla contextual sobre la palabra completada
     const lower = rawWord.toLowerCase();
-    const wordStart = beforeDelimiter.length - rawWord.length;
     const startsUpper = rawWord[0] !== rawWord[0].toLowerCase() && rawWord[0] === rawWord[0].toUpperCase();
-    const isAllCaps = rawWord.length > 1 && rawWord === rawWord.toUpperCase();
+    const isAllCaps = rawWord.length > 1 && rawWord === rawWord.toUpperCase() && rawWord !== rawWord.toLowerCase();
     const atSentenceStart = isAtSentenceStart(updated, wordStart);
 
     if (
       !protectedSet.has(lower) &&
-      !SAFE_WORD_ALLOWLIST.has(lower) &&
       !(startsUpper && !isAllCaps && !atSentenceStart) &&
       !(startsUpper && CAPITALIZED_NAME_GUARD.has(lower))
     ) {
-      const accentFix = UNAMBIGUOUS_ACCENTS[lower];
-      if (accentFix && accentFix !== lower) {
-        const fixedWord = preserveCase(rawWord, accentFix);
+      // Comprobar regla contextual sobre los tokens hasta este punto
+      const prefixUpToDelimiter = updated.slice(0, newCursor);
+      const prefixTokens = tokenizeWords(prefixUpToDelimiter);
+      const currTokenIdx = prefixTokens.findIndex(
+        (t) => t.start === wordStart && t.end === wordStart + rawWord.length,
+      );
+
+      const allowOpenClauseEnd = typedChar !== ' ';
+      let chosenReplacement: string | null = null;
+      if (currTokenIdx >= 0) {
+        const ctxFix = detectContextualRule(updated, prefixTokens, currTokenIdx, {
+          allowOpenClauseEnd,
+        });
+        if (ctxFix) {
+          chosenReplacement = ctxFix.replacement;
+        }
+      }
+
+      if (!chosenReplacement) {
+        const standalone = evaluateStandaloneWordFix(updated, rawWord, wordStart, protectedSet);
+        if (standalone) {
+          chosenReplacement = standalone.replacement;
+        }
+      }
+
+      if (chosenReplacement && chosenReplacement !== rawWord) {
+        const deltaLen = chosenReplacement.length - rawWord.length;
         updated =
           updated.slice(0, wordStart) +
-          fixedWord +
+          chosenReplacement +
           updated.slice(wordStart + rawWord.length);
+        newCursor += deltaLen;
         changed = true;
+      }
+
+      // 4c) Si la palabra completada activa una tilde contextual en las 1-2 palabras anteriores
+      //     (ej. "el dijo " -> "él dijo ", "a ido " -> "ha ido ", "no se por que " -> "no sé por qué ")
+      for (let backOffset = 2; backOffset <= 3; backOffset += 1) {
+        const tokensAfter = tokenizeWords(updated.slice(0, newCursor));
+        const prevIdx = tokensAfter.length - backOffset;
+        if (prevIdx >= 0) {
+          const prevTok = tokensAfter[prevIdx];
+          if (!protectedSet.has(prevTok.lower)) {
+            const prevStartsUpper =
+              prevTok.raw[0] !== prevTok.raw[0].toLowerCase() &&
+              prevTok.raw[0] === prevTok.raw[0].toUpperCase();
+            const prevAllCaps =
+              prevTok.raw.length > 1 &&
+              prevTok.raw === prevTok.raw.toUpperCase() &&
+              prevTok.raw !== prevTok.raw.toLowerCase();
+            const prevAtStart = isAtSentenceStart(updated, prevTok.start);
+            if (
+              !(prevStartsUpper && !prevAllCaps && !prevAtStart) &&
+              !(prevStartsUpper && CAPITALIZED_NAME_GUARD.has(prevTok.lower))
+            ) {
+              const prevCtxFix = detectContextualRule(updated, tokensAfter, prevIdx, {
+                allowOpenClauseEnd,
+              });
+              if (prevCtxFix && prevCtxFix.replacement !== prevTok.raw) {
+                const deltaLen = prevCtxFix.replacement.length - prevTok.raw.length;
+                updated =
+                  updated.slice(0, prevTok.start) +
+                  prevCtxFix.replacement +
+                  updated.slice(prevTok.end);
+                newCursor += deltaLen;
+                changed = true;
+              }
+            }
+          }
+        }
       }
     }
   }
 
-  // 4) Signo de apertura ¿ / ¡ cuando el autor escribe ? o ! al cerrar la oración
+  // 5) Signo de apertura ¿ / ¡ cuando el autor escribe ? o ! al cerrar la oración,
+  //    y re-evaluación de interrogativos dentro de la cláusula (ej. "como estas?" -> "¿Cómo estás?")
   if (typedChar === '?' || typedChar === '!') {
     const opener = typedChar === '?' ? '¿' : '¡';
     const lineStart = updated.lastIndexOf('\n', newCursor - 1) + 1;
@@ -2748,6 +4659,7 @@ export function applyLiveAutoPunctAndAccents(params: {
     }
     if (j < lineStart) j = lineStart;
 
+    let clauseStart = j;
     if (!hasOpener) {
       let insertAt = j;
       while (insertAt < newCursor - 1 && (updated[insertAt] === ' ' || updated[insertAt] === '\t')) {
@@ -2756,12 +4668,36 @@ export function applyLiveAutoPunctAndAccents(params: {
       if (insertAt < newCursor - 1 && /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/.test(updated[insertAt])) {
         updated = updated.slice(0, insertAt) + opener + updated.slice(insertAt);
         newCursor += 1;
+        clauseStart = insertAt;
+        changed = true;
+      }
+    }
+
+    // Revisar los tokens de la pregunta/exclamación (ej. "como estas?" -> "¿Cómo estás?", "por que?" -> "¿Por qué?")
+    let clauseEnd = newCursor;
+    const clauseTokens = tokenizeWords(updated.slice(0, clauseEnd)).filter(
+      (t) => t.start >= clauseStart && t.end <= clauseEnd,
+    );
+    for (let ti = clauseTokens.length - 1; ti >= 0; ti -= 1) {
+      const t = clauseTokens[ti];
+      if (protectedSet.has(t.lower)) continue;
+      const allTokens = tokenizeWords(updated.slice(0, clauseEnd));
+      const globalIdx = allTokens.findIndex((at) => at.start === t.start && at.end === t.end);
+      if (globalIdx < 0) continue;
+      const ctxFix = detectContextualRule(updated, allTokens, globalIdx, {
+        allowOpenClauseEnd: true,
+      });
+      if (ctxFix && ctxFix.replacement !== t.raw) {
+        const deltaLen = ctxFix.replacement.length - t.raw.length;
+        updated = updated.slice(0, t.start) + ctxFix.replacement + updated.slice(t.end);
+        newCursor += deltaLen;
+        clauseEnd += deltaLen;
         changed = true;
       }
     }
   }
 
-  // 5) Punto final automático al presionar Enter al final de un párrafo narrativo largo (>= 3 palabras)
+  // 6) Punto final automático al presionar Enter al final de un párrafo narrativo (>= 2 palabras)
   if (typedChar === '\n') {
     const prevLineEnd = newCursor - 1;
     const prevLineStart = updated.lastIndexOf('\n', prevLineEnd - 1) + 1;
@@ -2772,32 +4708,13 @@ export function applyLiveAutoPunctAndAccents(params: {
       trimmed &&
       !/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed) &&
       !/^(?:cap[ií]tulo|pr[oó]logo|ep[ií]logo|parte|acto|escena)\b/i.test(trimmed) &&
-      trimmed.split(/\s+/).filter(Boolean).length >= 3 &&
+      trimmed.split(/\s+/).filter(Boolean).length >= 2 &&
       /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]$/.test(trimmedRight)
     ) {
       const insertPos = prevLineStart + trimmedRight.length;
       updated = updated.slice(0, insertPos) + '.' + updated.slice(insertPos);
       newCursor += 1;
       changed = true;
-    }
-  }
-
-  // 6) Mayúscula inicial tras ". " / "! " / "? " cuando se completa la primera palabra
-  if (typedChar === ' ' && wordMatch) {
-    const rawWord = wordMatch[1];
-    const wordStart = beforeDelimiter.length - rawWord.length;
-    if (/^[a-záéíóúüñ]/.test(rawWord)) {
-      const beforeWord = updated.slice(0, wordStart);
-      const afterSentencePunct = beforeWord.match(/([A-Za-zÁÉÍÓÚÜÑáéíóúüñ]*)([.!?])([ \t]+[¿¡"«“(\[]*)$/);
-      if (afterSentencePunct) {
-        const prevWord = (afterSentencePunct[1] || '').toLowerCase();
-        const isEllipsis = afterSentencePunct[2] === '.' && beforeWord.slice(0, afterSentencePunct.index! + afterSentencePunct[1].length).endsWith('.');
-        if (!(afterSentencePunct[2] === '.' && SPANISH_ABBREVIATIONS.has(prevWord)) && !isEllipsis) {
-          const cap = rawWord[0].toUpperCase() + rawWord.slice(1);
-          updated = updated.slice(0, wordStart) + cap + updated.slice(wordStart + rawWord.length);
-          changed = true;
-        }
-      }
     }
   }
 

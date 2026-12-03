@@ -20,6 +20,7 @@ interface SpellcheckPanelModalProps {
   onToggleAutoCorrect: (next: boolean) => void;
   onApplyOne: (suggestion: SpellSuggestion) => void;
   onIgnoreOne: (suggestion: SpellSuggestion) => void;
+  onApplyAll: () => void;
   onApplyAllTildesAndPunct: () => void;
   onApplyAllOrthography: () => void;
   onUndoLastCorrection: () => void;
@@ -36,6 +37,7 @@ export const SpellcheckPanelModal: React.FC<SpellcheckPanelModalProps> = ({
   onToggleAutoCorrect,
   onApplyOne,
   onIgnoreOne,
+  onApplyAll,
   onApplyAllTildesAndPunct,
   onApplyAllOrthography,
   onUndoLastCorrection,
@@ -101,16 +103,26 @@ export const SpellcheckPanelModal: React.FC<SpellcheckPanelModalProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={tildesAndPunctCount === 0}
-                onClick={onApplyAllTildesAndPunct}
+                disabled={counts.total === 0}
+                onClick={onApplyAll}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               >
                 <CheckCheck className="w-4 h-4" />
                 <span>
-                  Aplicar todas las tildes y puntos
-                  {tildesAndPunctCount > 0 ? ` (${tildesAndPunctCount})` : ''}
+                  Aplicar todas
+                  {counts.total > 0 ? ` (${counts.total})` : ''}
                 </span>
               </button>
+
+              {tildesAndPunctCount > 0 && counts.ortografia > 0 && (
+                <button
+                  type="button"
+                  onClick={onApplyAllTildesAndPunct}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/40 bg-[#1B1013] px-3 py-2 text-xs font-medium text-[#FAF3E0] hover:border-[#D4AF37] transition-colors"
+                >
+                  <span>Solo tildes y puntos ({tildesAndPunctCount})</span>
+                </button>
+              )}
 
               {counts.ortografia > 0 && (
                 <button
@@ -119,7 +131,7 @@ export const SpellcheckPanelModal: React.FC<SpellcheckPanelModalProps> = ({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-2 text-xs font-medium text-[#FAF3E0] hover:bg-[#701B2D] transition-colors"
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Aplicar ortografía evidente ({counts.ortografia})</span>
+                  <span>Ortografía evidente ({counts.ortografia})</span>
                 </button>
               )}
             </div>
