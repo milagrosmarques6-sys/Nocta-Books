@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -67,6 +67,7 @@ import {
 } from './PageTurnTransitionStage';
 import { ThemeAccessibilitySelector } from './ThemeAccessibilitySelector';
 import { APP_THEME_OPTIONS, type AppThemeId } from '../utils/appTheme';
+import { isManualPageBreakLine, paginateReaderParagraphs } from '../utils/chapterPagination';
 
 interface ReaderViewProps {
   novel: Novel;
@@ -166,6 +167,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [chapterIndex, setChapterIndex] = useState(
     Math.min(initialChapterIndex, Math.max(0, novel.chapters.length - 1)),
   );
+  const [chapterPageIndex, setChapterPageIndex] = useState(0);
   const [marathonMode, setMarathonMode] = useState(false);
   const [immersiveMode, setImmersiveMode] = useState(false);
   const [immersiveControlsVisible, setImmersiveControlsVisible] = useState(true);
@@ -355,28 +357,87 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return;
     }
 
+    const activePageSnapshot = currentChapterPageRef.current;
+    const snapshotParagraphs =
+      !marathonMode && activePageSnapshot
+        ? activePageSnapshot.items
+            .map((it) => it.text)
+            .filter((p) => !isDividerParagraph(p))
+            .slice(0, 4)
+        : current.paragraphs.filter((p) => !isDividerParagraph(p)).slice(0, 4);
+
     setOutgoingPage({
       id: `turn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       novelTitle: novel.title,
       authorLine: `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`,
       chapterTitle: current.title,
-      paragraphs: current.paragraphs.filter((p) => !isDividerParagraph(p)).slice(0, 4),
+      paragraphs: snapshotParagraphs,
       effect: activeEffect,
       direction,
       paperTheme,
     });
   };
 
-  const smoothSwitchChapter = (nextIdx: number) => {
-    const clamped = Math.max(0, Math.min(novel.chapters.length - 1, nextIdx));
-    if (clamped === chapterIndex) return;
-    const direction: 'forward' | 'backward' = clamped > chapterIndex ? 'forward' : 'backward';
-    triggerPageTurnEffect(pageTurnEffect, direction);
-    setChapterIndex(clamped);
+  const scrollReaderToTop = () => {
     if (immersiveScrollRef.current) {
       immersiveScrollRef.current.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const activeChapter = novel.chapters[chapterIndex] ?? novel.chapters[0];
+  const activeChapterRef = useRef(activeChapter);
+  const activeChapterPages = useMemo(
+    () => paginateReaderParagraphs(activeChapter?.paragraphs ?? []),
+    [activeChapter?.paragraphs],
+  );
+  const totalChapterPages = Math.max(1, activeChapterPages.length);
+  const safeChapterPageIndex = Math.min(chapterPageIndex, totalChapterPages - 1);
+  const currentChapterPage = activeChapterPages[safeChapterPageIndex] ?? activeChapterPages[0];
+  const currentChapterPageRef = useRef(currentChapterPage);
+
+  useEffect(() => {
+    currentChapterPageRef.current = currentChapterPage;
+  }, [currentChapterPage]);
+
+  const smoothSwitchPage = (nextPageIdx: number) => {
+    const clamped = Math.max(0, Math.min(totalChapterPages - 1, nextPageIdx));
+    if (clamped === safeChapterPageIndex) return;
+    const direction: 'forward' | 'backward' =
+      clamped > safeChapterPageIndex ? 'forward' : 'backward';
+    triggerPageTurnEffect(pageTurnEffect, direction);
+    setSelectedQuote(null);
+    setChapterPageIndex(clamped);
+    scrollReaderToTop();
+  };
+
+  const smoothSwitchChapter = (nextIdx: number, targetPageIdx = 0) => {
+    const clamped = Math.max(0, Math.min(novel.chapters.length - 1, nextIdx));
+    if (clamped === chapterIndex) return;
+    const direction: 'forward' | 'backward' = clamped > chapterIndex ? 'forward' : 'backward';
+    triggerPageTurnEffect(pageTurnEffect, direction);
+    setSelectedQuote(null);
+    setChapterIndex(clamped);
+    setChapterPageIndex(Math.max(0, targetPageIdx));
+    scrollReaderToTop();
+  };
+
+  const handleAdvanceReader = () => {
+    if (safeChapterPageIndex < totalChapterPages - 1) {
+      smoothSwitchPage(safeChapterPageIndex + 1);
+    } else if (chapterIndex < novel.chapters.length - 1) {
+      smoothSwitchChapter(chapterIndex + 1, 0);
+    }
+  };
+
+  const handlePrevReader = () => {
+    if (safeChapterPageIndex > 0) {
+      smoothSwitchPage(safeChapterPageIndex - 1);
+    } else if (chapterIndex > 0) {
+      const prevChapter = novel.chapters[chapterIndex - 1];
+      const prevPages = paginateReaderParagraphs(prevChapter?.paragraphs ?? []);
+      smoothSwitchChapter(chapterIndex - 1, Math.max(0, prevPages.length - 1));
     }
   };
 
@@ -385,9 +446,6 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (copyToastTimerRef.current) clearTimeout(copyToastTimerRef.current);
     copyToastTimerRef.current = setTimeout(() => setCopyGuardToast(null), 3200);
   };
-
-  const activeChapter = novel.chapters[chapterIndex] ?? novel.chapters[0];
-  const activeChapterRef = useRef(activeChapter);
 
   useEffect(() => {
     audioAccentRef.current = audioAccent;
@@ -451,7 +509,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   const isDividerParagraph = (text: string) => {
     const trimmed = text.trim();
-    return trimmed === '***' || trimmed === '---' || trimmed === '* * *';
+    return (
+      trimmed === '***' ||
+      trimmed === '---' ||
+      trimmed === '* * *' ||
+      isManualPageBreakLine(trimmed)
+    );
   };
 
   const dividerSymbol =
@@ -484,6 +547,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.speechSynthesis.cancel();
     }
   }, [chapterIndex, novel.id]);
+
+  // Sincronizar página visible cuando el Audiolibro Plus avanza a un párrafo de otra hoja
+  useEffect(() => {
+    if (!audioPlaying || marathonMode) return;
+    const pageIdx = activeChapterPages.findIndex((pg) =>
+      pg.items.some((item) => item.paragraphIndex === audioParagraphIdx),
+    );
+    if (pageIdx >= 0 && pageIdx !== safeChapterPageIndex) {
+      setChapterPageIndex(pageIdx);
+    }
+  }, [audioParagraphIdx, audioPlaying, marathonMode, activeChapterPages, safeChapterPageIndex]);
 
   // Ambient sound & timers cleanup on unmount
   useEffect(() => {
@@ -1112,6 +1186,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const scrollStorageKey = `noctabooks_reader_scroll_v1_${novel.id}`;
     interface SavedReaderScroll {
       chapterIndex?: number;
+      chapterPageIndex?: number;
       chapterId?: string;
       paragraphIndex?: number;
       scrollY?: number;
@@ -1138,6 +1213,23 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (!candidate) return;
     restoredScrollRef.current = true;
 
+    let targetPage = 0;
+    if (typeof candidate.paragraphIndex === 'number') {
+      const matchedPage = activeChapterPages.findIndex((pg) =>
+        pg.items.some((it) => it.paragraphIndex === candidate.paragraphIndex),
+      );
+      if (matchedPage >= 0) {
+        targetPage = matchedPage;
+      } else if ('chapterPageIndex' in candidate && typeof candidate.chapterPageIndex === 'number') {
+        targetPage = candidate.chapterPageIndex;
+      }
+    } else if ('chapterPageIndex' in candidate && typeof candidate.chapterPageIndex === 'number') {
+      targetPage = candidate.chapterPageIndex;
+    }
+    if (targetPage > 0 && targetPage !== chapterPageIndex) {
+      setChapterPageIndex(Math.min(targetPage, Math.max(0, activeChapterPages.length - 1)));
+    }
+
     const timer = window.setTimeout(() => {
       const targetScrollY = typeof candidate.scrollY === 'number' ? candidate.scrollY : 0;
       if (targetScrollY > 0) {
@@ -1163,7 +1255,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.setTimeout(() => setBookmarkToast(null), 3200);
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [novel.id, chapterIndex, savedBookmark, immersiveMode]);
+  }, [novel.id, chapterIndex, savedBookmark, immersiveMode, activeChapterPages]);
 
   // Automatic exact line/paragraph & scroll-position bookmarking on scroll & close/reload
   useEffect(() => {
@@ -1199,6 +1291,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           JSON.stringify({
             novelId: novel.id,
             chapterIndex: resolvedChapterIndex,
+            chapterPageIndex: safeChapterPageIndex,
             chapterId: cId,
             paragraphIndex: pIdx,
             scrollY: Math.max(0, Math.round(currentScrollY)),
@@ -1248,7 +1341,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.removeEventListener('pagehide', onVisibilityOrUnload);
       window.removeEventListener('beforeunload', onVisibilityOrUnload);
     };
-  }, [novel.id, novel.chapters, chapterIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
+  }, [novel.id, novel.chapters, chapterIndex, safeChapterPageIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
 
   const showHighlightConfirm = (msg: string) => {
     setHighlightConfirmToast(msg);
@@ -1723,7 +1816,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   )}
                 </div>
                 <p className="text-[11px] text-[#C9BFAF] truncate flex items-center gap-1.5">
-                  <span className="truncate">{marathonMode ? 'Modo Maratón' : activeChapter?.title}</span>
+                  <span className="truncate">
+                    {marathonMode
+                      ? 'Modo Maratón'
+                      : totalChapterPages > 1
+                        ? `${activeChapter?.title} · Pág. ${safeChapterPageIndex + 1}/${totalChapterPages}`
+                        : activeChapter?.title}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span className="inline-flex items-center gap-1 text-[#D4AF37] font-mono-tabular shrink-0">
                     <Moon className="w-3 h-3" />
@@ -2493,16 +2592,21 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           }
         }}
         onTouchEnd={(e) => {
-          if (immersiveMode && touchStartRef.current && !marathonMode && novel.chapters.length > 1) {
+          if (
+            immersiveMode &&
+            touchStartRef.current &&
+            !marathonMode &&
+            (totalChapterPages > 1 || novel.chapters.length > 1)
+          ) {
             const t = e.changedTouches[0];
             if (t) {
               const dx = t.clientX - touchStartRef.current.x;
               const dy = t.clientY - touchStartRef.current.y;
               if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.35) {
-                if (dx < 0 && chapterIndex < novel.chapters.length - 1) {
-                  smoothSwitchChapter(chapterIndex + 1);
-                } else if (dx > 0 && chapterIndex > 0) {
-                  smoothSwitchChapter(chapterIndex - 1);
+                if (dx < 0) {
+                  handleAdvanceReader();
+                } else if (dx > 0) {
+                  handlePrevReader();
                 }
               }
             }
@@ -2553,8 +2657,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           }}
           className="space-y-14"
         >
-        {chaptersToRender.map((chapter) => (
+        {chaptersToRender.map((chapter) => {
+          const isCurrentChapter = activeChapter?.id === chapter.id;
+          const isFirstPageOfChapter = marathonMode || !isCurrentChapter || safeChapterPageIndex === 0;
+          const isLastPageOfChapter =
+            marathonMode || !isCurrentChapter || safeChapterPageIndex >= totalChapterPages - 1;
+          const itemsToRender =
+            !marathonMode && isCurrentChapter
+              ? currentChapterPage?.items ?? []
+              : chapter.paragraphs.map((text, paragraphIndex) => ({ paragraphIndex, text }));
+
+          return (
           <article key={chapter.id} className="space-y-6">
+            {isFirstPageOfChapter ? (
             <div className="border-b pb-5" style={{ borderColor: isLightPaper ? '#D6CEBE' : '#2E161C' }}>
               <p className="text-xs tracking-widest uppercase text-[#D4AF37] mb-2">
                 {novel.title} · {novel.authorName}
@@ -2599,9 +2714,44 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </p>
               )}
             </div>
+            ) : (
+            <div
+              className="border-b pb-3 flex items-center justify-between gap-3 text-xs"
+              style={{ borderColor: isLightPaper ? '#D6CEBE' : '#2E161C' }}
+            >
+              <span className="truncate text-[#D4AF37] uppercase tracking-wider font-medium">
+                {chapter.title}
+              </span>
+              <span
+                className={`font-mono-tabular shrink-0 ${
+                  isLightPaper ? 'text-stone-600' : 'text-[#A89A8E]'
+                }`}
+              >
+                Página {safeChapterPageIndex + 1} de {totalChapterPages}
+              </span>
+            </div>
+            )}
 
             <div className={`space-y-6 ${fontClass}`} style={{ fontSize: `${fontSize}px`, lineHeight }}>
-              {chapter.paragraphs.map((para, pIdx) => {
+              {itemsToRender.map(({ paragraphIndex: pIdx, text: para }) => {
+                if (isManualPageBreakLine(para)) {
+                  return (
+                    <div
+                      key={pIdx}
+                      data-paragraph-index={pIdx}
+                      data-chapter-id={chapter.id}
+                      className="py-4 flex items-center justify-center gap-4 select-none"
+                      aria-label="Salto de página"
+                    >
+                      <span className="h-px w-16 bg-[#D4AF37]/40" />
+                      <span className="text-[11px] uppercase tracking-widest text-[#D4AF37]/80">
+                        {dividerSymbol}
+                      </span>
+                      <span className="h-px w-16 bg-[#D4AF37]/40" />
+                    </div>
+                  );
+                }
+
                 if (isDividerParagraph(para)) {
                   const sym =
                     SCENE_DIVIDERS.find((d) => d.id === (chapter.sceneDivider || novel.sceneDivider || 'luna'))
@@ -2669,15 +2819,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 );
               })}
 
-              <div className="pt-2 flex items-center justify-center gap-4 select-none opacity-80">
-                <span className="h-px w-12 bg-[#D4AF37]/30" />
-                <span className="text-sm text-[#D4AF37]">{dividerSymbol}</span>
-                <span className="h-px w-12 bg-[#D4AF37]/30" />
-              </div>
+              {isLastPageOfChapter ? (
+                <div className="pt-2 flex items-center justify-center gap-4 select-none opacity-80">
+                  <span className="h-px w-12 bg-[#D4AF37]/30" />
+                  <span className="text-sm text-[#D4AF37]">{dividerSymbol}</span>
+                  <span className="h-px w-12 bg-[#D4AF37]/30" />
+                </div>
+              ) : (
+                <div className="pt-2 flex items-center justify-center gap-3 select-none opacity-75 text-[11px]">
+                  <span className="h-px w-10 bg-[#D4AF37]/30" />
+                  <span className="font-mono-tabular text-[#D4AF37]">
+                    Página {safeChapterPageIndex + 1} / {totalChapterPages}
+                  </span>
+                  <span className="h-px w-10 bg-[#D4AF37]/30" />
+                </div>
+              )}
             </div>
 
             {/* Encuesta dentro del capítulo */}
-            {chapter.poll && (
+            {isLastPageOfChapter && chapter.poll && (
               <div
                 className={`mt-10 rounded-2xl border p-6 ${
                   isLightPaper
@@ -2726,6 +2886,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             )}
 
             {/* Me gusta + 5 Reacciones rápidas al final del capítulo */}
+            {isLastPageOfChapter && (
             <div
               className={`mt-8 rounded-2xl border p-5 space-y-4 ${
                 isLightPaper
@@ -2822,9 +2983,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 );
               })()}
             </div>
+            )}
 
             {/* Comentarios generales del capítulo */}
-            {!immersiveMode && (() => {
+            {isLastPageOfChapter && !immersiveMode && (() => {
               const allGeneral = chapter.comments.filter((c) => c.paragraphIndex < 0);
               const visibleGeneral = noSpoilersMode
                 ? allGeneral.filter((c) => !c.isSpoilerOrReread)
@@ -3000,12 +3162,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               );
             })()}
           </article>
-        ))}
+          );
+        })}
 
         </motion.div>
 
-        {/* Navegación de capítulos y progreso (en Modo Inmersivo se oculta tras 3s y reaparece al tocar el centro) */}
-        {(immersiveMode || (!marathonMode && novel.chapters.length > 1)) && (
+        {/* Navegación de páginas y capítulos (en Modo Inmersivo se oculta tras 3s y reaparece al tocar el centro) */}
+        {(immersiveMode || (!marathonMode && (totalChapterPages > 1 || novel.chapters.length > 1))) && (
           <div
             data-immersive-controls="bottom-nav"
             aria-hidden={immersiveMode && !immersiveControlsVisible}
@@ -3019,29 +3182,40 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 : 'pt-6 border-t border-[#3B161E]'
             }
           >
-            {!marathonMode && novel.chapters.length > 1 ? (
-              <div className="max-w-2xl mx-auto flex items-center justify-between gap-4">
+            {!marathonMode && (totalChapterPages > 1 || novel.chapters.length > 1) ? (
+              <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
                 <button
                   type="button"
-                  disabled={chapterIndex === 0}
-                  onClick={() => smoothSwitchChapter(chapterIndex - 1)}
-                  className="flex items-center gap-2 rounded-xl border border-[#3B161E] bg-[#140F11] px-4 py-2.5 text-xs font-medium text-[#F5EFE6] disabled:opacity-35 min-h-[44px]"
+                  disabled={chapterIndex === 0 && safeChapterPageIndex === 0}
+                  onClick={handlePrevReader}
+                  className="flex items-center gap-2 rounded-xl border border-[#3B161E] bg-[#140F11] px-3.5 sm:px-4 py-2.5 text-xs font-medium text-[#F5EFE6] disabled:opacity-35 min-h-[44px]"
                 >
                   <ChevronLeft className="w-4 h-4 text-[#D4AF37]" />
-                  <span>Anterior</span>
+                  <span>{safeChapterPageIndex > 0 ? 'Página anterior' : 'Anterior'}</span>
                 </button>
 
-                <span className="font-mono-tabular text-xs text-[#C9BFAF]">
-                  Cap. {chapterIndex + 1} / {novel.chapters.length}
+                <span className="font-mono-tabular text-xs text-[#C9BFAF] text-center">
+                  {totalChapterPages > 1 && novel.chapters.length > 1
+                    ? `Cap. ${chapterIndex + 1}/${novel.chapters.length} · Pág. ${safeChapterPageIndex + 1}/${totalChapterPages}`
+                    : totalChapterPages > 1
+                      ? `Página ${safeChapterPageIndex + 1} de ${totalChapterPages}`
+                      : `Cap. ${chapterIndex + 1} / ${novel.chapters.length}`}
                 </span>
 
                 <button
                   type="button"
-                  disabled={chapterIndex >= novel.chapters.length - 1}
-                  onClick={() => smoothSwitchChapter(chapterIndex + 1)}
-                  className="flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] disabled:opacity-35 min-h-[44px]"
+                  disabled={
+                    chapterIndex >= novel.chapters.length - 1 &&
+                    safeChapterPageIndex >= totalChapterPages - 1
+                  }
+                  onClick={handleAdvanceReader}
+                  className="flex items-center gap-2 rounded-xl bg-[#D4AF37] px-3.5 sm:px-4 py-2.5 text-xs font-semibold text-[#0B090A] disabled:opacity-35 min-h-[44px]"
                 >
-                  <span>Siguiente capítulo</span>
+                  <span>
+                    {safeChapterPageIndex < totalChapterPages - 1
+                      ? 'Siguiente página'
+                      : 'Siguiente capítulo'}
+                  </span>
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
@@ -3065,26 +3239,33 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </div>
         )}
 
-        {/* Deslizamiento suave al final del capítulo en Modo Inmersivo */}
-        {immersiveMode && !marathonMode && chapterIndex < novel.chapters.length - 1 && (
+        {/* Deslizamiento suave al final de la página / capítulo en Modo Inmersivo */}
+        {immersiveMode &&
+          !marathonMode &&
+          (safeChapterPageIndex < totalChapterPages - 1 ||
+            chapterIndex < novel.chapters.length - 1) && (
           <div className="pt-4 flex justify-center">
             <button
               type="button"
-              onClick={() => smoothSwitchChapter(chapterIndex + 1)}
+              onClick={handleAdvanceReader}
               className={`min-h-[44px] inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-xs font-medium transition-opacity opacity-75 hover:opacity-100 ${
                 isLightPaper
                   ? 'border-[#C9BCAA] bg-[#EBE1CC]/70 text-[#231B16]'
                   : 'border-[#3B161E] bg-[#140F11]/70 text-[#D4AF37]'
               }`}
             >
-              <span>Deslizar o tocar para avanzar al siguiente capítulo</span>
+              <span>
+                {safeChapterPageIndex < totalChapterPages - 1
+                  ? 'Deslizar o tocar para pasar a la página siguiente'
+                  : 'Deslizar o tocar para avanzar al siguiente capítulo'}
+              </span>
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
         )}
 
         {/* Fin de capítulo / obra: Reseña rápida sin spoilers + Vibras (oculta en Modo Inmersivo) */}
-        {!immersiveMode && (
+        {!immersiveMode && (marathonMode || safeChapterPageIndex >= totalChapterPages - 1) && (
         <section
           className={`rounded-2xl border p-5 flex flex-wrap items-center justify-between gap-4 ${
             isLightPaper

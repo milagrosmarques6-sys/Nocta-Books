@@ -126,6 +126,7 @@ import {
   type UserWorkspaceDoc,
 } from './utils/firestoreSync';
 import { collectUnlockedAchievementTitles } from './utils/achievements';
+import { countProseWords, isManualPageBreakLine } from './utils/chapterPagination';
 import {
   getSuspendedRecordLocal,
   loadOfflineState,
@@ -2502,11 +2503,18 @@ export default function App() {
   ) => {
     const cleanNovelTitle = novelTitle.trim() || 'Obra sin título';
     const cleanChapterTitle = chapterTitle.trim() || 'Capítulo 1';
-    const paragraphs = content
+    const normalizedContent = content.replace(
+      /[ \t]*===\s*PAGINA\s*===[ \t]*/gi,
+      '\n\n===PAGINA===\n\n',
+    );
+    const paragraphs = normalizedContent
       .split(/\n{2,}/)
       .map((p) => p.trim())
       .filter(Boolean);
-    const wordCount = content.trim().split(/\s+/).filter(Boolean).length;
+    const wordCount = countProseWords(content);
+    const firstProseParagraph = paragraphs.find(
+      (p) => !isManualPageBreakLine(p) && p !== '***' && p !== '---' && p !== '* * *',
+    );
     const todayDate = new Date().toISOString().slice(0, 10);
 
     setNovels((prev) => {
@@ -2593,7 +2601,7 @@ export default function App() {
           tropes: extras?.tropes ?? writingProject.tropes,
           triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
           sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider ?? 'luna',
-          synopsis: paragraphs[0]?.slice(0, 220) || 'Nueva obra estrenada en Noctabooks.',
+          synopsis: firstProseParagraph?.slice(0, 220) || 'Nueva obra estrenada en Noctabooks.',
           coverUrl:
             extras?.coverUrl ||
             writingProject.coverUrl ||

@@ -3978,7 +3978,7 @@ export function analyzeSpanishText(
   for (const para of paraBounds) {
     const line = para.content;
     if (!line.trim()) continue;
-    if (/^\s*(\*{3,}|-{3,}|_{3,})\s*$/.test(line)) continue;
+    if (/^\s*(\*{3,}|-{3,}|_{3,}|===\s*PAGINA\s*===)\s*$/i.test(line)) continue;
 
     const hyphenDialogue = line.match(/^(\s*)(--|-)([ \t]*)(?=[A-ZÁÉÍÓÚÜÑa-záéíóúüñ¿¡"«])/);
     if (hyphenDialogue) {
@@ -4051,6 +4051,7 @@ export function analyzeSpanishText(
   for (const para of paraBounds) {
     const line = para.content;
     if (!line.trim()) continue;
+    if (/^\s*(\*{3,}|-{3,}|_{3,}|===\s*PAGINA\s*===)\s*$/i.test(line)) continue;
     let i = 0;
     while (i < line.length) {
       const ch = line[i];
@@ -4124,7 +4125,7 @@ export function analyzeSpanishText(
   for (const para of paraBounds) {
     const line = para.content;
     if (!line.trim()) continue;
-    if (/^\s*(\*{3,}|-{3,}|_{3,})\s*$/.test(line)) continue;
+    if (/^\s*(\*{3,}|-{3,}|_{3,}|===\s*PAGINA\s*===)\s*$/i.test(line)) continue;
 
     const startLowerMatch = line.match(/^([ \t]*(?:—|--|-)?[ \t]*[¿¡"«“(\[]*)([a-záéíóúüñ])/);
     if (startLowerMatch && startLowerMatch[2]) {
@@ -4169,7 +4170,7 @@ export function analyzeSpanishText(
     const trimmedRight = raw.replace(/[ \t]+$/, '');
     const trimmed = trimmedRight.trim();
     if (!trimmed) continue;
-    if (/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed)) continue;
+    if (/^(\*{3,}|-{3,}|_{3,}|===\s*PAGINA\s*===)$/i.test(trimmed)) continue;
     if (/^(?:cap[ií]tulo|pr[oó]logo|ep[ií]logo|parte|acto|escena)\b/i.test(trimmed)) continue;
 
     const wordsInPara = trimmed.split(/\s+/).filter(Boolean);
@@ -4201,6 +4202,14 @@ export function analyzeSpanishText(
   for (let idx = 0; idx < tokens.length; idx += 1) {
     const tok = tokens[idx];
     const { raw, lower, start, end } = tok;
+
+    // 0. Ignorar token interno de salto de página manual (===PAGINA===)
+    if (
+      raw.toUpperCase() === 'PAGINA' &&
+      text.slice(Math.max(0, start - 5), end + 5).replace(/\s+/g, '').toUpperCase().includes('===PAGINA===')
+    ) {
+      continue;
+    }
 
     // 1. Si existe en el Glosario privado o personajes de la obra -> ignorar por completo
     if (protectedSet.has(lower)) continue;
@@ -4706,7 +4715,7 @@ export function applyLiveAutoPunctAndAccents(params: {
     const trimmed = trimmedRight.trim();
     if (
       trimmed &&
-      !/^(\*{3,}|-{3,}|_{3,})$/.test(trimmed) &&
+      !/^(\*{3,}|-{3,}|_{3,}|===\s*PAGINA\s*===)$/i.test(trimmed) &&
       !/^(?:cap[ií]tulo|pr[oó]logo|ep[ií]logo|parte|acto|escena)\b/i.test(trimmed) &&
       trimmed.split(/\s+/).filter(Boolean).length >= 2 &&
       /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9]$/.test(trimmedRight)

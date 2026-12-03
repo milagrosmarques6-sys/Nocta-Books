@@ -55,6 +55,7 @@ import type {
 import { parseManuscriptFile } from '../utils/fileParser';
 import { moderateManuscriptLocally } from '../utils/publishModeration';
 import { resolveSafeCoverUrl } from '../utils/fallbackImages';
+import { countProseWords } from '../utils/chapterPagination';
 import {
   computeNovelStatsSummary,
   computeWritingProjectStatsSummary,
@@ -330,7 +331,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
   const currentWordCount = useMemo(() => {
     if (!activeChapter) return 0;
-    return activeChapter.content.trim().split(/\s+/).filter(Boolean).length;
+    return countProseWords(activeChapter.content);
   }, [activeChapter?.content]);
 
   const goalPct = Math.min(100, Math.round((project.todayWordsWritten / Math.max(1, project.dailyWordGoal)) * 100));
@@ -340,8 +341,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
     extraVersionToPrepend?: VersionSnapshot,
   ) => {
     if (!activeChapter) return;
-    const prevWords = activeChapter.content.trim().split(/\s+/).filter(Boolean).length;
-    const nextWords = newText.trim().split(/\s+/).filter(Boolean).length;
+    const prevWords = countProseWords(activeChapter.content);
+    const nextWords = countProseWords(newText);
     const delta = Math.max(0, nextWords - prevWords);
 
     const updatedChapters = project.chapters.map((c) =>
@@ -368,7 +369,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
     chapter: NonNullable<typeof activeChapter>,
     labelPrefix = 'Respaldo previo a corrección',
   ): VersionSnapshot => {
-    const words = chapter.content.trim().split(/\s+/).filter(Boolean).length;
+    const words = countProseWords(chapter.content);
     return {
       id: `ver_spell_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       chapterId: chapter.id,
@@ -504,7 +505,11 @@ export const WriteView: React.FC<WriteViewProps> = ({
               const soundtrackLine = ch.soundtrack?.trim()
                 ? `\n[Banda sonora sugerida: ${ch.soundtrack.trim()}]\n`
                 : '';
-              return `${header}${soundtrackLine}\n\n${ch.content || '(Capítulo sin texto)'}`;
+              const formattedBody = (ch.content || '(Capítulo sin texto)').replace(
+                /^[ \t]*===\s*PAGINA\s*===[ \t]*$/gim,
+                '--- [Salto de página] ---',
+              );
+              return `${header}${soundtrackLine}\n\n${formattedBody}`;
             })
             .join('\n\n\n')
         : '(Sin capítulos redactados todavía)';
@@ -931,7 +936,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
                   >
                     <p className="font-medium truncate">{ch.title}</p>
                     <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5 flex items-center justify-between gap-2">
-                      <span>{ch.content.trim().split(/\s+/).filter(Boolean).length} palabras</span>
+                      <span>{countProseWords(ch.content)} palabras</span>
                       {ch.isPublished && (
                         <span className="text-[#D4AF37] font-sans font-semibold">✓ Publicado</span>
                       )}

@@ -1,4 +1,5 @@
 import type { Chapter, ChapterReactionsMap, Novel, WritingProject } from '../types';
+import { countProseWords } from './chapterPagination';
 
 export interface ChapterMetricRow {
   id: string;
@@ -102,7 +103,7 @@ export function computeWritingProjectStatsSummary(
   const usedPublishedIds = new Set<string>();
 
   project.chapters.forEach((draftCh, idx) => {
-    const wordCount = draftCh.content.trim().split(/\s+/).filter(Boolean).length;
+    const wordCount = countProseWords(draftCh.content);
     const matchedPublished = matchedNovel?.chapters.find(
       (pub) =>
         pub.id === draftCh.id ||
