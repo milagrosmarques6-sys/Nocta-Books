@@ -431,6 +431,8 @@ export interface WritingProject {
   versions: VersionSnapshot[];
   betaInvites: BetaInvite[];
   privateIdeas?: PrivateIdeaNote[];
+  characters?: CharacterProfile[];
+  relations?: CharacterRelation[];
 }
 
 export interface LiveRoom {

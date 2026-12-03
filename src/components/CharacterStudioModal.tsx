@@ -1064,6 +1064,8 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       const mx = (from.position.x + to.position.x) / 2;
                       const my = (from.position.y + to.position.y) / 2 - 22;
                       const color = RELATION_COLORS[rel.type];
+                      const badgeText = (rel.label || rel.type).slice(0, 20);
+                      const badgeW = Math.max(72, badgeText.length * 6.5 + 16);
                       return (
                         <g key={rel.id}>
                           <path
@@ -1075,9 +1077,9 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             opacity="0.78"
                           />
                           <rect
-                            x={mx - 36}
+                            x={mx - badgeW / 2}
                             y={my - 10}
-                            width="72"
+                            width={badgeW}
                             height="18"
                             rx="4"
                             fill="#0B090A"
@@ -1092,7 +1094,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             fontSize="10"
                             fontWeight="600"
                           >
-                            {rel.type}
+                            {badgeText}
                           </text>
                         </g>
                       );

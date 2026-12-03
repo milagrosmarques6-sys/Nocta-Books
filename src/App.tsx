@@ -2416,6 +2416,19 @@ export default function App() {
       relations: relation ? [...targetNovel.relations, relation] : targetNovel.relations,
     };
     setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
+    setReaderTarget((prev) =>
+      prev && prev.novel.id === novelId ? { ...prev, novel: updatedNovel } : prev,
+    );
+    if (
+      writingProject.title.trim().toLowerCase() === targetNovel.title.trim().toLowerCase() ||
+      writingProject.id === `proj_novel_${novelId}`
+    ) {
+      handleUpdateWritingProject({
+        ...writingProject,
+        characters: updatedNovel.characters,
+        relations: updatedNovel.relations,
+      });
+    }
     try {
       await saveDocToFirestore(
         COLLECTIONS.NOVELS,
@@ -2433,10 +2446,12 @@ export default function App() {
   };
 
   const handleAddRelation = (novelId: string, rel: CharacterRelation) => {
+    let syncedNovel: Novel | null = null;
     setNovels((prev) =>
       prev.map((n) => {
         if (n.id !== novelId) return n;
         const updatedNovel: Novel = { ...n, relations: [...n.relations, rel] };
+        syncedNovel = updatedNovel;
         saveDocToFirestore(
           COLLECTIONS.NOVELS,
           novelId,
@@ -2445,6 +2460,22 @@ export default function App() {
         return updatedNovel;
       }),
     );
+    setReaderTarget((prev) =>
+      prev && prev.novel.id === novelId
+        ? { ...prev, novel: { ...prev.novel, relations: [...prev.novel.relations, rel] } }
+        : prev,
+    );
+    const targetNovel = syncedNovel ?? novels.find((n) => n.id === novelId);
+    if (
+      targetNovel &&
+      (writingProject.title.trim().toLowerCase() === targetNovel.title.trim().toLowerCase() ||
+        writingProject.id === `proj_novel_${novelId}`)
+    ) {
+      handleUpdateWritingProject({
+        ...writingProject,
+        relations: [...(writingProject.relations ?? []), rel],
+      });
+    }
   };
 
   const handleUpdateCharacterPortraits = async (
@@ -2470,6 +2501,18 @@ export default function App() {
       ),
     };
     setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
+    setReaderTarget((prev) =>
+      prev && prev.novel.id === novelId ? { ...prev, novel: updatedNovel } : prev,
+    );
+    if (
+      writingProject.title.trim().toLowerCase() === targetNovel.title.trim().toLowerCase() ||
+      writingProject.id === `proj_novel_${novelId}`
+    ) {
+      handleUpdateWritingProject({
+        ...writingProject,
+        characters: updatedNovel.characters,
+      });
+    }
     try {
       await saveDocToFirestore(
         COLLECTIONS.NOVELS,
@@ -2585,6 +2628,14 @@ export default function App() {
           coAuthorEmail: extras?.coAuthorEmail ?? existing.coAuthorEmail,
           synopsis: cleanSynopsis || existing.synopsis,
           coverUrl: extras?.coverUrl || writingProject.coverUrl || existing.coverUrl,
+          characters:
+            (writingProject.characters?.length ?? 0) > 0
+              ? writingProject.characters!
+              : existing.characters,
+          relations:
+            (writingProject.relations?.length ?? 0) > 0
+              ? writingProject.relations!
+              : existing.relations,
           chapters: nextChapters,
         };
         saveDocToFirestore(
@@ -2637,8 +2688,10 @@ export default function App() {
               comments: [],
             },
           ],
-          characters: [],
-          relations: [],
+          characters: (writingProject.characters ?? []).map((c) => ({
+            ...c,
+          })),
+          relations: writingProject.relations ?? [],
           glossary: writingProject.glossary.map((g) => ({
             id: g.id,
             term: g.term,
@@ -3221,6 +3274,8 @@ export default function App() {
         coAuthorEmail: novel.coAuthorEmail,
         sceneDivider: novel.sceneDivider ?? 'luna',
         chapters: convertedChapters,
+        characters: novel.characters ?? [],
+        relations: novel.relations ?? [],
         glossary: (novel.glossary ?? []).map((g) => {
           const cat: 'Linaje' | 'Lugar' | 'Magia / Regla' | 'Objeto' =
             g.category === 'Linaje' ||
@@ -3303,6 +3358,8 @@ export default function App() {
         coAuthorEmail: targetNovel.coAuthorEmail,
         sceneDivider: targetNovel.sceneDivider ?? 'luna',
         chapters: convertedChapters,
+        characters: targetNovel.characters ?? [],
+        relations: targetNovel.relations ?? [],
         privateIdeas: nextIdeas,
         glossary: (targetNovel.glossary ?? []).map((g) => {
           const cat: 'Linaje' | 'Lugar' | 'Magia / Regla' | 'Objeto' =
@@ -3324,6 +3381,77 @@ export default function App() {
       return newChapterId;
     },
     [handleUpdateWritingProject, writingProject],
+  );
+
+  const handleSyncProjectCharacters = useCallback(
+    (params: {
+      novelId?: string;
+      novelTitle?: string;
+      characters: CharacterProfile[];
+      relations: CharacterRelation[];
+    }) => {
+      const targetTitle = (params.novelTitle || '').trim().toLowerCase();
+      const cleanUserName = user.name.trim().toLowerCase();
+
+      setNovels((prev) => {
+        let changed = false;
+        const nextNovels = prev.map((n) => {
+          const matchesNovel = params.novelId
+            ? n.id === params.novelId
+            : Boolean(targetTitle) &&
+              n.title.trim().toLowerCase() === targetTitle &&
+              (n.authorId === user.id ||
+                n.authorName.trim().toLowerCase() === cleanUserName ||
+                canAccessCreatorPanel);
+          if (!matchesNovel) return n;
+          changed = true;
+          const syncedChars = params.characters.map((ch) => ({
+            ...ch,
+            novelId: n.id,
+          }));
+          const updated: Novel = {
+            ...n,
+            characters: syncedChars,
+            relations: params.relations,
+          };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updated.id,
+            updated as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          return updated;
+        });
+
+        if (changed) {
+          try {
+            window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+          } catch {
+            // ignore quota errors
+          }
+        }
+        return changed ? nextNovels : prev;
+      });
+
+      setReaderTarget((prev) => {
+        if (!prev) return prev;
+        const matchesReader = params.novelId
+          ? prev.novel.id === params.novelId
+          : Boolean(targetTitle) && prev.novel.title.trim().toLowerCase() === targetTitle;
+        if (!matchesReader) return prev;
+        return {
+          ...prev,
+          novel: {
+            ...prev.novel,
+            characters: params.characters.map((ch) => ({
+              ...ch,
+              novelId: prev.novel.id,
+            })),
+            relations: params.relations,
+          },
+        };
+      });
+    },
+    [canAccessCreatorPanel, user.id, user.name],
   );
 
   const handleAccountSuspended = (law: string, reason: string) => {
@@ -4836,6 +4964,8 @@ export default function App() {
             onUpdateProject={handleUpdateWritingProject}
             onUpdateNovelCover={handleUpdateNovelCover}
             onUpdateNovelSynopsis={handleUpdateNovelSynopsis}
+            onSyncCharactersAndRelations={handleSyncProjectCharacters}
+            onOpenCharacterStudio={(nId) => setStudioNovelId(nId)}
             onReorderChapters={handleReorderChapters}
             onSendIdeaToNovel={handleSendIdeaToNovel}
             onPublishChapter={handlePublishChapter}

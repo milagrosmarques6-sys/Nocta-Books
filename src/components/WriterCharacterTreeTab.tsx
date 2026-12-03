@@ -1,0 +1,1218 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  GitFork,
+  LayoutGrid,
+  Link2,
+  Lock,
+  Plus,
+  Sparkles,
+  Trash2,
+  Unlock,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type {
+  CharacterProfile,
+  CharacterRelation,
+  CharacterSecret,
+  GlossaryNote,
+  RelationType,
+  WritingProject,
+} from '../types';
+import {
+  getLocalPortraitFallback,
+  handleImgFallback,
+  resolveSafePortraitUrl,
+} from '../utils/fallbackImages';
+import { getPhotorealisticBaseUrl } from '../utils/photorealisticPortrait';
+import {
+  autoArrangeTreePositions,
+  createDefaultAttributesForGender,
+  scanManuscriptForCharactersAndTree,
+} from '../utils/characterTreeDetector';
+import { FaceCropModal } from './FaceCropModal';
+
+interface WriterCharacterTreeTabProps {
+  novelId: string;
+  novelTitle: string;
+  isPublishedNovel: boolean;
+  chapters: WritingProject['chapters'];
+  glossary: GlossaryNote[];
+  characters: CharacterProfile[];
+  relations: CharacterRelation[];
+  onChangeCharactersAndRelations: (
+    nextCharacters: CharacterProfile[],
+    nextRelations: CharacterRelation[],
+  ) => void;
+  onDismissCharacterName?: (name: string) => void;
+  onClearDismissedNames?: () => void;
+  onOpenReaderTreePreview?: () => void;
+}
+
+const QUICK_RELATION_PRESETS: Array<{ label: string; type: RelationType }> = [
+  { label: 'Padre', type: 'Padres' },
+  { label: 'Madre', type: 'Padres' },
+  { label: 'Hijo/a', type: 'Padres' },
+  { label: 'Hermano/a', type: 'Hermanos' },
+  { label: 'Mellizos', type: 'Hermanos' },
+  { label: 'Pareja', type: 'Pareja' },
+  { label: 'Prometido/a', type: 'Pareja' },
+  { label: 'Esposo/a', type: 'Pareja' },
+  { label: 'Aliado/a', type: 'Aliados' },
+  { label: 'Rival', type: 'Rivales' },
+];
+
+export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
+  novelId,
+  novelTitle,
+  isPublishedNovel,
+  chapters,
+  glossary,
+  characters,
+  relations,
+  onChangeCharactersAndRelations,
+  onDismissCharacterName,
+  onClearDismissedNames,
+  onOpenReaderTreePreview,
+}) => {
+  const [selectedCharId, setSelectedCharId] = useState<string>(
+    () => characters[0]?.id ?? '',
+  );
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [showNewCharForm, setShowNewCharForm] = useState(false);
+
+  // Nuevo personaje manual
+  const [newName, setNewName] = useState('');
+  const [newRole, setNewRole] = useState('Personaje principal');
+  const [newGender, setNewGender] = useState<'Mujer' | 'Hombre'>('Mujer');
+  const [newAge, setNewAge] = useState('25');
+
+  // Conectar relación manual
+  const [relFromId, setRelFromId] = useState<string>('');
+  const [relToId, setRelToId] = useState<string>('');
+  const [relType, setRelType] = useState<RelationType>('Hermanos');
+  const [relLabel, setRelLabel] = useState<string>('Hermano/a');
+
+  // Secretos con candado por capítulo
+  const [secretChapter, setSecretChapter] = useState<number>(1);
+  const [secretTitle, setSecretTitle] = useState('');
+  const [secretDesc, setSecretDesc] = useState('');
+
+  // Subida y recorte de cara
+  const [cropTarget, setCropTarget] = useState<{
+    characterId: string;
+    characterName: string;
+    file: File;
+  } | null>(null);
+  const uploadTargetCharIdRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Confirmación de eliminación sin window.confirm
+  const [pendingDeleteChar, setPendingDeleteChar] = useState<CharacterProfile | null>(null);
+
+  // Arrastre suave de nodos en el SVG
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragNodeRef = useRef<{
+    charId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (characters.length === 0) {
+      if (selectedCharId) setSelectedCharId('');
+      return;
+    }
+    if (!characters.some((c) => c.id === selectedCharId)) {
+      setSelectedCharId(characters[0].id);
+    }
+  }, [characters, selectedCharId]);
+
+  useEffect(() => {
+    if (characters.length < 2) {
+      setRelFromId('');
+      setRelToId('');
+      return;
+    }
+    if (!characters.some((c) => c.id === relFromId)) {
+      setRelFromId(characters[0].id);
+    }
+    if (!characters.some((c) => c.id === relToId) || relToId === relFromId) {
+      const other = characters.find((c) => c.id !== (relFromId || characters[0].id));
+      setRelToId(other?.id ?? characters[1].id);
+    }
+  }, [characters, relFromId, relToId]);
+
+  const selectedChar = useMemo(
+    () => characters.find((c) => c.id === selectedCharId) ?? characters[0] ?? null,
+    [characters, selectedCharId],
+  );
+
+  const showTempMessage = (msg: string) => {
+    setScanMessage(msg);
+    window.setTimeout(() => {
+      setScanMessage((prev) => (prev === msg ? null : prev));
+    }, 5500);
+  };
+
+  const handleManualDetect = () => {
+    onClearDismissedNames?.();
+    const glossaryCharTerms = glossary
+      .filter((g) => g.category === 'Linaje' || /^[A-ZÁÉÍÓÚÑ]/.test(g.term.trim()))
+      .map((g) => g.term);
+
+    const res = scanManuscriptForCharactersAndTree({
+      novelId,
+      chapters: chapters.map((c) => ({
+        id: c.id,
+        number: c.number,
+        title: c.title,
+        content: c.content,
+      })),
+      existingCharacters: characters,
+      existingRelations: relations,
+      glossaryCharacterTerms: glossaryCharTerms,
+      ignoredNames: [],
+      rearrangePositions: true,
+    });
+
+    onChangeCharactersAndRelations(res.characters, res.relations);
+    if (res.characters.length > 0 && !selectedCharId) {
+      setSelectedCharId(res.characters[0].id);
+    }
+
+    if (res.addedCharactersCount === 0 && res.addedRelationsCount === 0) {
+      if (res.characters.length === 0) {
+        showTempMessage(
+          'No encontramos nombres ni vínculos todavía. Probá escribir frases como «su hermano Mateo» o «Camila es hija de Roberto», o agregá un personaje manualmente.',
+        );
+      } else {
+        showTempMessage(
+          `El árbol está actualizado: ${res.characters.length} personaje(s) y ${res.relations.length} vínculo(s) organizados.`,
+        );
+      }
+    } else {
+      showTempMessage(
+        `✨ Detectado automáticamente: +${res.addedCharactersCount} personaje(s) y +${res.addedRelationsCount} vínculo(s) conectados con líneas doradas.`,
+      );
+    }
+  };
+
+  const handleArrangeTree = () => {
+    if (characters.length === 0) return;
+    const arranged = autoArrangeTreePositions(characters, relations);
+    onChangeCharactersAndRelations(arranged, relations);
+    showTempMessage('Árbol genealógico ordenado automáticamente.');
+  };
+
+  const handleCreateCharacter = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = newName.trim();
+    if (!cleanName) return;
+
+    const attrs = createDefaultAttributesForGender(newGender, characters.length);
+    const basePortrait = getPhotorealisticBaseUrl(attrs, cleanName, characters.length);
+    const parsedAge = Math.max(1, Math.min(120, Number(newAge) || 25));
+
+    const newChar: CharacterProfile = {
+      id: `char_manual_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      novelId,
+      name: cleanName,
+      role: newRole.trim() || 'Personaje',
+      age: parsedAge,
+      height: newGender === 'Hombre' ? '1,80 m' : '1,68 m',
+      personality: 'Ficha creada desde Escribir · Personajes y Árbol.',
+      portraitUrl: basePortrait,
+      profilePortraitUrl: basePortrait,
+      attributes: attrs,
+      secrets: [],
+      position: {
+        x: 150 + (characters.length % 4) * 165,
+        y: 120 + Math.floor(characters.length / 4) * 165,
+      },
+    };
+
+    const nextChars = autoArrangeTreePositions([...characters, newChar], relations);
+    onChangeCharactersAndRelations(nextChars, relations);
+    setSelectedCharId(newChar.id);
+    setNewName('');
+    setShowNewCharForm(false);
+    showTempMessage(`«${cleanName}» sumado al árbol. Ya podés subir su foto de rostro.`);
+  };
+
+  const handleAddRelation = () => {
+    if (!relFromId || !relToId || relFromId === relToId) return;
+    const cleanLabel = relLabel.trim() || relType;
+    const duplicate = relations.some(
+      (r) =>
+        r.type === relType &&
+        ((r.fromId === relFromId && r.toId === relToId) ||
+          (r.fromId === relToId && r.toId === relFromId)),
+    );
+    if (duplicate) {
+      showTempMessage('Ese vínculo ya existe en el árbol.');
+      return;
+    }
+    const newRel: CharacterRelation = {
+      id: `rel_manual_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      fromId: relFromId,
+      toId: relToId,
+      type: relType,
+      label: cleanLabel,
+    };
+    const nextRels = [...relations, newRel];
+    const nextChars =
+      relType === 'Padres' ? autoArrangeTreePositions(characters, nextRels) : characters;
+    onChangeCharactersAndRelations(nextChars, nextRels);
+    showTempMessage(`Vínculo «${cleanLabel}» conectado en el árbol.`);
+  };
+
+  const handleRemoveRelation = (relId: string) => {
+    const nextRels = relations.filter((r) => r.id !== relId);
+    onChangeCharactersAndRelations(characters, nextRels);
+  };
+
+  const handleTriggerPhotoUpload = (charId: string) => {
+    uploadTargetCharIdRef.current = charId;
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+      fileInputRef.current.click();
+    }
+  };
+
+  const handleFileChosen = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetId = uploadTargetCharIdRef.current;
+    if (!file || !targetId) return;
+    const targetChar = characters.find((c) => c.id === targetId);
+    if (!targetChar) return;
+    setCropTarget({
+      characterId: targetChar.id,
+      characterName: targetChar.name,
+      file,
+    });
+  };
+
+  const handleUpdateSelectedCharField = (
+    patch: Partial<Pick<CharacterProfile, 'name' | 'role' | 'age' | 'height' | 'personality'>>,
+  ) => {
+    if (!selectedChar) return;
+    const nextChars = characters.map((c) =>
+      c.id === selectedChar.id ? { ...c, ...patch } : c,
+    );
+    onChangeCharactersAndRelations(nextChars, relations);
+  };
+
+  const handleAddSecret = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedChar || !secretTitle.trim()) return;
+    const newSecret: CharacterSecret = {
+      id: `sec_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      unlockChapter: Math.max(1, secretChapter || 1),
+      title: secretTitle.trim(),
+      description:
+        secretDesc.trim() || 'Secreto revelado al avanzar en la lectura.',
+    };
+    const nextChars = characters.map((c) =>
+      c.id === selectedChar.id
+        ? { ...c, secrets: [...(c.secrets ?? []), newSecret] }
+        : c,
+    );
+    onChangeCharactersAndRelations(nextChars, relations);
+    setSecretTitle('');
+    setSecretDesc('');
+    showTempMessage(
+      `Secreto con candado agregado (se desbloquea en Capítulo ${newSecret.unlockChapter}).`,
+    );
+  };
+
+  const handleRemoveSecret = (secretId: string) => {
+    if (!selectedChar) return;
+    const nextChars = characters.map((c) =>
+      c.id === selectedChar.id
+        ? { ...c, secrets: (c.secrets ?? []).filter((s) => s.id !== secretId) }
+        : c,
+    );
+    onChangeCharactersAndRelations(nextChars, relations);
+  };
+
+  const handleConfirmDeleteCharacter = () => {
+    if (!pendingDeleteChar) return;
+    const target = pendingDeleteChar;
+    setPendingDeleteChar(null);
+    onDismissCharacterName?.(target.name);
+    const nextChars = characters.filter((c) => c.id !== target.id);
+    const nextRels = relations.filter(
+      (r) => r.fromId !== target.id && r.toId !== target.id,
+    );
+    onChangeCharactersAndRelations(nextChars, nextRels);
+    showTempMessage(`«${target.name}» fue quitado del árbol.`);
+  };
+
+  const getCharRelationsSummary = (charId: string): string[] => {
+    const badges: string[] = [];
+    for (const rel of relations) {
+      if (rel.fromId === charId) {
+        const other = characters.find((c) => c.id === rel.toId);
+        if (other) badges.push(`${rel.label || rel.type} → ${other.name}`);
+      } else if (rel.toId === charId) {
+        const other = characters.find((c) => c.id === rel.fromId);
+        if (other) badges.push(`${rel.label || rel.type} · ${other.name}`);
+      }
+    }
+    return badges;
+  };
+
+  // Arrastre de nodos en el SVG
+  const clientToSvgCoords = (clientX: number, clientY: number) => {
+    const svg = svgRef.current;
+    if (!svg) return { x: 400, y: 225 };
+    const rect = svg.getBoundingClientRect();
+    const x = ((clientX - rect.left) / Math.max(1, rect.width)) * 800;
+    const y = ((clientY - rect.top) / Math.max(1, rect.height)) * 450;
+    return {
+      x: Math.max(68, Math.min(732, Math.round(x))),
+      y: Math.max(58, Math.min(378, Math.round(y))),
+    };
+  };
+
+  const handleNodePointerDown = (
+    e: React.PointerEvent<SVGGElement>,
+    char: CharacterProfile,
+  ) => {
+    e.stopPropagation();
+    setSelectedCharId(char.id);
+    dragNodeRef.current = {
+      charId: char.id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: char.position.x,
+      origY: char.position.y,
+      moved: false,
+    };
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const drag = dragNodeRef.current;
+    if (!drag) return;
+    const dx = Math.abs(e.clientX - drag.startClientX);
+    const dy = Math.abs(e.clientY - drag.startClientY);
+    if (dx > 4 || dy > 4) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    const coords = clientToSvgCoords(e.clientX, e.clientY);
+    const nextChars = characters.map((c) =>
+      c.id === drag.charId ? { ...c, position: coords } : c,
+    );
+    onChangeCharactersAndRelations(nextChars, relations);
+  };
+
+  const handleSvgPointerUp = () => {
+    dragNodeRef.current = null;
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Input oculto único para subir foto de rostro desde teléfono o PC */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFileChosen}
+        className="hidden"
+      />
+
+      {/* Cabecera y botones principales */}
+      <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+              <GitFork className="w-3.5 h-3.5" />
+              <span>Personajes y Árbol Genealógico · 100 % interno</span>
+            </span>
+            <span className="rounded border border-[#3B161E] bg-[#0B090A] px-2 py-0.5 font-mono-tabular text-[11px] text-[#E3D8CA]">
+              {characters.length} {characters.length === 1 ? 'personaje' : 'personajes'} ·{' '}
+              {relations.length} {relations.length === 1 ? 'vínculo' : 'vínculos'}
+            </span>
+          </div>
+          <h3 className="font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6]">
+            Elenco y Lazos de «{novelTitle || 'Tu novela'}»
+          </h3>
+          <p className="text-xs text-[#C9BFAF] leading-relaxed">
+            Detectamos nombres y parentescos de tus capítulos (ej. «su hermano Mateo», «su padre Dante», «prometida de Julián») y los conectamos con líneas doradas. Vos solo subís la foto de cada cara.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleManualDetect}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors shadow-sm"
+          >
+            <Sparkles className="w-4 h-4" />
+            <span>Detectar personajes y vínculos del texto</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleArrangeTree}
+            disabled={characters.length < 2}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 text-xs font-medium text-[#E3D8CA] hover:border-[#D4AF37]/50 hover:text-[#D4AF37] disabled:opacity-40"
+            title="Reordenar las posiciones de los personajes en el árbol"
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-[#D4AF37]" />
+            <span>Ordenar árbol</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowNewCharForm((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/55 bg-[#5C1624] px-3.5 py-2.5 text-xs font-semibold text-[#FAF3E0] hover:bg-[#701B2D]"
+          >
+            <UserPlus className="w-3.5 h-3.5 text-[#D4AF37]" />
+            <span>+ Nuevo personaje</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Sincronización con Lector / Público */}
+      <div className="rounded-xl border border-[#3B161E] bg-[#140F11] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 text-[#C9BFAF]">
+          <CheckCircle2 className="w-4 h-4 text-[#D4AF37] shrink-0" />
+          <span>
+            {isPublishedNovel
+              ? 'Sincronizado en vivo con el botón «🌳 Árbol» que ven tus lectoras en Inicio, Perfil y Lector (respetando los candados por capítulo).'
+              : 'Se guarda automáticamente en tu borrador y se conectará al «🌳 Árbol» público en cuanto publiques el primer capítulo.'}
+          </span>
+        </div>
+        {isPublishedNovel && onOpenReaderTreePreview && (
+          <button
+            type="button"
+            onClick={onOpenReaderTreePreview}
+            className="text-xs font-semibold text-[#D4AF37] hover:underline whitespace-nowrap"
+          >
+            Ver cómo lo ven las lectoras →
+          </button>
+        )}
+      </div>
+
+      {scanMessage && (
+        <div className="rounded-xl border border-[#D4AF37]/50 bg-[#1B0F13] px-4 py-3 text-xs text-[#FAF3E0]">
+          {scanMessage}
+        </div>
+      )}
+
+      {/* Formulario rápido "+ Nuevo personaje" */}
+      {showNewCharForm && (
+        <form
+          onSubmit={handleCreateCharacter}
+          className="rounded-2xl border border-[#D4AF37]/45 bg-[#140F11] p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h4 className="font-display text-xl font-semibold text-[#F5EFE6]">
+              Agregar personaje manualmente
+            </h4>
+            <button
+              type="button"
+              onClick={() => setShowNewCharForm(false)}
+              className="p-1 text-[#9C8D80] hover:text-[#F5EFE6]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Nombre (ej. Mateo)"
+              required
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={newRole}
+              onChange={(e) => setNewRole(e.target.value)}
+              placeholder="Rol (ej. Hermano, Rival...)"
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            />
+            <select
+              value={newGender}
+              onChange={(e) => setNewGender(e.target.value as 'Mujer' | 'Hombre')}
+              className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+            >
+              <option value="Mujer">Mujer</option>
+              <option value="Hombre">Hombre</option>
+            </select>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min={1}
+                max={120}
+                value={newAge}
+                onChange={(e) => setNewAge(e.target.value)}
+                placeholder="Edad"
+                className="w-20 rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] font-mono-tabular focus:border-[#D4AF37] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="flex-1 rounded-lg bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+              >
+                Agregar
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Área principal: Mapa SVG interactivo + Editor de ficha */}
+      {characters.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[#5C1624] bg-[#140F11] p-10 text-center space-y-4">
+          <GitFork className="w-10 h-10 text-[#D4AF37] mx-auto opacity-85" />
+          <div className="max-w-lg mx-auto space-y-1.5">
+            <h4 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+              Tu Árbol Genealógico está listo para cobrar vida
+            </h4>
+            <p className="text-xs text-[#C9BFAF] leading-relaxed">
+              Escribí tu capítulo usando frases naturales como «su hermano Mateo», «su padre Dante» o «prometida de Julián», y tocá{' '}
+              <strong className="text-[#D4AF37]">✨ Detectar personajes y vínculos del texto</strong>{' '}
+              para armar el árbol solo. También podés empezar agregando un personaje a mano.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              onClick={handleManualDetect}
+              className="inline-flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Detectar desde los capítulos</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowNewCharForm(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#5C1624] bg-[#0B090A] px-4 py-2.5 text-xs font-medium text-[#F5EFE6] hover:border-[#D4AF37]/50"
+            >
+              <Plus className="w-4 h-4 text-[#D4AF37]" />
+              <span>Crear primer personaje</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          {/* Columna izquierda: Árbol SVG con líneas doradas + conector manual */}
+          <div className="xl:col-span-7 space-y-4">
+            <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-medium text-[#D4AF37]">
+                  Mapa visual del Árbol · Tocá o arrastrá un rostro para acomodarlo
+                </span>
+                <span className="text-[11px] text-[#9C8D80]">
+                  Líneas doradas = vínculos detectados o conectados
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] relative overflow-x-auto">
+                <svg
+                  ref={svgRef}
+                  viewBox="0 0 800 450"
+                  onPointerMove={handleSvgPointerMove}
+                  onPointerUp={handleSvgPointerUp}
+                  onPointerLeave={handleSvgPointerUp}
+                  className="w-full min-w-[580px] h-[400px] select-none touch-none"
+                >
+                  <defs>
+                    <radialGradient id="writerNodeGlow" cx="50%" cy="50%" r="50%">
+                      <stop offset="0%" stopColor="#5C1624" stopOpacity="0.68" />
+                      <stop offset="100%" stopColor="#0B090A" stopOpacity="0" />
+                    </radialGradient>
+                    <linearGradient id="goldLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                      <stop offset="0%" stopColor="#B88E1E" />
+                      <stop offset="50%" stopColor="#F0CE62" />
+                      <stop offset="100%" stopColor="#D4AF37" />
+                    </linearGradient>
+                  </defs>
+
+                  {/* Líneas doradas de conexión */}
+                  {relations.map((rel, idx) => {
+                    const from = characters.find((c) => c.id === rel.fromId);
+                    const to = characters.find((c) => c.id === rel.toId);
+                    if (!from || !to) return null;
+
+                    const mx = (from.position.x + to.position.x) / 2;
+                    const curveLift = idx % 2 === 0 ? -24 : 20;
+                    const my = (from.position.y + to.position.y) / 2 + curveLift;
+                    const badgeLabel = (rel.label || rel.type).slice(0, 20);
+                    const badgeWidth = Math.max(76, badgeLabel.length * 6.5 + 16);
+
+                    return (
+                      <g key={rel.id}>
+                        <path
+                          d={`M ${from.position.x} ${from.position.y} Q ${mx} ${my} ${to.position.x} ${to.position.y}`}
+                          fill="none"
+                          stroke="url(#goldLineGrad)"
+                          strokeWidth="2.4"
+                          strokeDasharray={rel.type === 'Rivales' ? '6 4' : undefined}
+                          opacity="0.9"
+                        />
+                        <rect
+                          x={mx - badgeWidth / 2}
+                          y={my - 10}
+                          width={badgeWidth}
+                          height="19"
+                          rx="5"
+                          fill="#140F11"
+                          stroke="#D4AF37"
+                          strokeOpacity="0.75"
+                        />
+                        <text
+                          x={mx}
+                          y={my + 3}
+                          textAnchor="middle"
+                          fill="#F0CE62"
+                          fontSize="10"
+                          fontWeight="600"
+                        >
+                          {badgeLabel}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* Nodos circulares de cada personaje */}
+                  {characters.map((char) => {
+                    const isSelected = selectedChar?.id === char.id;
+                    const safeUrl = resolveSafePortraitUrl(
+                      char.portraitUrl,
+                      char.attributes,
+                      'frontal',
+                    );
+                    return (
+                      <g
+                        key={char.id}
+                        onPointerDown={(e) => handleNodePointerDown(e, char)}
+                        onClick={() => setSelectedCharId(char.id)}
+                        className="cursor-pointer"
+                      >
+                        <circle
+                          cx={char.position.x}
+                          cy={char.position.y}
+                          r="54"
+                          fill="url(#writerNodeGlow)"
+                        />
+                        <clipPath id={`writer-clip-${char.id}`}>
+                          <circle cx={char.position.x} cy={char.position.y} r="35" />
+                        </clipPath>
+                        <circle
+                          cx={char.position.x}
+                          cy={char.position.y}
+                          r="38"
+                          fill="#0B090A"
+                          stroke={isSelected ? '#F0CE62' : '#D4AF37'}
+                          strokeWidth={isSelected ? '3.2' : '1.8'}
+                        />
+                        <image
+                          href={safeUrl}
+                          x={char.position.x - 35}
+                          y={char.position.y - 35}
+                          width="70"
+                          height="70"
+                          preserveAspectRatio="xMidYMid slice"
+                          clipPath={`url(#writer-clip-${char.id})`}
+                        />
+                        <rect
+                          x={char.position.x - 68}
+                          y={char.position.y + 42}
+                          width="136"
+                          height="23"
+                          rx="6"
+                          fill="#0B090A"
+                          stroke={isSelected ? '#D4AF37' : '#5C1624'}
+                          strokeWidth={isSelected ? '1.5' : '1'}
+                        />
+                        <text
+                          x={char.position.x}
+                          y={char.position.y + 57}
+                          textAnchor="middle"
+                          fill="#F5EFE6"
+                          fontSize="11"
+                          fontWeight="600"
+                        >
+                          {char.name.length > 18 ? `${char.name.slice(0, 17)}…` : char.name}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            </div>
+
+            {/* Conector manual de vínculos y lista editable */}
+            {characters.length >= 2 && (
+              <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Conectar o ajustar vínculo en el árbol</span>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <select
+                    value={relFromId}
+                    onChange={(e) => setRelFromId(e.target.value)}
+                    aria-label="Primer personaje del vínculo"
+                    className="sm:col-span-3 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                  >
+                    {characters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={relLabel}
+                    onChange={(e) => {
+                      const chosen = QUICK_RELATION_PRESETS.find(
+                        (p) => p.label === e.target.value,
+                      );
+                      setRelLabel(e.target.value);
+                      if (chosen) setRelType(chosen.type);
+                    }}
+                    aria-label="Tipo de parentesco o vínculo"
+                    className="sm:col-span-3 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                  >
+                    {QUICK_RELATION_PRESETS.map((p) => (
+                      <option key={p.label} value={p.label}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={relToId}
+                    onChange={(e) => setRelToId(e.target.value)}
+                    aria-label="Segundo personaje del vínculo"
+                    className="sm:col-span-3 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                  >
+                    {characters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={handleAddRelation}
+                    disabled={!relFromId || !relToId || relFromId === relToId}
+                    className="sm:col-span-3 rounded-lg bg-[#5C1624] border border-[#D4AF37]/50 px-3 py-2 text-xs font-semibold text-[#FAF3E0] hover:bg-[#701B2D] disabled:opacity-40"
+                  >
+                    Conectar
+                  </button>
+                </div>
+
+                {relations.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {relations.map((rel) => {
+                      const from = characters.find((c) => c.id === rel.fromId);
+                      const to = characters.find((c) => c.id === rel.toId);
+                      if (!from || !to) return null;
+                      return (
+                        <span
+                          key={rel.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/35 bg-[#0B090A] px-2.5 py-1 text-[11px] text-[#E3D8CA]"
+                        >
+                          <span>
+                            <strong className="text-[#F5EFE6]">{from.name}</strong>{' '}
+                            <span className="text-[#D4AF37]">({rel.label || rel.type})</span>{' '}
+                            <strong className="text-[#F5EFE6]">{to.name}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveRelation(rel.id)}
+                            className="text-[#9C8D80] hover:text-red-300"
+                            aria-label={`Quitar vínculo entre ${from.name} y ${to.name}`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Columna derecha: Inspector del personaje seleccionado (foto + datos + candados spoiler) */}
+          <div className="xl:col-span-5">
+            {selectedChar && (
+              <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-5 space-y-5">
+                <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4">
+                  {/* Marco circular grande para el rostro */}
+                  <div className="flex flex-col items-center gap-2 shrink-0">
+                    <div className="w-24 h-24 rounded-full border-2 border-[#D4AF37] overflow-hidden bg-[#0B090A] shadow-[0_0_20px_rgba(212,175,55,0.2)]">
+                      <img
+                        src={resolveSafePortraitUrl(
+                          selectedChar.portraitUrl,
+                          selectedChar.attributes,
+                          'frontal',
+                        )}
+                        alt={selectedChar.name}
+                        onError={(e) =>
+                          handleImgFallback(
+                            e,
+                            getLocalPortraitFallback(selectedChar.attributes?.gender),
+                          )
+                        }
+                        className="w-full h-full object-cover object-top"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerPhotoUpload(selectedChar.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C] whitespace-nowrap"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Subir foto / cara</span>
+                    </button>
+                  </div>
+
+                  <div className="flex-1 w-full space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex-1">
+                        <label className="block text-[10px] uppercase tracking-wider text-[#D4AF37] mb-1">
+                          Nombre del personaje
+                        </label>
+                        <input
+                          type="text"
+                          value={selectedChar.name}
+                          onChange={(e) =>
+                            handleUpdateSelectedCharField({ name: e.target.value })
+                          }
+                          className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-1.5 font-display text-xl font-semibold text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteChar(selectedChar)}
+                        className="mt-5 p-2 rounded-lg border border-[#6E1B2B] bg-[#2D0D14] text-red-200 hover:bg-[#5C1624]"
+                        title="Quitar personaje del árbol"
+                        aria-label={`Eliminar a ${selectedChar.name}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-[#C9BFAF] mb-1">
+                          Rol / Parentesco
+                        </label>
+                        <input
+                          type="text"
+                          value={selectedChar.role}
+                          onChange={(e) =>
+                            handleUpdateSelectedCharField({ role: e.target.value })
+                          }
+                          className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[#C9BFAF] mb-1">
+                          Edad
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={120}
+                          value={selectedChar.age}
+                          onChange={(e) =>
+                            handleUpdateSelectedCharField({
+                              age: Math.max(1, Number(e.target.value) || 20),
+                            })
+                          }
+                          className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] font-mono-tabular focus:border-[#D4AF37] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-[#D4AF37] mb-1">
+                    Notas, personalidad o primera aparición
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={selectedChar.personality}
+                    onChange={(e) =>
+                      handleUpdateSelectedCharField({ personality: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] p-2.5 text-xs leading-relaxed text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none resize-y"
+                  />
+                </div>
+
+                {/* Candados anti-spoiler por capítulo */}
+                <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Secretos y Candados anti-spoiler</span>
+                    </span>
+                    <span className="text-[10px] text-[#9C8D80]">
+                      Se destraban en el capítulo indicado
+                    </span>
+                  </div>
+
+                  {(selectedChar.secrets ?? []).length > 0 && (
+                    <div className="space-y-2">
+                      {(selectedChar.secrets ?? []).map((sec) => (
+                        <div
+                          key={sec.id}
+                          className="rounded-lg border border-[#5C1624] bg-[#140F11] px-3 py-2 flex items-start justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#D4AF37] inline-flex items-center gap-1">
+                              <Unlock className="w-3 h-3" />
+                              <span>
+                                Cap. {sec.unlockChapter}: {sec.title}
+                              </span>
+                            </p>
+                            <p className="text-[#C9BFAF] text-[11px] mt-0.5 leading-relaxed">
+                              {sec.description}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSecret(sec.id)}
+                            className="p-1 text-[#9C8D80] hover:text-red-300 shrink-0"
+                            aria-label="Quitar secreto"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleAddSecret} className="space-y-2 pt-1">
+                    <div className="grid grid-cols-3 gap-2">
+                      <label className="col-span-1 flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-2 py-1.5 text-[11px] text-[#C9BFAF]">
+                        <span>Cap.</span>
+                        <input
+                          type="number"
+                          min={1}
+                          value={secretChapter}
+                          onChange={(e) =>
+                            setSecretChapter(Math.max(1, Number(e.target.value) || 1))
+                          }
+                          className="w-full bg-transparent text-[#D4AF37] font-mono-tabular font-semibold focus:outline-none"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={secretTitle}
+                        onChange={(e) => setSecretTitle(e.target.value)}
+                        placeholder="Título del secreto (ej. Su verdadero padre)"
+                        className="col-span-2 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1.5 text-[11px] text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={secretDesc}
+                        onChange={(e) => setSecretDesc(e.target.value)}
+                        placeholder="Detalle oculto hasta ese capítulo..."
+                        className="flex-1 rounded-lg border border-[#3B161E] bg-[#140F11] px-2.5 py-1.5 text-[11px] text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!secretTitle.trim()}
+                        className="rounded-lg bg-[#5C1624] border border-[#D4AF37]/50 px-3 py-1.5 text-[11px] font-semibold text-[#FAF3E0] hover:bg-[#701B2D] disabled:opacity-40 whitespace-nowrap"
+                      >
+                        + Candado
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Tarjetas rápidas de todos los personajes con botón directo "📷 Subir foto / cara" */}
+      {characters.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+              Tarjetas del Elenco ({characters.length})
+            </h4>
+            <span className="text-xs text-[#9C8D80]">
+              Subí una foto real o de referencia en cualquier tarjeta con un clic
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {characters.map((char) => {
+              const isSelected = selectedChar?.id === char.id;
+              const charLinks = getCharRelationsSummary(char.id);
+              const safeUrl = resolveSafePortraitUrl(
+                char.portraitUrl,
+                char.attributes,
+                'frontal',
+              );
+
+              return (
+                <div
+                  key={char.id}
+                  onClick={() => setSelectedCharId(char.id)}
+                  className={`rounded-2xl border p-4 transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
+                    isSelected
+                      ? 'border-[#D4AF37] bg-[#1A0F13]'
+                      : 'border-[#3B161E] bg-[#140F11] hover:border-[#D4AF37]/45'
+                  }`}
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-20 h-20 rounded-full border-2 border-[#D4AF37] overflow-hidden bg-[#0B090A] shrink-0">
+                      <img
+                        src={safeUrl}
+                        alt={char.name}
+                        onError={(e) =>
+                          handleImgFallback(
+                            e,
+                            getLocalPortraitFallback(char.attributes?.gender),
+                          )
+                        }
+                        className="w-full h-full object-cover object-top"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
+                        {char.name}
+                      </p>
+                      <p className="text-xs text-[#D4AF37] truncate">
+                        {char.role} · {char.age} años
+                      </p>
+                      {charLinks.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {charLinks.slice(0, 2).map((lk, i) => (
+                            <span
+                              key={i}
+                              className="rounded border border-[#D4AF37]/30 bg-[#0B090A] px-1.5 py-0.5 text-[10px] text-[#E3D8CA] truncate max-w-[165px]"
+                            >
+                              {lk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="flex items-center justify-between gap-2 pt-2 border-t border-white/5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleTriggerPhotoUpload(char.id)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#5C1624] px-3 py-2 text-xs font-semibold text-[#FAF3E0] hover:bg-[#701B2D] transition-colors"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>📷 Subir foto / cara</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteChar(char)}
+                      className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-red-400/50 hover:text-red-300"
+                      title={`Eliminar a ${char.name}`}
+                      aria-label={`Eliminar a ${char.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* Modal de recorte circular centrado en el rostro */}
+      {cropTarget && (
+        <FaceCropModal
+          characterName={cropTarget.characterName}
+          imageFile={cropTarget.file}
+          onClose={() => setCropTarget(null)}
+          onConfirmCrop={(croppedDataUrl) => {
+            const targetId = cropTarget.characterId;
+            const targetName = cropTarget.characterName;
+            setCropTarget(null);
+            const nextChars = characters.map((c) =>
+              c.id === targetId
+                ? {
+                    ...c,
+                    portraitUrl: croppedDataUrl,
+                    profilePortraitUrl: croppedDataUrl,
+                  }
+                : c,
+            );
+            onChangeCharactersAndRelations(nextChars, relations);
+            setSelectedCharId(targetId);
+            showTempMessage(
+              `Foto de rostro guardada y optimizada para «${targetName}» en el árbol ✓`,
+            );
+          }}
+        />
+      )}
+
+      {/* Confirmación discreta para eliminar personaje */}
+      {pendingDeleteChar && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-[#5C1624] bg-[#140F11] p-6 shadow-2xl space-y-4">
+            <div className="space-y-1">
+              <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                Quitar del árbol
+              </p>
+              <h4 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                ¿Eliminar a {pendingDeleteChar.name}?
+              </h4>
+              <p className="text-xs text-[#C9BFAF] leading-relaxed">
+                Se borrará su ficha y sus conexiones en el árbol. Si luego querés volver a detectarlo desde tus capítulos, solo tocá «Detectar personajes y vínculos del texto».
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteChar(null)}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-4 py-2 text-xs font-medium text-[#C9BFAF]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteCharacter}
+                className="rounded-lg border border-red-500/40 bg-[#701B2D] px-4 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#8E2438]"
+              >
+                Sí, quitar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

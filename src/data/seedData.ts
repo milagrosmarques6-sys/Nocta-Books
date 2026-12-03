@@ -827,6 +827,8 @@ export const INITIAL_WRITING_PROJECT: WritingProject = {
   versions: [],
   betaInvites: [],
   privateIdeas: [],
+  characters: [],
+  relations: [],
 };
 
 export const INITIAL_SCHEDULE: ScheduledRelease[] = [];

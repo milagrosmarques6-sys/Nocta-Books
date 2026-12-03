@@ -15,6 +15,7 @@ import {
   EyeOff,
   FileText,
   FileUp,
+  GitFork,
   GripVertical,
   History,
   ImagePlus,
@@ -48,6 +49,8 @@ import {
 import type {
   BetaInvite,
   ChapterReactionsMap,
+  CharacterProfile,
+  CharacterRelation,
   GlossaryNote,
   Novel,
   NovelCategory,
@@ -62,6 +65,7 @@ import { parseManuscriptFile } from '../utils/fileParser';
 import { moderateManuscriptLocally } from '../utils/publishModeration';
 import { resolveSafeCoverUrl } from '../utils/fallbackImages';
 import { countProseWords } from '../utils/chapterPagination';
+import { scanManuscriptForCharactersAndTree } from '../utils/characterTreeDetector';
 import {
   computeNovelStatsSummary,
   computeWritingProjectStatsSummary,
@@ -77,6 +81,7 @@ import { CoverEditorModal } from './CoverEditorModal';
 import { PaginatedChapterEditor } from './PaginatedChapterEditor';
 import { PrivateIdeasStudio } from './PrivateIdeasStudio';
 import { SpellcheckPanelModal } from './SpellcheckPanelModal';
+import { WriterCharacterTreeTab } from './WriterCharacterTreeTab';
 
 interface WriteViewProps {
   project: WritingProject;
@@ -140,6 +145,13 @@ interface WriteViewProps {
     idea: PrivateIdeaNote;
     keepIdeaInNotebook: boolean;
   }) => string;
+  onSyncCharactersAndRelations?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    characters: CharacterProfile[];
+    relations: CharacterRelation[];
+  }) => void;
+  onOpenCharacterStudio?: (novelId: string) => void;
   onScheduleRelease: (release: ScheduledRelease) => void;
   onAccountSuspended: (law: string, reason: string) => void;
 }
@@ -147,6 +159,7 @@ interface WriteViewProps {
 type WriteSubTab =
   | 'editor'
   | 'ideas'
+  | 'personajes'
   | 'detalles'
   | 'escaleta'
   | 'universo'
@@ -158,6 +171,7 @@ type WriteSubTab =
 const VALID_WRITE_SUB_TABS: ReadonlySet<WriteSubTab> = new Set<WriteSubTab>([
   'editor',
   'ideas',
+  'personajes',
   'detalles',
   'escaleta',
   'universo',
@@ -244,6 +258,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
   onUnpublishChapter,
   onDeleteChapter,
   onSendIdeaToNovel,
+  onSyncCharactersAndRelations,
+  onOpenCharacterStudio,
   onScheduleRelease,
   onAccountSuspended,
 }) => {
@@ -307,6 +323,11 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [dragOverChapterIdx, setDragOverChapterIdx] = useState<number | null>(null);
   const [reorderFeedback, setReorderFeedback] = useState<string | null>(null);
   const [synopsisSavedMsg, setSynopsisSavedMsg] = useState<string | null>(null);
+  const [dismissedCharNames, setDismissedCharNames] = useState<string[]>([]);
+
+  useEffect(() => {
+    setDismissedCharNames([]);
+  }, [project.id]);
 
   useEffect(() => {
     if (project.chapters.length > 0 && !project.chapters.some((c) => c.id === activeChapterId)) {
@@ -336,6 +357,126 @@ export const WriteView: React.FC<WriteViewProps> = ({
     const cleanTitle = project.title.trim().toLowerCase();
     return myPublishedNovels.find((n) => n.title.trim().toLowerCase() === cleanTitle);
   }, [myPublishedNovels, project.title]);
+
+  const projectCharacters = useMemo(
+    () =>
+      (project.characters?.length ?? 0) > 0
+        ? project.characters!
+        : (matchedPublishedNovel?.characters ?? []),
+    [matchedPublishedNovel?.characters, project.characters],
+  );
+
+  const projectRelations = useMemo(
+    () =>
+      (project.relations?.length ?? 0) > 0
+        ? project.relations!
+        : (matchedPublishedNovel?.relations ?? []),
+    [matchedPublishedNovel?.relations, project.relations],
+  );
+
+  const handleUpdateProjectCharactersAndRelations = (
+    nextChars: CharacterProfile[],
+    nextRels: CharacterRelation[],
+  ) => {
+    onUpdateProject({
+      ...project,
+      characters: nextChars,
+      relations: nextRels,
+    });
+    if (matchedPublishedNovel) {
+      onSyncCharactersAndRelations?.({
+        novelId: matchedPublishedNovel.id,
+        novelTitle: project.title,
+        characters: nextChars,
+        relations: nextRels,
+      });
+    }
+  };
+
+  const computeAdditiveTreeScan = (baseProject: WritingProject) => {
+    const baseChars =
+      (baseProject.characters?.length ?? 0) > 0
+        ? baseProject.characters!
+        : (matchedPublishedNovel?.characters ?? []);
+    const baseRels =
+      (baseProject.relations?.length ?? 0) > 0
+        ? baseProject.relations!
+        : (matchedPublishedNovel?.relations ?? []);
+    const glossaryTerms = baseProject.glossary
+      .filter((g) => g.category === 'Linaje' || /^[A-ZÁÉÍÓÚÑ]/.test(g.term.trim()))
+      .map((g) => g.term);
+
+    return scanManuscriptForCharactersAndTree({
+      novelId: matchedPublishedNovel?.id ?? baseProject.id,
+      chapters: baseProject.chapters.map((c) => ({
+        id: c.id,
+        number: c.number,
+        title: c.title,
+        content: c.content,
+      })),
+      existingCharacters: baseChars,
+      existingRelations: baseRels,
+      glossaryCharacterTerms: glossaryTerms,
+      ignoredNames: dismissedCharNames,
+      rearrangePositions: false,
+    });
+  };
+
+  const latestScanRef = useRef({
+    project,
+    projectCharacters,
+    projectRelations,
+    matchedPublishedNovel,
+    dismissedCharNames,
+  });
+  latestScanRef.current = {
+    project,
+    projectCharacters,
+    projectRelations,
+    matchedPublishedNovel,
+    dismissedCharNames,
+  };
+
+  useEffect(() => {
+    const content = activeChapter?.content ?? '';
+    if (content.trim().length < 24) return;
+    const timer = window.setTimeout(() => {
+      const snap = latestScanRef.current;
+      const glossaryTerms = snap.project.glossary
+        .filter((g) => g.category === 'Linaje' || /^[A-ZÁÉÍÓÚÑ]/.test(g.term.trim()))
+        .map((g) => g.term);
+      const res = scanManuscriptForCharactersAndTree({
+        novelId: snap.matchedPublishedNovel?.id ?? snap.project.id,
+        chapters: snap.project.chapters.map((c) => ({
+          id: c.id,
+          number: c.number,
+          title: c.title,
+          content: c.content,
+        })),
+        existingCharacters: snap.projectCharacters,
+        existingRelations: snap.projectRelations,
+        glossaryCharacterTerms: glossaryTerms,
+        ignoredNames: snap.dismissedCharNames,
+        rearrangePositions: false,
+      });
+      if (res.addedCharactersCount > 0 || res.addedRelationsCount > 0) {
+        onUpdateProject({
+          ...snap.project,
+          characters: res.characters,
+          relations: res.relations,
+        });
+        if (snap.matchedPublishedNovel) {
+          onSyncCharactersAndRelations?.({
+            novelId: snap.matchedPublishedNovel.id,
+            novelTitle: snap.project.title,
+            characters: res.characters,
+            relations: res.relations,
+          });
+        }
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [activeChapter?.content, activeChapter?.id]);
 
   const currentSynopsis = (project.synopsis ?? matchedPublishedNovel?.synopsis ?? '').slice(
     0,
@@ -762,10 +903,24 @@ export const WriteView: React.FC<WriteViewProps> = ({
       excerpt: activeChapter.content.slice(0, 120) + '...',
       fullContent: activeChapter.content,
     };
+    const scanRes = computeAdditiveTreeScan(project);
     onUpdateProject({
       ...project,
       versions: [snap, ...project.versions],
+      characters: scanRes.characters,
+      relations: scanRes.relations,
     });
+    if (
+      matchedPublishedNovel &&
+      (scanRes.addedCharactersCount > 0 || scanRes.addedRelationsCount > 0)
+    ) {
+      onSyncCharactersAndRelations?.({
+        novelId: matchedPublishedNovel.id,
+        novelTitle: project.title,
+        characters: scanRes.characters,
+        relations: scanRes.relations,
+      });
+    }
   };
 
   const handleModerateAndPublish = (
@@ -817,8 +972,11 @@ export const WriteView: React.FC<WriteViewProps> = ({
         coverUrl: project.coverUrl,
         synopsis: currentSynopsis,
       });
+      const scanRes = computeAdditiveTreeScan(project);
       onUpdateProject({
         ...project,
+        characters: scanRes.characters,
+        relations: scanRes.relations,
         chapters: project.chapters.map((c) =>
           c.id === activeChapter.id
             ? {
@@ -829,6 +987,14 @@ export const WriteView: React.FC<WriteViewProps> = ({
             : c,
         ),
       });
+      if (scanRes.characters.length > 0 || scanRes.relations.length > 0) {
+        onSyncCharactersAndRelations?.({
+          novelId: matchedPublishedNovel?.id,
+          novelTitle: project.title,
+          characters: scanRes.characters,
+          relations: scanRes.relations,
+        });
+      }
       const okMsg = wasAlreadyPublished
         ? `"${activeChapter.title}" actualizado y publicado en el catálogo de Inicio y en tu perfil.`
         : `"${activeChapter.title}" verificado y publicado al instante en el catálogo de Inicio y en tu perfil.`;
@@ -970,6 +1136,11 @@ export const WriteView: React.FC<WriteViewProps> = ({
             {[
               { id: 'editor' as const, label: 'Editor', icon: Sparkles },
               {
+                id: 'personajes' as const,
+                label: `🧬 Personajes y Árbol${projectCharacters.length > 0 ? ` (${projectCharacters.length})` : ''}`,
+                icon: GitFork,
+              },
+              {
                 id: 'ideas' as const,
                 label: `💡 Borradores e Ideas${(project.privateIdeas?.length ?? 0) > 0 ? ` (${project.privateIdeas?.length})` : ''}`,
                 icon: Lightbulb,
@@ -993,7 +1164,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
                       : 'border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/40'
                   }`}
                 >
-                  {tab.id !== 'ideas' && <Icon className="w-3.5 h-3.5" />}
+                  {tab.id !== 'ideas' && tab.id !== 'personajes' && <Icon className="w-3.5 h-3.5" />}
                   <span>{tab.label}</span>
                 </button>
               );
@@ -2046,6 +2217,30 @@ export const WriteView: React.FC<WriteViewProps> = ({
               setQuickPublishFeedback((prev) => (prev?.text === okMsg ? null : prev));
             }, 4500);
           }}
+        />
+      )}
+
+      {subTab === 'personajes' && (
+        <WriterCharacterTreeTab
+          novelId={matchedPublishedNovel?.id ?? project.id}
+          novelTitle={project.title}
+          isPublishedNovel={Boolean(matchedPublishedNovel)}
+          chapters={project.chapters}
+          glossary={project.glossary}
+          characters={projectCharacters}
+          relations={projectRelations}
+          onChangeCharactersAndRelations={handleUpdateProjectCharactersAndRelations}
+          onDismissCharacterName={(name) =>
+            setDismissedCharNames((prev) =>
+              prev.includes(name) ? prev : [...prev, name],
+            )
+          }
+          onClearDismissedNames={() => setDismissedCharNames([])}
+          onOpenReaderTreePreview={
+            matchedPublishedNovel && onOpenCharacterStudio
+              ? () => onOpenCharacterStudio(matchedPublishedNovel.id)
+              : undefined
+          }
         />
       )}
 
