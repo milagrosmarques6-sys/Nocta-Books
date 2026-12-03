@@ -62,12 +62,12 @@ import {
 import {
   analyzeSpanishText,
   applyAllSpellSuggestionsIteratively,
-  applyLiveAutoPunctAndAccents,
   applySpellSuggestionsBatch,
   type SpellSuggestion,
 } from '../utils/spanishSpellcheck';
 import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CoverEditorModal } from './CoverEditorModal';
+import { PaginatedChapterEditor } from './PaginatedChapterEditor';
 import { SpellcheckPanelModal } from './SpellcheckPanelModal';
 
 interface WriteViewProps {
@@ -238,7 +238,6 @@ export const WriteView: React.FC<WriteViewProps> = ({
     chapterId: string;
     content: string;
   } | null>(null);
-  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const autoCorrectBackedUpChapterRef = useRef<string | null>(null);
 
   const activeChapter =
@@ -384,26 +383,13 @@ export const WriteView: React.FC<WriteViewProps> = ({
     };
   };
 
-  const handleEditorInputWithOptionalAutoCorrect = (
-    e: React.ChangeEvent<HTMLTextAreaElement>,
+  const handlePaginatedContentChange = (
+    nextText: string,
+    didAutoCorrect: boolean,
   ) => {
     if (!activeChapter) return;
-    const rawNext = e.target.value;
-    if (!autoCorrectTyping) {
-      handleEditorChange(rawNext);
-      return;
-    }
-
-    const cursorPos = e.target.selectionStart ?? rawNext.length;
-    const result = applyLiveAutoPunctAndAccents({
-      prevText: activeChapter.content,
-      nextText: rawNext,
-      cursorPos,
-      protectedTerms: protectedGlossaryTerms,
-    });
-
-    if (!result.changed) {
-      handleEditorChange(rawNext);
+    if (!didAutoCorrect) {
+      handleEditorChange(nextText);
       return;
     }
 
@@ -420,17 +406,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
       });
     }
 
-    handleEditorChange(result.text, backupSnap);
-    window.requestAnimationFrame(() => {
-      const el = editorTextareaRef.current;
-      if (el && document.activeElement === el) {
-        try {
-          el.setSelectionRange(result.cursorPos, result.cursorPos);
-        } catch {
-          // ignore selection errors
-        }
-      }
-    });
+    handleEditorChange(nextText, backupSnap);
   };
 
   const applySpellSuggestionsSafely = (
@@ -1234,52 +1210,25 @@ export const WriteView: React.FC<WriteViewProps> = ({
                   )}
                 </div>
 
-                {/* Hoja de escritura limpia estilo documento (Hoja Blanca por defecto / Hoja Nocturna) */}
-                <div
-                  className={`mx-auto max-w-3xl rounded-xl border px-5 py-6 sm:px-12 sm:py-10 transition-colors ${
-                    paperMode === 'blanca'
-                      ? 'write-paper-sheet-white bg-[#FFFFFF] text-[#1A1A1A] border-[#E5E0D8] shadow-[0_12px_36px_rgba(0,0,0,0.42)]'
-                      : 'border-[#3B161E] bg-[#140F11] text-[#F5EFE6] shadow-xl'
-                  }`}
-                >
-                  <div
-                    className={`pb-4 mb-5 border-b ${
-                      paperMode === 'blanca' ? 'border-[#ECE7DF]' : 'border-[#251116]'
-                    }`}
-                  >
-                    <input
-                      type="text"
-                      value={activeChapter.title}
-                      onChange={(e) => {
-                        onUpdateProject({
-                          ...project,
-                          chapters: project.chapters.map((c) =>
-                            c.id === activeChapter.id ? { ...c, title: e.target.value } : c,
-                          ),
-                        });
-                      }}
-                      placeholder="Título del capítulo..."
-                      className={`w-full font-display text-2xl sm:text-3xl font-semibold bg-transparent focus:outline-none ${
-                        paperMode === 'blanca'
-                          ? 'text-[#1A1A1A] placeholder-[#7A726B]'
-                          : 'text-[#F5EFE6] placeholder-[#6E625B]'
-                      }`}
-                    />
-                  </div>
-
-                  <textarea
-                    ref={editorTextareaRef}
-                    rows={distractionFree ? 22 : 18}
-                    value={activeChapter.content}
-                    onChange={handleEditorInputWithOptionalAutoCorrect}
-                    placeholder="Comenzá a escribir aquí... Cada palabra se guarda automáticamente en tu dispositivo. Usá *** en una línea aparte para insertar tu separador dorado."
-                    className={`w-full bg-transparent font-editorial text-base sm:text-[17px] leading-[1.85] focus:outline-none resize-y min-h-[420px] ${
-                      paperMode === 'blanca'
-                        ? 'text-[#1A1A1A] placeholder-[#7A726B]'
-                        : 'text-[#F5EFE6] placeholder-[#6E625B]'
-                    }`}
-                  />
-                </div>
+                {/* Hojas paginadas estilo documento (Hoja Blanca por defecto / Hoja Nocturna) */}
+                <PaginatedChapterEditor
+                  chapterId={activeChapter.id}
+                  chapterTitle={activeChapter.title}
+                  content={activeChapter.content}
+                  paperMode={paperMode}
+                  distractionFree={distractionFree}
+                  autoCorrectTyping={autoCorrectTyping}
+                  protectedGlossaryTerms={protectedGlossaryTerms}
+                  onTitleChange={(nextTitle) => {
+                    onUpdateProject({
+                      ...project,
+                      chapters: project.chapters.map((c) =>
+                        c.id === activeChapter.id ? { ...c, title: nextTitle } : c,
+                      ),
+                    });
+                  }}
+                  onContentChange={handlePaginatedContentChange}
+                />
               </div>
             ) : (
               <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-8 text-center space-y-4">
