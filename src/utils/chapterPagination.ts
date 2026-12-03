@@ -144,6 +144,11 @@ function buildVisualLinesForSlice(
   return lines;
 }
 
+export function countVisualLines(slice: string, charsPerLine: number): number {
+  if (!slice) return 1;
+  return Math.max(1, buildVisualLinesForSlice(slice, 0, charsPerLine).length);
+}
+
 interface RawManualSection {
   start: number;
   end: number;
@@ -163,13 +168,37 @@ function splitByManualBreaks(text: string): RawManualSection[] {
 
   while ((m = regex.exec(text)) !== null) {
     let breakStart = m.index;
-    // Retroceder sobre saltos de línea extra justo antes del marcador para que no queden líneas fantasma al final de la página anterior
-    while (breakStart > cursor && (text[breakStart - 1] === '\n' || text[breakStart - 1] === '\r')) {
-      breakStart -= 1;
+    // Consumir como máximo los 2 saltos de línea estructurales previos al marcador,
+    // preservando saltos de línea (Enter) escritos al final de la página anterior.
+    let preNewlines = 0;
+    while (
+      preNewlines < 2 &&
+      breakStart > cursor &&
+      (text[breakStart - 1] === '\n' || text[breakStart - 1] === '\r')
+    ) {
+      if (text[breakStart - 1] === '\n' && breakStart - 2 >= cursor && text[breakStart - 2] === '\r') {
+        breakStart -= 2;
+      } else {
+        breakStart -= 1;
+      }
+      preNewlines += 1;
     }
+
     let breakEnd = m.index + m[0].length;
-    while (breakEnd < text.length && (text[breakEnd] === '\n' || text[breakEnd] === '\r')) {
-      breakEnd += 1;
+    // Consumir como máximo los 2 saltos de línea estructurales posteriores al marcador,
+    // preservando saltos de línea (Enter) escritos al inicio de la página siguiente.
+    let postNewlines = 0;
+    while (
+      postNewlines < 2 &&
+      breakEnd < text.length &&
+      (text[breakEnd] === '\n' || text[breakEnd] === '\r')
+    ) {
+      if (text[breakEnd] === '\r' && text[breakEnd + 1] === '\n') {
+        breakEnd += 2;
+      } else {
+        breakEnd += 1;
+      }
+      postNewlines += 1;
     }
 
     sections.push({
@@ -193,8 +222,9 @@ function splitByManualBreaks(text: string): RawManualSection[] {
 }
 
 /**
- * Pagina el contenido completo de un capítulo respetando tanto saltos manuales (`===PAGINA===`)
- * como desbordes automáticos al llenar una hoja.
+ * Pagina el contenido completo de un capítulo respetando únicamente los saltos de página
+ * manuales (`===PAGINA===`), permitiendo escribir infinitos renglones y párrafos en cada hoja
+ * sin cambiar de página ni mover el cursor automáticamente por altura o al presionar Enter.
  */
 export function paginateChapterText(
   text: string,
@@ -212,66 +242,31 @@ export function paginateChapterText(
     ];
   }
 
-  const firstMax = Math.max(4, config.firstPageMaxLines ?? DEFAULT_FIRST_PAGE_MAX_LINES);
-  const nextMax = Math.max(4, config.nextPageMaxLines ?? DEFAULT_NEXT_PAGE_MAX_LINES);
   const sections = splitByManualBreaks(text);
 
-  const pages: PageSegment[] = [];
-
-  for (let sIdx = 0; sIdx < sections.length; sIdx += 1) {
-    const sec = sections[sIdx];
+  return sections.map((sec, idx) => {
     const secText = text.slice(sec.start, sec.end);
-
     if (!secText) {
-      pages.push({
-        index: pages.length,
+      return {
+        index: idx,
         start: sec.start,
         end: sec.end,
         text: '',
         lineCount: 1,
         manualBreakBefore: sec.manualBreakBefore,
-      });
-      continue;
+      };
     }
 
     const visualLines = buildVisualLinesForSlice(secText, sec.start, config.charsPerLine);
-    let currStart = sec.start;
-    let currLineCount = 0;
-    let currLimit = pages.length === 0 ? firstMax : nextMax;
-    let manualBreakForNextChunk = sec.manualBreakBefore;
-
-    for (let i = 0; i < visualLines.length; i += 1) {
-      const line = visualLines[i];
-      if (currLineCount >= currLimit && i > 0) {
-        const prevLine = visualLines[i - 1];
-        pages.push({
-          index: pages.length,
-          start: currStart,
-          end: prevLine.end,
-          text: text.slice(currStart, prevLine.end),
-          lineCount: currLineCount,
-          manualBreakBefore: manualBreakForNextChunk,
-        });
-        manualBreakForNextChunk = undefined;
-        currStart = line.start;
-        currLineCount = 0;
-        currLimit = nextMax;
-      }
-      currLineCount += 1;
-    }
-
-    const lastLine = visualLines[visualLines.length - 1];
-    pages.push({
-      index: pages.length,
-      start: currStart,
-      end: lastLine.end,
-      text: text.slice(currStart, lastLine.end),
-      lineCount: currLineCount,
-      manualBreakBefore: manualBreakForNextChunk,
-    });
-  }
-
-  return pages;
+    return {
+      index: idx,
+      start: sec.start,
+      end: sec.end,
+      text: secText,
+      lineCount: Math.max(1, visualLines.length),
+      manualBreakBefore: sec.manualBreakBefore,
+    };
+  });
 }
 
 /**
@@ -340,6 +335,54 @@ export function removeManualPageBreak(
   return {
     text: after,
     cursorOffset: 0,
+  };
+}
+
+/**
+ * Elimina una página completa del capítulo (junto con su separador correspondiente),
+ * conservando intactas todas las demás páginas.
+ */
+export function deleteChapterPage(
+  text: string,
+  pages: PageSegment[],
+  pageIndex: number,
+): { text: string; cursorOffset: number } {
+  if (pages.length <= 1 || pageIndex < 0 || pageIndex >= pages.length) {
+    return { text, cursorOffset: 0 };
+  }
+
+  const page = pages[pageIndex];
+  const nextPage = pages[pageIndex + 1];
+
+  // Primera página: eliminar hasta el fin del salto que abre la página 2
+  if (pageIndex === 0) {
+    const keepFrom = nextPage?.manualBreakBefore?.end ?? nextPage?.start ?? page.end;
+    return {
+      text: text.slice(keepFrom),
+      cursorOffset: 0,
+    };
+  }
+
+  // Última página: eliminar desde el inicio de su salto manual hasta el final
+  if (pageIndex === pages.length - 1) {
+    const cutAt = page.manualBreakBefore?.start ?? page.start;
+    const nextText = text.slice(0, cutAt);
+    return {
+      text: nextText,
+      cursorOffset: nextText.length,
+    };
+  }
+
+  // Página intermedia: conservar prevPage y nextPage separadas por un único salto manual
+  const cutStart = page.manualBreakBefore?.start ?? page.start;
+  const cutEnd = nextPage?.manualBreakBefore?.end ?? nextPage?.start ?? page.end;
+  const left = text.slice(0, cutStart);
+  const right = text.slice(cutEnd);
+  const sepBefore = left.length > 0 ? '\n\n' : '';
+  const nextText = `${left}${sepBefore}${MANUAL_PAGE_BREAK_TOKEN}\n\n${right}`;
+  return {
+    text: nextText,
+    cursorOffset: left.length,
   };
 }
 

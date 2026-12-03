@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { FilePlus2, Scissors, X } from 'lucide-react';
+import { FilePlus2, Scissors, Trash2, X } from 'lucide-react';
 import {
-  DEFAULT_FIRST_PAGE_MAX_LINES,
-  DEFAULT_NEXT_PAGE_MAX_LINES,
+  countVisualLines,
+  deleteChapterPage,
   insertManualPageBreak,
   locateCursorInPages,
   paginateChapterText,
@@ -30,8 +30,30 @@ interface PendingSelection {
   scrollIntoView: boolean;
 }
 
+interface PendingNewlineFollow {
+  chapterId: string;
+  pageIndex: number;
+  localCursor: number;
+}
+
 const FONT_SAMPLE =
   'En un lugar de la noche oscura, las palabras fluyen con suavidad y ritmo editorial.';
+
+function findScrollParent(el: HTMLElement | null): HTMLElement | Window {
+  if (typeof window === 'undefined' || !el) return window;
+  let curr: HTMLElement | null = el.parentElement;
+  while (curr && curr !== document.body && curr !== document.documentElement) {
+    const style = window.getComputedStyle(curr);
+    if (
+      (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+      curr.scrollHeight > curr.clientHeight + 4
+    ) {
+      return curr;
+    }
+    curr = curr.parentElement;
+  }
+  return window;
+}
 
 function splicePageEdit(
   fullContent: string,
@@ -58,8 +80,7 @@ function splicePageEdit(
     !isLastPage &&
     right.length > 0 &&
     /^[ \t]*===\s*PAGINA\s*===/i.test(right) &&
-    localValue.length > 0 &&
-    !localValue.endsWith('\n')
+    localValue.length > 0
   ) {
     suffixPad = '\n\n';
   }
@@ -83,17 +104,15 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const textareaRefs = useRef<Array<HTMLTextAreaElement | null>>([]);
   const pendingSelectionRef = useRef<PendingSelection | null>(null);
+  const pendingNewlineFollowRef = useRef<PendingNewlineFollow | null>(null);
   const isComposingRef = useRef(false);
 
   const [charsPerLine, setCharsPerLine] = useState<number>(68);
   const [focusedPageIndex, setFocusedPageIndex] = useState<number>(0);
-
-  const firstPageMaxLines = distractionFree
-    ? DEFAULT_FIRST_PAGE_MAX_LINES + 2
-    : DEFAULT_FIRST_PAGE_MAX_LINES;
-  const nextPageMaxLines = distractionFree
-    ? DEFAULT_NEXT_PAGE_MAX_LINES + 2
-    : DEFAULT_NEXT_PAGE_MAX_LINES;
+  const [pagePendingDelete, setPagePendingDelete] = useState<{
+    pageIndex: number;
+    preview: string;
+  } | null>(null);
 
   const measureCharsPerLine = useCallback(() => {
     const sampleEl = textareaRefs.current[0] || containerRef.current;
@@ -159,13 +178,11 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     () =>
       paginateChapterText(content, {
         charsPerLine,
-        firstPageMaxLines,
-        nextPageMaxLines,
       }),
-    [charsPerLine, content, firstPageMaxLines, nextPageMaxLines],
+    [charsPerLine, content],
   );
 
-  // Ajustar altura de cada hoja sin colapsar a 'auto' (evita saltos de scroll al presionar Space/Backspace)
+  // Ajustar altura de cada hoja sin colapsar a 'auto' y mantener el scroll quieto siguiendo el renglón tras Enter
   useLayoutEffect(() => {
     const savedScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
 
@@ -185,10 +202,17 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
         typeof window !== 'undefined'
           ? parseFloat(window.getComputedStyle(el).lineHeight || '31') || 31
           : 31;
-      const estimatedH = Math.max(minH, Math.ceil(pages[i].lineCount * computedLineH + 20));
-      el.style.height = `${estimatedH}px`;
-      if (el.scrollHeight > estimatedH + 2) {
-        el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
+      const estimatedH = Math.max(minH, Math.ceil(pages[i].lineCount * computedLineH + 24));
+      const currentStyleH = parseFloat(el.style.height || '0') || 0;
+
+      if (el.scrollHeight > currentStyleH + 2 || estimatedH > currentStyleH) {
+        const nextH = Math.max(minH, estimatedH, el.scrollHeight);
+        el.style.height = `${nextH}px`;
+      } else if (estimatedH < currentStyleH - computedLineH * 1.2) {
+        el.style.height = `${estimatedH}px`;
+        if (el.scrollHeight > estimatedH + 2) {
+          el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
+        }
       }
     }
 
@@ -210,22 +234,58 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
             if (outOfView) {
               targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
             }
-          } else if (typeof window !== 'undefined' && Math.abs(window.scrollY - savedScrollY) > 1) {
+          } else if (typeof window !== 'undefined' && window.scrollY < savedScrollY - 1) {
             window.scrollTo({ top: savedScrollY, behavior: 'auto' });
           }
         } catch {
           // ignore selection errors
         }
       }
-    } else if (typeof window !== 'undefined' && Math.abs(window.scrollY - savedScrollY) > 1) {
+    } else if (typeof window !== 'undefined' && window.scrollY < savedScrollY - 1) {
       window.scrollTo({ top: savedScrollY, behavior: 'auto' });
     }
-  }, [chapterId, distractionFree, pages]);
+
+    // Seguimiento suave del renglón actual al presionar Enter (sin saltar a otra sección ni perder foco)
+    const pendingNewline = pendingNewlineFollowRef.current;
+    if (pendingNewline && pendingNewline.chapterId === chapterId) {
+      pendingNewlineFollowRef.current = null;
+      const el = textareaRefs.current[pendingNewline.pageIndex];
+      const page = pages[pendingNewline.pageIndex];
+      if (el && page && typeof window !== 'undefined') {
+        const style = window.getComputedStyle(el);
+        const lineH = parseFloat(style.lineHeight || '31') || 31;
+        const padTop = parseFloat(style.paddingTop || '0') || 0;
+        const textUpToCursor = page.text.slice(0, pendingNewline.localCursor);
+        const lineIndex = Math.max(0, countVisualLines(textUpToCursor, charsPerLine) - 1);
+        const rect = el.getBoundingClientRect();
+        const cursorViewportY = rect.top + padTop + lineIndex * lineH;
+        const scrollContainer = findScrollParent(el);
+
+        if (scrollContainer === window) {
+          const safeBottom = window.innerHeight - 96;
+          if (cursorViewportY > safeBottom) {
+            window.scrollBy({ top: cursorViewportY - safeBottom + 12, behavior: 'smooth' });
+          }
+        } else {
+          const parentRect = (scrollContainer as HTMLElement).getBoundingClientRect();
+          const safeBottom = parentRect.bottom - 96;
+          if (cursorViewportY > safeBottom) {
+            (scrollContainer as HTMLElement).scrollBy({
+              top: cursorViewportY - safeBottom + 12,
+              behavior: 'smooth',
+            });
+          }
+        }
+      }
+    }
+  }, [chapterId, charsPerLine, distractionFree, pages]);
 
   // Reiniciar estado de página enfocada al cambiar de capítulo
   useEffect(() => {
     setFocusedPageIndex(0);
     pendingSelectionRef.current = null;
+    pendingNewlineFollowRef.current = null;
+    setPagePendingDelete(null);
   }, [chapterId]);
 
   const handlePageChange = (
@@ -237,6 +297,11 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
 
     const localValue = e.target.value;
     const localCursor = e.target.selectionStart ?? localValue.length;
+    const insertedNewline =
+      localValue.length > page.text.length &&
+      localCursor > 0 &&
+      localValue[localCursor - 1] === '\n';
+
     const { rawGlobalText, rawGlobalCursor } = splicePageEdit(
       content,
       page,
@@ -269,16 +334,21 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     if (!isComposing) {
       const nextPages = paginateChapterText(finalText, {
         charsPerLine,
-        firstPageMaxLines,
-        nextPageMaxLines,
       });
       const targetLoc = locateCursorInPages(nextPages, finalCursor);
-      if (targetLoc.pageIndex !== pageIdx || didAutoCorrect) {
+      if (didAutoCorrect) {
         pendingSelectionRef.current = {
           chapterId,
           pageIndex: targetLoc.pageIndex,
           localCursor: targetLoc.localCursor,
-          scrollIntoView: targetLoc.pageIndex > pageIdx,
+          scrollIntoView: false,
+        };
+      }
+      if (insertedNewline) {
+        pendingNewlineFollowRef.current = {
+          chapterId,
+          pageIndex: targetLoc.pageIndex,
+          localCursor: targetLoc.localCursor,
         };
       }
     }
@@ -293,30 +363,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     isComposingRef.current = false;
     const page = pages[pageIdx];
     if (!page) return;
-    const el = e.currentTarget;
-    const globalCursor = page.start + (el.selectionStart ?? el.value.length);
-    const targetLoc = locateCursorInPages(pages, globalCursor);
-    if (targetLoc.pageIndex !== pageIdx) {
-      pendingSelectionRef.current = {
-        chapterId,
-        pageIndex: targetLoc.pageIndex,
-        localCursor: targetLoc.localCursor,
-        scrollIntoView: targetLoc.pageIndex > pageIdx,
-      };
-      const targetEl = textareaRefs.current[targetLoc.pageIndex];
-      if (targetEl) {
-        try {
-          targetEl.focus({ preventScroll: true });
-          targetEl.setSelectionRange(targetLoc.localCursor, targetLoc.localCursor);
-          if (targetLoc.pageIndex > pageIdx) {
-            targetEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          }
-          pendingSelectionRef.current = null;
-        } catch {
-          // ignore
-        }
-      }
-    }
+    void e;
   };
 
   const focusPageAt = (targetPageIdx: number, cursorOffset: number, scroll = false) => {
@@ -346,8 +393,6 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     });
     const nextPages = paginateChapterText(inserted.text, {
       charsPerLine,
-      firstPageMaxLines,
-      nextPageMaxLines,
     });
     const targetLoc = locateCursorInPages(nextPages, inserted.cursorOffset);
     pendingSelectionRef.current = {
@@ -365,8 +410,6 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     const inserted = insertManualPageBreak(content, splitOffset);
     const nextPages = paginateChapterText(inserted.text, {
       charsPerLine,
-      firstPageMaxLines,
-      nextPageMaxLines,
     });
     const targetLoc = locateCursorInPages(nextPages, inserted.cursorOffset);
     pendingSelectionRef.current = {
@@ -384,8 +427,6 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     const removed = removeManualPageBreak(content, page.manualBreakBefore);
     const nextPages = paginateChapterText(removed.text, {
       charsPerLine,
-      firstPageMaxLines,
-      nextPageMaxLines,
     });
     const targetLoc = locateCursorInPages(nextPages, removed.cursorOffset);
     pendingSelectionRef.current = {
@@ -394,7 +435,40 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
       localCursor: targetLoc.localCursor,
       scrollIntoView: false,
     };
+    setPagePendingDelete(null);
     onContentChange(removed.text, false);
+  };
+
+  const executeDeletePage = (pageIdx: number) => {
+    if (pages.length <= 1) return;
+    const deleted = deleteChapterPage(content, pages, pageIdx);
+    const nextPages = paginateChapterText(deleted.text, {
+      charsPerLine,
+    });
+    const targetLoc = locateCursorInPages(nextPages, deleted.cursorOffset);
+    pendingSelectionRef.current = {
+      chapterId,
+      pageIndex: targetLoc.pageIndex,
+      localCursor: targetLoc.localCursor,
+      scrollIntoView: false,
+    };
+    setPagePendingDelete(null);
+    onContentChange(deleted.text, false);
+  };
+
+  const handleRequestDeletePage = (pageIdx: number) => {
+    if (pages.length <= 1) return;
+    const targetPage = pages[pageIdx];
+    if (!targetPage) return;
+    if (!targetPage.text.trim()) {
+      executeDeletePage(pageIdx);
+      return;
+    }
+    const cleanPreview = targetPage.text.trim().slice(0, 140);
+    setPagePendingDelete({
+      pageIndex: pageIdx,
+      preview: cleanPreview + (targetPage.text.trim().length > 140 ? '…' : ''),
+    });
   };
 
   const handlePageKeyDown = (
@@ -407,6 +481,11 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
     const selStart = el.selectionStart ?? 0;
     const selEnd = el.selectionEnd ?? 0;
 
+    // Enter / Shift+Enter nunca debe cambiar ni crear páginas: solo baja de renglón dentro de esta hoja.
+    if (e.key === 'Enter') {
+      return;
+    }
+
     if (e.key === 'Backspace' && selStart === 0 && selEnd === 0 && pageIdx > 0) {
       e.preventDefault();
       if (page.manualBreakBefore) {
@@ -417,8 +496,6 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
       const nextText = content.slice(0, delStart) + content.slice(page.start);
       const nextPages = paginateChapterText(nextText, {
         charsPerLine,
-        firstPageMaxLines,
-        nextPageMaxLines,
       });
       const targetLoc = locateCursorInPages(nextPages, delStart);
       pendingSelectionRef.current = {
@@ -443,8 +520,6 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
         const removed = removeManualPageBreak(content, nextPage.manualBreakBefore);
         const nextPages = paginateChapterText(removed.text, {
           charsPerLine,
-          firstPageMaxLines,
-          nextPageMaxLines,
         });
         const targetLoc = locateCursorInPages(nextPages, removed.cursorOffset);
         pendingSelectionRef.current = {
@@ -460,8 +535,6 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
       const nextText = content.slice(0, page.end) + content.slice(delEnd);
       const nextPages = paginateChapterText(nextText, {
         charsPerLine,
-        firstPageMaxLines,
-        nextPageMaxLines,
       });
       const targetLoc = locateCursorInPages(nextPages, page.end);
       pendingSelectionRef.current = {
@@ -604,9 +677,24 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
                   }`}
                 >
                   <span className="truncate">{chapterTitle || 'Capítulo sin título'}</span>
-                  <span className="font-mono-tabular shrink-0">
-                    Página {pageIdx + 1} de {pages.length}
-                  </span>
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <span className="font-mono-tabular">
+                      Página {pageIdx + 1} de {pages.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRequestDeletePage(pageIdx)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        paperMode === 'blanca'
+                          ? 'border-[#5C1624]/30 bg-[#FAF6F4] text-[#5C1624] hover:border-[#5C1624] hover:bg-[#5C1624] hover:text-[#FFFFFF]'
+                          : 'border-[#5C1624] bg-[#240B12] text-[#F3B6C2] hover:bg-[#5C1624] hover:text-[#FAF3E0]'
+                      }`}
+                      title={`Borrar Página ${pageIdx + 1}`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Borrar página</span>
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -624,7 +712,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
                 onKeyDown={(e) => handlePageKeyDown(pageIdx, e)}
                 placeholder={
                   isFirst
-                    ? 'Comenzá a escribir aquí... Cada palabra se guarda automáticamente en tu dispositivo y al llenar la hoja pasás solo a una nueva página en blanco.'
+                    ? 'Comenzá a escribir aquí... Cada palabra se guarda automáticamente en tu dispositivo y podés escribir tantos renglones y párrafos como quieras en esta hoja.'
                     : 'Continuá escribiendo en esta página...'
                 }
                 className={`w-full bg-transparent font-editorial text-base sm:text-[17px] leading-[1.85] focus:outline-none resize-none overflow-hidden ${
@@ -643,7 +731,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
               />
 
               <div
-                className={`pt-4 mt-4 border-t flex items-center justify-between gap-2 text-[11px] font-sans select-none ${
+                className={`pt-4 mt-4 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans select-none ${
                   paperMode === 'blanca'
                     ? 'border-[#F0ECE4] text-[#8A8179]'
                     : 'border-[#251116] text-[#7E7065]'
@@ -651,14 +739,31 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
               >
                 <span>
                   {isLast
-                    ? 'Al completar esta hoja (o al tocar "+ Agregar página nueva") pasás a una hoja nueva.'
+                    ? 'Podés escribir libremente en esta hoja o tocar «+ Agregar página nueva» para abrir otra.'
                     : nextHasManualBreak
                       ? 'Corte dramático manual elegido para el lector'
                       : 'Continúa en la página siguiente'}
                 </span>
-                <span className="font-mono-tabular font-medium shrink-0">
-                  Página {pageIdx + 1} / {pages.length}
-                </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {pages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRequestDeletePage(pageIdx)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        paperMode === 'blanca'
+                          ? 'border-[#5C1624]/30 bg-[#FAF6F4] text-[#5C1624] hover:border-[#5C1624] hover:bg-[#5C1624] hover:text-[#FFFFFF]'
+                          : 'border-[#5C1624] bg-[#240B12] text-[#F3B6C2] hover:bg-[#5C1624] hover:text-[#FAF3E0]'
+                      }`}
+                      title={`Borrar Página ${pageIdx + 1}`}
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Borrar página</span>
+                    </button>
+                  )}
+                  <span className="font-mono-tabular font-medium">
+                    Página {pageIdx + 1} / {pages.length}
+                  </span>
+                </div>
               </div>
             </div>
           </React.Fragment>
@@ -677,6 +782,65 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
           <span>+ Agregar página nueva</span>
         </button>
       </div>
+
+      {/* Confirmación elegante antes de borrar una página que contiene texto */}
+      {pagePendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-page-modal-title"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#5C1624] bg-[#140F11] p-6 text-[#F5EFE6] shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl border border-red-500/40 bg-red-950/50 p-2.5 text-red-300 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h3
+                  id="delete-page-modal-title"
+                  className="font-display text-xl font-semibold text-[#F5EFE6]"
+                >
+                  ¿Querés borrar la Página {pagePendingDelete.pageIndex + 1}?
+                </h3>
+                <p className="text-xs text-[#C9BFAF] leading-relaxed">
+                  Esta página tiene texto escrito. Podés eliminarla por completo o simplemente quitar el salto para unir su contenido con la página anterior.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] px-3.5 py-2.5 text-xs text-[#C9BFAF] italic">
+              “{pagePendingDelete.preview}”
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPagePendingDelete(null)}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3.5 py-2 text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6]"
+              >
+                Cancelar
+              </button>
+              {pagePendingDelete.pageIndex > 0 && pages[pagePendingDelete.pageIndex]?.manualBreakBefore && (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveManualBreakAtPage(pagePendingDelete.pageIndex)}
+                  className="rounded-lg border border-[#D4AF37]/50 bg-[#1B1114] px-3.5 py-2 text-xs font-medium text-[#D4AF37] hover:bg-[#5C1624] hover:text-[#FAF3E0]"
+                >
+                  Unir con Página {pagePendingDelete.pageIndex}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => executeDeletePage(pagePendingDelete.pageIndex)}
+                className="rounded-lg bg-[#7A1E2E] border border-red-400/40 px-4 py-2 text-xs font-semibold text-[#FAF3E0] hover:bg-[#932438]"
+              >
+                Sí, borrar página
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
