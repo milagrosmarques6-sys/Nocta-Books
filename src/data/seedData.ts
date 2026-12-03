@@ -804,6 +804,7 @@ export const INITIAL_WRITING_PROJECT: WritingProject = {
   id: 'proj_1',
   title: 'Mi Nueva Historia',
   category: 'Dark Romance',
+  synopsis: '',
   tropes: [],
   triggerWarnings: [],
   sceneDivider: 'luna',

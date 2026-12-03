@@ -262,6 +262,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [downloadingCardId, setDownloadingCardId] = useState<string | null>(null);
   const cardExportStageRef = useRef<HTMLDivElement>(null);
 
+  const resolveLinkedNovel = (entry: LibraryEntry): Novel | undefined => {
+    if (entry.novelId) {
+      const byId = safeNovels.find((n) => n.id === entry.novelId);
+      if (byId) return byId;
+    }
+    const normTitle = entry.title.trim().toLowerCase();
+    return safeNovels.find((n) => n.title.trim().toLowerCase() === normTitle);
+  };
+
   // Reading list form states (100% privada por defecto)
   const [listTitle, setListTitle] = useState('');
   const [listDesc, setListDesc] = useState('');
@@ -1049,11 +1058,19 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             <tbody className="divide-y divide-[#251116] text-sm">
               {filtered.map((entry) => {
                 const progressPct = Math.min(100, Math.max(0, (entry.rating / 5) * 100));
+                const linkedNovel = resolveLinkedNovel(entry);
                 return (
                   <tr key={entry.id} className="hover:bg-[#1D1115] transition-colors">
                     <td className="py-3.5 px-4">
                       <div className="flex items-center justify-between gap-3">
-                        <span className="font-medium text-[#F5EFE6]">{entry.title}</span>
+                        <div className="min-w-0">
+                          <span className="font-medium text-[#F5EFE6] block">{entry.title}</span>
+                          {linkedNovel?.synopsis && (
+                            <span className="text-[11px] text-[#A89A8E] line-clamp-1 block max-w-[260px]">
+                              {linkedNovel.synopsis}
+                            </span>
+                          )}
+                        </div>
                         <button
                           onClick={() => setSelectedDetail(entry)}
                           className="rounded-md border border-[#D4AF37]/50 bg-[#0B090A] px-2.5 py-1 text-xs font-medium text-[#D4AF37] hover:bg-[#5C1624] hover:text-[#F5EFE6] transition-colors whitespace-nowrap shrink-0"
@@ -1120,57 +1137,65 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       ) : viewMode === 'gallery' ? (
         /* Vista Galería / Portadas */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {filtered.map((entry) => (
-            <article
-              key={entry.id}
-              className="rounded-2xl border border-[#3B161E] bg-[#140F11] overflow-hidden flex flex-col justify-between hover:border-[#D4AF37]/40 transition-colors"
-            >
-              <div className="aspect-[3/4] bg-gradient-to-br from-[#2B0C13] via-[#140F11] to-[#0B090A] relative flex items-center justify-center">
-                {entry.coverUrl ? (
-                  <img
-                    src={resolveSafeCoverUrl(entry.coverUrl, entry.title, entry.author)}
-                    alt={entry.title}
-                    referrerPolicy="no-referrer"
-                    onError={(e) =>
-                      handleImgFallback(
-                        e,
-                        getLocalCoverFallback(),
-                      )
-                    }
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="p-5 text-center">
-                    <BookOpen className="w-8 h-8 text-[#D4AF37] mx-auto mb-3 opacity-80" />
-                    <p className="font-display text-xl text-[#F5EFE6]">{entry.title}</p>
-                    <p className="text-xs text-[#C9BFAF] mt-1">{entry.author}</p>
-                  </div>
-                )}
-              </div>
+          {filtered.map((entry) => {
+            const linkedNovel = resolveLinkedNovel(entry);
+            return (
+              <article
+                key={entry.id}
+                className="rounded-2xl border border-[#3B161E] bg-[#140F11] overflow-hidden flex flex-col justify-between hover:border-[#D4AF37]/40 transition-colors"
+              >
+                <div className="aspect-[3/4] bg-gradient-to-br from-[#2B0C13] via-[#140F11] to-[#0B090A] relative flex items-center justify-center">
+                  {entry.coverUrl ? (
+                    <img
+                      src={resolveSafeCoverUrl(entry.coverUrl, entry.title, entry.author)}
+                      alt={entry.title}
+                      referrerPolicy="no-referrer"
+                      onError={(e) =>
+                        handleImgFallback(
+                          e,
+                          getLocalCoverFallback(),
+                        )
+                      }
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="p-5 text-center">
+                      <BookOpen className="w-8 h-8 text-[#D4AF37] mx-auto mb-3 opacity-80" />
+                      <p className="font-display text-xl text-[#F5EFE6]">{entry.title}</p>
+                      <p className="text-xs text-[#C9BFAF] mt-1">{entry.author}</p>
+                    </div>
+                  )}
+                </div>
 
-              <div className="p-4 space-y-3">
-                <div>
-                  <h3 className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
-                    {entry.title}
-                  </h3>
-                  <p className="text-xs text-[#C9BFAF] mt-0.5">
-                    {entry.author} · {entry.status}
-                  </p>
+                <div className="p-4 space-y-3">
+                  <div>
+                    <h3 className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
+                      {entry.title}
+                    </h3>
+                    <p className="text-xs text-[#C9BFAF] mt-0.5">
+                      {entry.author} · {entry.status}
+                    </p>
+                    {linkedNovel?.synopsis && (
+                      <p className="text-xs text-[#A89A8E] mt-1.5 line-clamp-2 whitespace-pre-line leading-relaxed">
+                        {linkedNovel.synopsis}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#251116]">
+                    <span className="font-mono-tabular text-xs text-[#D4AF37]">
+                      ★ {entry.rating.toFixed(1).replace('.', ',')}
+                    </span>
+                    <button
+                      onClick={() => setSelectedDetail(entry)}
+                      className="rounded-lg bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
+                    >
+                      Abrir ficha
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#251116]">
-                  <span className="font-mono-tabular text-xs text-[#D4AF37]">
-                    ★ {entry.rating.toFixed(1).replace('.', ',')}
-                  </span>
-                  <button
-                    onClick={() => setSelectedDetail(entry)}
-                    className="rounded-lg bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
-                  >
-                    Abrir ficha
-                  </button>
-                </div>
-              </div>
-            </article>
-          ))}
+              </article>
+            );
+          })}
         </div>
       ) : null}
 
@@ -1398,9 +1423,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )}
 
       {/* Ficha y Notas Personales del Libro */}
-      {selectedDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-[#D4AF37]/30 bg-[#140F11] p-6 shadow-2xl space-y-4">
+      {selectedDetail && (() => {
+        const linkedNovel = resolveLinkedNovel(selectedDetail);
+        return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-2xl border border-[#D4AF37]/30 bg-[#140F11] p-6 shadow-2xl space-y-4 my-auto">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs text-[#D4AF37]">{selectedDetail.seriesLabel}</p>
@@ -1419,6 +1446,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {linkedNovel?.synopsis && (
+              <div className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5 space-y-1 max-h-40 overflow-y-auto">
+                <p className="text-[11px] uppercase tracking-wider font-semibold text-[#D4AF37]">
+                  Sinopsis de la historia
+                </p>
+                <p className="text-xs leading-relaxed text-[#E3D8CA] whitespace-pre-line">
+                  {linkedNovel.synopsis}
+                </p>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -1506,7 +1544,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Modal Crear Nueva Estantería Temática Compartible */}
       {showNewListModal && (

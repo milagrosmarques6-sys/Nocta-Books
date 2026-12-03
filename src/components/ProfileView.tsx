@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   Bell,
   BellRing,
@@ -13,6 +15,7 @@ import {
   Copy,
   Crown,
   EyeOff,
+  FileText,
   Flag,
   Flame,
   Gift,
@@ -27,8 +30,10 @@ import {
   Monitor,
   Moon,
   Palette,
+  Pencil,
   Play,
   RefreshCw,
+  Save,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -46,6 +51,7 @@ import type {
   LibraryEntry,
   NotificationPreferences,
   Novel,
+  NovelCategory,
   ReadingStateRecord,
   ReadingStreakState,
   ScheduledRelease,
@@ -99,6 +105,18 @@ interface ProfileViewProps {
     title?: string;
     authorName?: string;
   }) => void;
+  onUpdateNovelSynopsis?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    synopsis: string;
+    category?: Exclude<NovelCategory, 'Todas'>;
+  }) => void;
+  onReorderChapters?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    orderedChapters: Array<{ id: string; title: string; prevTitle?: string }>;
+  }) => void;
+  onOpenInWriter?: (novel: Novel) => void;
   onUnpublishChapter?: (params: {
     novelId?: string;
     novelTitle?: string;
@@ -138,6 +156,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenReader,
   onOpenCharacterStudio,
   onUpdateNovelCover,
+  onUpdateNovelSynopsis,
+  onReorderChapters,
+  onOpenInWriter,
   onUnpublishChapter,
   onDeleteChapter,
   onAddFanClubPost,
@@ -159,6 +180,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [statsResetMsg, setStatsResetMsg] = useState<string | null>(null);
   const [expandedNovelId, setExpandedNovelId] = useState<string | null>(null);
   const [novelEditingCover, setNovelEditingCover] = useState<Novel | null>(null);
+  const [novelEditingSynopsis, setNovelEditingSynopsis] = useState<Novel | null>(null);
+  const [synopsisDraft, setSynopsisDraft] = useState('');
+  const [synopsisCategoryDraft, setSynopsisCategoryDraft] = useState<Exclude<NovelCategory, 'Todas'>>('Dark Romance');
   const [statsNovel, setStatsNovel] = useState<Novel | null>(null);
   const [chapterManageFeedback, setChapterManageFeedback] = useState<string | null>(null);
   const [profileChapterPendingDelete, setProfileChapterPendingDelete] = useState<{
@@ -910,6 +934,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         {novel.chapters.length === 1 ? 'capítulo' : 'capítulos'} ·{' '}
                         {novel.characters.length} personajes
                       </p>
+                      {novel.synopsis && (
+                        <p className="mt-1.5 text-xs text-[#A89A8E] line-clamp-2 whitespace-pre-line">
+                          {novel.synopsis}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2 shrink-0">
@@ -920,6 +949,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>Leer</span>
                     </button>
+                    {isOwnNovel && onOpenInWriter && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInWriter(novel)}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/55 bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#FAF3E0] hover:border-[#D4AF37] hover:bg-[#1E0F14] min-h-[36px]"
+                      >
+                        <Pencil className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Editar en Escribir</span>
+                      </button>
+                    )}
+                    {isOwnNovel && onUpdateNovelSynopsis && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNovelEditingSynopsis(novel);
+                          setSynopsisDraft((novel.synopsis ?? '').slice(0, 1500));
+                          setSynopsisCategoryDraft(novel.category);
+                        }}
+                        className="flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/55 bg-[#140F11] px-3 py-1.5 text-xs font-medium text-[#FAF3E0] hover:border-[#D4AF37] hover:bg-[#1E0F14] min-h-[36px]"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#D4AF37]" />
+                        <span>Editar sinopsis</span>
+                      </button>
+                    )}
                     {isOwnNovel && (
                       <button
                         type="button"
@@ -985,6 +1038,84 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isOwnNovel && onReorderChapters && novel.chapters.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => {
+                                  const nextList = [...novel.chapters];
+                                  const [moved] = nextList.splice(idx, 1);
+                                  nextList.splice(idx - 1, 0, moved);
+                                  onReorderChapters({
+                                    novelId: novel.id,
+                                    novelTitle: novel.title,
+                                    orderedChapters: nextList.map((item, newIdx) => {
+                                      const prevNum = novel.chapters.findIndex((x) => x.id === item.id) + 1;
+                                      let nextTitle = item.title;
+                                      const bare = new RegExp(`^cap[ií]tulo\\s+${prevNum}$`, 'i');
+                                      const pref = new RegExp(`^cap[ií]tulo\\s+${prevNum}(\\s*[:\\-·]\\s*)(.+)$`, 'i');
+                                      if (bare.test(item.title.trim())) {
+                                        nextTitle = `Capítulo ${newIdx + 1}`;
+                                      } else {
+                                        const m = item.title.trim().match(pref);
+                                        if (m) nextTitle = `Capítulo ${newIdx + 1}${m[1]}${m[2]}`;
+                                      }
+                                      return { id: item.id, title: nextTitle, prevTitle: item.title };
+                                    }),
+                                  });
+                                  const msg = `Se subió "${moved.title}" a la posición ${idx}.`;
+                                  setChapterManageFeedback(msg);
+                                  window.setTimeout(() => {
+                                    setChapterManageFeedback((prev) => (prev === msg ? null : prev));
+                                  }, 3500);
+                                }}
+                                title="Subir orden"
+                                aria-label={`Subir orden de ${ch.title}`}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-[#3B161E] bg-[#0B090A] px-2 py-1 text-[11px] text-[#FAF3E0] hover:border-[#D4AF37] hover:text-[#D4AF37] disabled:opacity-30 disabled:pointer-events-none"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                                <span>Subir</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === novel.chapters.length - 1}
+                                onClick={() => {
+                                  const nextList = [...novel.chapters];
+                                  const [moved] = nextList.splice(idx, 1);
+                                  nextList.splice(idx + 1, 0, moved);
+                                  onReorderChapters({
+                                    novelId: novel.id,
+                                    novelTitle: novel.title,
+                                    orderedChapters: nextList.map((item, newIdx) => {
+                                      const prevNum = novel.chapters.findIndex((x) => x.id === item.id) + 1;
+                                      let nextTitle = item.title;
+                                      const bare = new RegExp(`^cap[ií]tulo\\s+${prevNum}$`, 'i');
+                                      const pref = new RegExp(`^cap[ií]tulo\\s+${prevNum}(\\s*[:\\-·]\\s*)(.+)$`, 'i');
+                                      if (bare.test(item.title.trim())) {
+                                        nextTitle = `Capítulo ${newIdx + 1}`;
+                                      } else {
+                                        const m = item.title.trim().match(pref);
+                                        if (m) nextTitle = `Capítulo ${newIdx + 1}${m[1]}${m[2]}`;
+                                      }
+                                      return { id: item.id, title: nextTitle, prevTitle: item.title };
+                                    }),
+                                  });
+                                  const msg = `Se bajó "${moved.title}" a la posición ${idx + 2}.`;
+                                  setChapterManageFeedback(msg);
+                                  window.setTimeout(() => {
+                                    setChapterManageFeedback((prev) => (prev === msg ? null : prev));
+                                  }, 3500);
+                                }}
+                                title="Bajar orden"
+                                aria-label={`Bajar orden de ${ch.title}`}
+                                className="inline-flex items-center gap-0.5 rounded-md border border-[#3B161E] bg-[#0B090A] px-2 py-1 text-[11px] text-[#FAF3E0] hover:border-[#D4AF37] hover:text-[#D4AF37] disabled:opacity-30 disabled:pointer-events-none"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                                <span>Bajar</span>
+                              </button>
+                            </>
+                          )}
                           <button
                             type="button"
                             onClick={() => onOpenReader(novel.id, idx)}
@@ -1128,6 +1259,125 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               }, 4500);
             }}
           />
+        )}
+
+        {novelEditingSynopsis && onUpdateNovelSynopsis && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Editar sinopsis de ${novelEditingSynopsis.title}`}
+            className="fixed inset-0 z-[88] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 overflow-y-auto"
+          >
+            <div className="w-full max-w-xl rounded-2xl border border-[#D4AF37]/45 bg-[#140F11] p-6 shadow-2xl space-y-4 my-auto">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                    Datos de la historia
+                  </p>
+                  <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                    {novelEditingSynopsis.title}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNovelEditingSynopsis(null)}
+                  className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37] hover:text-[#F5EFE6]"
+                  aria-label="Cerrar"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#D4AF37] mb-1.5">
+                  Categoría
+                </label>
+                <select
+                  value={synopsisCategoryDraft}
+                  onChange={(e) =>
+                    setSynopsisCategoryDraft(e.target.value as Exclude<NovelCategory, 'Todas'>)
+                  }
+                  className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                >
+                  {[
+                    'Romance',
+                    'Dark Romance',
+                    'Fantasía',
+                    'Thriller',
+                    'Misterio',
+                    'Paranormal',
+                    'Terror',
+                    '+18',
+                    'Poesía',
+                  ].map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[#D4AF37]">
+                    Sinopsis de la historia
+                  </label>
+                  <span
+                    className={`font-mono-tabular text-xs ${
+                      synopsisDraft.length >= 1500
+                        ? 'text-red-400'
+                        : synopsisDraft.length >= 1350
+                          ? 'text-amber-300'
+                          : 'text-[#C9BFAF]'
+                    }`}
+                  >
+                    {synopsisDraft.length.toLocaleString('es-AR')} / 1.500 caracteres
+                  </span>
+                </div>
+                <textarea
+                  rows={6}
+                  maxLength={1500}
+                  value={synopsisDraft}
+                  onChange={(e) => setSynopsisDraft(e.target.value.slice(0, 1500))}
+                  placeholder="Escribí la sinopsis de tu novela..."
+                  className="w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 text-sm leading-relaxed text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#251116]">
+                <button
+                  type="button"
+                  onClick={() => setNovelEditingSynopsis(null)}
+                  className="rounded-lg border border-[#3B161E] px-4 py-2 text-xs text-[#C9BFAF]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = novelEditingSynopsis;
+                    const trimmed = synopsisDraft.slice(0, 1500);
+                    setNovelEditingSynopsis(null);
+                    onUpdateNovelSynopsis({
+                      novelId: target.id,
+                      novelTitle: target.title,
+                      synopsis: trimmed,
+                      category: synopsisCategoryDraft,
+                    });
+                    const msg = `Sinopsis de "${target.title}" actualizada al instante en Inicio, Mi Biblioteca y Perfil ✓`;
+                    setChapterManageFeedback(msg);
+                    window.setTimeout(() => {
+                      setChapterManageFeedback((prev) => (prev === msg ? null : prev));
+                    }, 4500);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Guardar sinopsis</span>
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {statsNovel && (

@@ -566,9 +566,17 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               </p>
             )}
 
-            <p className="mt-2 text-xs leading-relaxed text-[#A89A8E] line-clamp-2 sm:line-clamp-3">
-              {novel.synopsis}
+            <p className="mt-2 text-xs leading-relaxed text-[#A89A8E] line-clamp-2 sm:line-clamp-3 whitespace-pre-line">
+              {novel.synopsis || 'Sin sinopsis disponible todavía.'}
             </p>
+            <button
+              type="button"
+              onClick={() => setGuestPreviewNovel(novel)}
+              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#D4AF37] hover:underline"
+            >
+              <Eye className="w-3 h-3" />
+              <span>Ver sinopsis</span>
+            </button>
           </div>
 
           <div className="pt-2.5 border-t border-[#251116] space-y-2">
@@ -714,9 +722,17 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               {novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}
             </p>
 
-            <p className="mt-2 text-xs leading-relaxed text-[#A89A8E] line-clamp-2">
-              {novel.synopsis}
+            <p className="mt-2 text-xs leading-relaxed text-[#A89A8E] line-clamp-2 whitespace-pre-line">
+              {novel.synopsis || 'Sin sinopsis disponible todavía.'}
             </p>
+            <button
+              type="button"
+              onClick={() => setGuestPreviewNovel(novel)}
+              className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#D4AF37] hover:underline"
+            >
+              <Eye className="w-3 h-3" />
+              <span>Ver sinopsis</span>
+            </button>
           </div>
 
           <div className="pt-2.5 border-t border-[#251116] space-y-2">
@@ -1220,7 +1236,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         ★ {featuredSpotlight.rating.toFixed(1).replace('.', ',')}
                       </span>
                     </p>
-                    <p className="text-xs leading-relaxed text-[#A89A8E] mt-2.5 line-clamp-3">
+                    <p className="text-xs leading-relaxed text-[#A89A8E] mt-2.5 line-clamp-3 whitespace-pre-line">
                       {featuredSpotlight.synopsis}
                     </p>
                   </div>
@@ -1238,6 +1254,16 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>{isAuthenticated ? 'Leer destacada' : 'Ver sinopsis'}</span>
                     </button>
+                    {isAuthenticated && (
+                      <button
+                        type="button"
+                        onClick={() => setGuestPreviewNovel(featuredSpotlight)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs font-medium text-[#D4AF37] hover:border-[#D4AF37]/60 min-h-[40px] whitespace-nowrap"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>Ver sinopsis</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenCharacterStudio(featuredSpotlight.id)}
@@ -2365,30 +2391,57 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       ? ' · Publicada oficialmente por Noctabooks'
                       : ''}
                   </p>
-                  <p className="text-xs leading-relaxed text-[#E3D8CA] mt-4">
-                    {guestPreviewNovel.synopsis}
-                  </p>
+                  <div className="mt-4 max-h-60 overflow-y-auto pr-1 space-y-2">
+                    <p className="text-[11px] uppercase tracking-wider font-semibold text-[#D4AF37]">
+                      Sinopsis de la historia
+                    </p>
+                    <p className="text-xs leading-relaxed text-[#E3D8CA] whitespace-pre-line">
+                      {guestPreviewNovel.synopsis || 'Esta obra todavía no tiene sinopsis cargada.'}
+                    </p>
+                  </div>
                 </div>
 
                 <div className="pt-3 border-t border-[#251116] space-y-2.5">
-                  <p className="text-[11px] text-[#A89A8E] flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                    <span>
-                      {guestPreviewNovel.isPublicDomain
-                        ? 'Obra clásica de Dominio Público (Sin Copyright). Iniciá sesión (+18) para leer, subrayar y escuchar el audiolibro.'
-                        : 'Para abrir capítulos completos y proteger los derechos de autor, verificá ser +18 con tu cuenta.'}
-                    </span>
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGuestPreviewNovel(null);
-                      onRequireAuth();
-                    }}
-                    className="w-full rounded-xl bg-[#D4AF37] px-4 py-3 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
-                  >
-                    Iniciá sesión o creá tu cuenta gratis para leer
-                  </button>
+                  {isAuthenticated ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetId = guestPreviewNovel.id;
+                        const savedChapterIdx = bookmarks[targetId]?.chapterIndex ?? 0;
+                        setGuestPreviewNovel(null);
+                        onOpenReader(targetId, savedChapterIdx);
+                      }}
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-3 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                    >
+                      <BookOpen className="w-4 h-4" />
+                      <span>
+                        {bookmarks[guestPreviewNovel.id]
+                          ? `Continuar lectura (Cap. ${bookmarks[guestPreviewNovel.id].chapterIndex + 1})`
+                          : 'Empezar a leer ahora'}
+                      </span>
+                    </button>
+                  ) : (
+                    <>
+                      <p className="text-[11px] text-[#A89A8E] flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
+                        <span>
+                          {guestPreviewNovel.isPublicDomain
+                            ? 'Obra clásica de Dominio Público (Sin Copyright). Iniciá sesión (+18) para leer, subrayar y escuchar el audiolibro.'
+                            : 'Para abrir capítulos completos y proteger los derechos de autor, verificá ser +18 con tu cuenta.'}
+                        </span>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGuestPreviewNovel(null);
+                          onRequireAuth();
+                        }}
+                        className="w-full rounded-xl bg-[#D4AF37] px-4 py-3 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                      >
+                        Iniciá sesión o creá tu cuenta gratis para leer
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             </div>

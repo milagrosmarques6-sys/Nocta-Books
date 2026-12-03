@@ -387,6 +387,7 @@ export interface WritingProject {
   id: string;
   title: string;
   category: Exclude<NovelCategory, 'Todas'>;
+  synopsis?: string;
   coverUrl?: string;
   tropes?: string[];
   triggerWarnings?: string[];

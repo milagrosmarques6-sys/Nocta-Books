@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   BarChart3,
   BookOpen,
   CalendarClock,
@@ -13,6 +15,7 @@ import {
   EyeOff,
   FileText,
   FileUp,
+  GripVertical,
   History,
   ImagePlus,
   Layers,
@@ -22,6 +25,7 @@ import {
   Moon,
   Music2,
   Plus,
+  Save,
   Send,
   ShieldAlert,
   SlidersHorizontal,
@@ -88,6 +92,17 @@ interface WriteViewProps {
     title?: string;
     authorName?: string;
   }) => void;
+  onUpdateNovelSynopsis?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    synopsis: string;
+    category?: Exclude<NovelCategory, 'Todas'>;
+  }) => void;
+  onReorderChapters?: (params: {
+    novelId?: string;
+    novelTitle?: string;
+    orderedChapters: Array<{ id: string; title: string; prevTitle?: string }>;
+  }) => void;
   onPublishChapter: (
     title: string,
     chapterTitle: string,
@@ -102,6 +117,7 @@ interface WriteViewProps {
       coAuthorEmail?: string;
       sourceChapterId?: string;
       coverUrl?: string;
+      synopsis?: string;
     },
   ) => void;
   onUnpublishChapter?: (params: {
@@ -166,6 +182,40 @@ function readSavedWriteUiState(email?: string): {
 }
 
 const WRITE_PAPER_MODE_KEY = 'noctabooks_write_paper_mode_v1';
+const MAX_SYNOPSIS_CHARS = 1500;
+const STORY_CATEGORIES: Array<Exclude<NovelCategory, 'Todas'>> = [
+  'Romance',
+  'Dark Romance',
+  'Fantasía',
+  'Thriller',
+  'Misterio',
+  'Paranormal',
+  'Terror',
+  '+18',
+  'Poesía',
+];
+
+function renumberChapterTitleOnMove(
+  title: string,
+  oldNumber: number,
+  newNumber: number,
+): string {
+  if (oldNumber === newNumber) return title;
+  const trimmed = title.trim();
+  const barePattern = new RegExp(`^cap[ií]tulo\\s+${oldNumber}$`, 'i');
+  if (barePattern.test(trimmed)) {
+    return `Capítulo ${newNumber}`;
+  }
+  const prefixedPattern = new RegExp(
+    `^cap[ií]tulo\\s+${oldNumber}(\\s*[:\\-·]\\s*)(.+)$`,
+    'i',
+  );
+  const match = trimmed.match(prefixedPattern);
+  if (match) {
+    return `Capítulo ${newNumber}${match[1]}${match[2]}`;
+  }
+  return title;
+}
 
 export const WriteView: React.FC<WriteViewProps> = ({
   project,
@@ -178,6 +228,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
   onOpenReader,
   onUpdateProject,
   onUpdateNovelCover,
+  onUpdateNovelSynopsis,
+  onReorderChapters,
   onPublishChapter,
   onUnpublishChapter,
   onDeleteChapter,
@@ -240,6 +292,16 @@ export const WriteView: React.FC<WriteViewProps> = ({
     content: string;
   } | null>(null);
   const autoCorrectBackedUpChapterRef = useRef<string | null>(null);
+  const [dragChapterIdx, setDragChapterIdx] = useState<number | null>(null);
+  const [dragOverChapterIdx, setDragOverChapterIdx] = useState<number | null>(null);
+  const [reorderFeedback, setReorderFeedback] = useState<string | null>(null);
+  const [synopsisSavedMsg, setSynopsisSavedMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (project.chapters.length > 0 && !project.chapters.some((c) => c.id === activeChapterId)) {
+      setActiveChapterId(project.chapters[0].id);
+    }
+  }, [activeChapterId, project.chapters]);
 
   const activeChapter =
     project.chapters.find((c) => c.id === activeChapterId) ?? project.chapters[0];
@@ -263,6 +325,84 @@ export const WriteView: React.FC<WriteViewProps> = ({
     const cleanTitle = project.title.trim().toLowerCase();
     return myPublishedNovels.find((n) => n.title.trim().toLowerCase() === cleanTitle);
   }, [myPublishedNovels, project.title]);
+
+  const currentSynopsis = (project.synopsis ?? matchedPublishedNovel?.synopsis ?? '').slice(
+    0,
+    MAX_SYNOPSIS_CHARS,
+  );
+
+  const handleSaveSynopsis = () => {
+    const clamped = currentSynopsis.slice(0, MAX_SYNOPSIS_CHARS);
+    onUpdateProject({
+      ...project,
+      synopsis: clamped,
+    });
+    onUpdateNovelSynopsis?.({
+      novelId: matchedPublishedNovel?.id,
+      novelTitle: project.title,
+      synopsis: clamped,
+      category: project.category,
+    });
+    const msg = matchedPublishedNovel
+      ? 'Sinopsis guardada y actualizada al instante en Inicio, Mi Biblioteca y Perfil ✓'
+      : 'Sinopsis guardada en tu proyecto ✓ Se mostrará al publicar la obra.';
+    setSynopsisSavedMsg(msg);
+    window.setTimeout(() => {
+      setSynopsisSavedMsg((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  };
+
+  const handleMoveChapter = (fromIdx: number, toIdx: number) => {
+    if (
+      fromIdx === toIdx ||
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= project.chapters.length ||
+      toIdx >= project.chapters.length
+    ) {
+      return;
+    }
+    const prevMetaMap = new Map(
+      project.chapters.map((c, idx) => [c.id, { oldNum: idx + 1, title: c.title }]),
+    );
+    const nextList = [...project.chapters];
+    const [movedItem] = nextList.splice(fromIdx, 1);
+    nextList.splice(toIdx, 0, movedItem);
+
+    const renumbered = nextList.map((ch, idx) => {
+      const prevMeta = prevMetaMap.get(ch.id);
+      const nextTitle = prevMeta
+        ? renumberChapterTitleOnMove(ch.title, prevMeta.oldNum, idx + 1)
+        : ch.title;
+      return {
+        ...ch,
+        number: idx + 1,
+        title: nextTitle,
+      };
+    });
+
+    onUpdateProject({
+      ...project,
+      chapters: renumbered,
+    });
+
+    onReorderChapters?.({
+      novelId: matchedPublishedNovel?.id,
+      novelTitle: project.title,
+      orderedChapters: renumbered.map((c) => ({
+        id: c.id,
+        title: c.title,
+        prevTitle: prevMetaMap.get(c.id)?.title,
+      })),
+    });
+
+    const updatedTitle = renumbered[toIdx]?.title || movedItem.title;
+    const msg = `Orden actualizado: "${updatedTitle}" pasó al lugar ${toIdx + 1}.`;
+    setReorderFeedback(msg);
+    window.setTimeout(() => {
+      setReorderFeedback((prev) => (prev === msg ? null : prev));
+    }, 3500);
+  };
 
   const protectedGlossaryTerms = useMemo(() => {
     const terms: string[] = [];
@@ -664,6 +804,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
         coAuthorEmail: project.coAuthorEmail?.trim() || undefined,
         sourceChapterId: activeChapter.id,
         coverUrl: project.coverUrl,
+        synopsis: currentSynopsis,
       });
       onUpdateProject({
         ...project,
@@ -725,6 +866,26 @@ export const WriteView: React.FC<WriteViewProps> = ({
             className="w-full font-display text-2xl sm:text-3xl font-semibold text-[#F5EFE6] bg-transparent border-b border-transparent focus:border-[#D4AF37] focus:outline-none"
             aria-label="Título de la novela"
           />
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center rounded-md border border-[#5C1624] bg-[#0B090A] px-2 py-0.5 text-[11px] font-medium text-[#D4AF37]">
+              {project.category}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSubTab('detalles');
+                setShowStudioTools(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-[#3B161E] bg-[#0B090A] px-2.5 py-0.5 text-[11px] font-medium text-[#E3D8CA] hover:border-[#D4AF37]/60 hover:text-[#D4AF37] transition-colors"
+            >
+              <FileText className="w-3 h-3 text-[#D4AF37]" />
+              <span>
+                {currentSynopsis.trim()
+                  ? `Editar sinopsis (${currentSynopsis.length}/1.500)`
+                  : 'Agregar sinopsis y datos'}
+              </span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -797,7 +958,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {[
               { id: 'editor' as const, label: 'Editor', icon: Sparkles },
-              { id: 'detalles' as const, label: 'Detalles y Tropes', icon: Tag },
+              { id: 'detalles' as const, label: 'Datos, Sinopsis y Tropes', icon: Tag },
               { id: 'estreno' as const, label: 'Publicar / Estreno', icon: CalendarClock },
               { id: 'estadisticas' as const, label: 'Estadísticas', icon: BarChart3 },
             ].map((tab) => {
@@ -920,29 +1081,132 @@ export const WriteView: React.FC<WriteViewProps> = ({
                 </button>
               </div>
 
-              <div className={`${showMobileChapters ? 'block' : 'hidden'} lg:block space-y-1.5`}>
-                {project.chapters.map((ch) => (
-                  <button
-                    key={ch.id}
-                    onClick={() => {
-                      setActiveChapterId(ch.id);
-                      setShowMobileChapters(false);
-                    }}
-                    className={`w-full text-left rounded-xl px-3 py-2.5 text-xs transition-colors ${
-                      activeChapter && ch.id === activeChapter.id
-                        ? 'bg-[#5C1624] text-[#F5EFE6] border border-[#D4AF37]/50'
-                        : 'bg-[#0B090A] text-[#C9BFAF] border border-[#251116]'
-                    }`}
-                  >
-                    <p className="font-medium truncate">{ch.title}</p>
-                    <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5 flex items-center justify-between gap-2">
-                      <span>{countProseWords(ch.content)} palabras</span>
-                      {ch.isPublished && (
-                        <span className="text-[#D4AF37] font-sans font-semibold">✓ Publicado</span>
+              {reorderFeedback && (
+                <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] text-emerald-200">
+                  {reorderFeedback}
+                </div>
+              )}
+
+              <div className={`${showMobileChapters ? 'block' : 'hidden'} lg:block space-y-2`}>
+                {project.chapters.map((ch, idx) => {
+                  const isActive = Boolean(activeChapter && ch.id === activeChapter.id);
+                  const isDragOver = dragOverChapterIdx === idx && dragChapterIdx !== idx;
+                  return (
+                    <div
+                      key={ch.id}
+                      draggable={project.chapters.length > 1}
+                      onDragStart={() => setDragChapterIdx(idx)}
+                      onDragOver={(e) => {
+                        if (dragChapterIdx === null) return;
+                        e.preventDefault();
+                        if (dragOverChapterIdx !== idx) setDragOverChapterIdx(idx);
+                      }}
+                      onDragLeave={() => {
+                        if (dragOverChapterIdx === idx) setDragOverChapterIdx(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        if (dragChapterIdx !== null && dragChapterIdx !== idx) {
+                          handleMoveChapter(dragChapterIdx, idx);
+                        }
+                        setDragChapterIdx(null);
+                        setDragOverChapterIdx(null);
+                      }}
+                      onDragEnd={() => {
+                        setDragChapterIdx(null);
+                        setDragOverChapterIdx(null);
+                      }}
+                      className={`rounded-xl border transition-colors ${
+                        isDragOver
+                          ? 'border-[#D4AF37] bg-[#2B1018] ring-1 ring-[#D4AF37]/60'
+                          : isActive
+                            ? 'bg-[#5C1624] text-[#F5EFE6] border-[#D4AF37]/60'
+                            : 'bg-[#0B090A] text-[#C9BFAF] border-[#251116] hover:border-[#3B161E]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveChapterId(ch.id);
+                          setShowMobileChapters(false);
+                        }}
+                        className="w-full text-left px-3 pt-2.5 pb-1.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-0.5">
+                          <span className="inline-flex items-center gap-1 font-mono-tabular text-[10px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                            {project.chapters.length > 1 && (
+                              <GripVertical
+                                className="w-3 h-3 opacity-60 cursor-grab shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>Capítulo {idx + 1}</span>
+                          </span>
+                          {ch.isPublished && (
+                            <span className="text-[10px] text-[#D4AF37] font-sans font-semibold">
+                              ✓ Publicado
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-medium truncate text-[#F5EFE6]">{ch.title}</p>
+                        <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5">
+                          {countProseWords(ch.content)} palabras
+                        </p>
+                      </button>
+
+                      {project.chapters.length > 1 && (
+                        <div
+                          className="flex items-center justify-between gap-1.5 px-2.5 pb-2 pt-1 border-t border-white/5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <label className="inline-flex items-center gap-1 text-[10px] text-[#C9BFAF]">
+                            <span>Lugar:</span>
+                            <select
+                              value={idx + 1}
+                              onChange={(e) => {
+                                const targetPos = Number(e.target.value) - 1;
+                                handleMoveChapter(idx, targetPos);
+                              }}
+                              aria-label={`Elegir posición de ${ch.title}`}
+                              className="rounded border border-[#3B161E] bg-[#140F11] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#D4AF37] focus:border-[#D4AF37] focus:outline-none"
+                            >
+                              {project.chapters.map((_, posIdx) => (
+                                <option key={posIdx} value={posIdx + 1}>
+                                  {posIdx + 1}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveChapter(idx, idx - 1)}
+                              title="Subir orden"
+                              aria-label={`Subir orden de ${ch.title}`}
+                              className="inline-flex items-center gap-0.5 rounded border border-[#3B161E] bg-[#140F11] px-1.5 py-0.5 text-[10px] font-medium text-[#FAF3E0] hover:border-[#D4AF37] hover:text-[#D4AF37] disabled:opacity-30 disabled:pointer-events-none"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                              <span>Subir</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === project.chapters.length - 1}
+                              onClick={() => handleMoveChapter(idx, idx + 1)}
+                              title="Bajar orden"
+                              aria-label={`Bajar orden de ${ch.title}`}
+                              className="inline-flex items-center gap-0.5 rounded border border-[#3B161E] bg-[#140F11] px-1.5 py-0.5 text-[10px] font-medium text-[#FAF3E0] hover:border-[#D4AF37] hover:text-[#D4AF37] disabled:opacity-30 disabled:pointer-events-none"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                              <span>Bajar</span>
+                            </button>
+                          </div>
+                        </div>
                       )}
-                    </p>
-                  </button>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             </aside>
           )}
@@ -1286,6 +1550,161 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
       {subTab === 'detalles' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Datos generales de la historia y Sinopsis (junto a Título, Portada y Categoría) */}
+          <section className="lg:col-span-2 rounded-2xl border border-[#5C1624] bg-[#140F11] p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-[#D4AF37]">
+                <FileText className="w-5 h-5" />
+                <div>
+                  <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                    Datos de la Historia y Sinopsis
+                  </h3>
+                  <p className="text-xs text-[#C9BFAF]">
+                    Editá el título, portada, categoría y la sinopsis pública que verán tus lectores en Inicio, Mi Biblioteca y Perfil.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+              {/* Título, Portada y Categoría */}
+              <div className="md:col-span-5 space-y-4">
+                <div className="flex items-center gap-3.5 rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5">
+                  <img
+                    src={resolveSafeCoverUrl(
+                      project.coverUrl,
+                      project.title,
+                      authorName,
+                      project.category,
+                    )}
+                    alt={`Portada de ${project.title}`}
+                    className="w-16 h-24 rounded-lg object-cover border border-[#D4AF37]/40 shrink-0 bg-[#1B0D12]"
+                  />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <p className="text-xs font-semibold text-[#F5EFE6] truncate">
+                      Portada de la obra
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowCoverEditor(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#5C1624] px-3 py-1.5 text-xs font-medium text-[#FAF3E0] hover:bg-[#701B2D]"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Editar Portada / Subir Foto</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="write-details-title"
+                    className="block text-xs font-medium text-[#D4AF37] mb-1.5"
+                  >
+                    Título de la novela
+                  </label>
+                  <input
+                    id="write-details-title"
+                    type="text"
+                    value={project.title}
+                    onChange={(e) => onUpdateProject({ ...project, title: e.target.value })}
+                    placeholder="Escribí el título de tu novela"
+                    className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3.5 py-2.5 text-sm text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="write-details-category"
+                    className="block text-xs font-medium text-[#D4AF37] mb-1.5"
+                  >
+                    Categoría principal
+                  </label>
+                  <select
+                    id="write-details-category"
+                    value={project.category}
+                    onChange={(e) => {
+                      const nextCategory = e.target.value as Exclude<NovelCategory, 'Todas'>;
+                      onUpdateProject({ ...project, category: nextCategory });
+                      if (matchedPublishedNovel) {
+                        onUpdateNovelSynopsis?.({
+                          novelId: matchedPublishedNovel.id,
+                          novelTitle: project.title,
+                          synopsis: currentSynopsis,
+                          category: nextCategory,
+                        });
+                      }
+                    }}
+                    className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3.5 py-2.5 text-sm text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                  >
+                    {STORY_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Cuadro amplio Sinopsis de la historia */}
+              <div className="md:col-span-7 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    htmlFor="write-story-synopsis"
+                    className="text-sm font-semibold text-[#D4AF37]"
+                  >
+                    Sinopsis de la historia
+                  </label>
+                  <span
+                    className={`font-mono-tabular text-xs font-medium ${
+                      currentSynopsis.length >= MAX_SYNOPSIS_CHARS
+                        ? 'text-red-400'
+                        : currentSynopsis.length >= 1350
+                          ? 'text-amber-300'
+                          : 'text-[#C9BFAF]'
+                    }`}
+                  >
+                    {currentSynopsis.length.toLocaleString('es-AR')} / 1.500 caracteres
+                  </span>
+                </div>
+
+                <textarea
+                  id="write-story-synopsis"
+                  rows={7}
+                  maxLength={MAX_SYNOPSIS_CHARS}
+                  value={currentSynopsis}
+                  onChange={(e) =>
+                    onUpdateProject({
+                      ...project,
+                      synopsis: e.target.value.slice(0, MAX_SYNOPSIS_CHARS),
+                    })
+                  }
+                  placeholder="Contá de qué trata tu novela, el conflicto central, el tono y qué atrapará a tus lectoras desde la primera página..."
+                  className="w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 text-sm leading-relaxed text-[#F5EFE6] placeholder-[#7B6E65] focus:border-[#D4AF37] focus:outline-none resize-y min-h-[175px]"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-[11px] text-[#9C8D80]">
+                    Se actualiza al instante en Inicio, Mi Biblioteca y Perfil.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleSaveSynopsis}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Guardar sinopsis</span>
+                  </button>
+                </div>
+
+                {synopsisSavedMsg && (
+                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-200">
+                    {synopsisSavedMsg}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
           {/* Tropes / Vibras */}
           <section className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-6 space-y-4">
             <div className="flex items-center gap-2 text-[#D4AF37]">

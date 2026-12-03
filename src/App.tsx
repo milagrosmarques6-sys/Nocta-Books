@@ -2499,6 +2499,7 @@ export default function App() {
       coAuthorEmail?: string;
       sourceChapterId?: string;
       coverUrl?: string;
+      synopsis?: string;
     },
   ) => {
     const cleanNovelTitle = novelTitle.trim() || 'Obra sin título';
@@ -2515,6 +2516,9 @@ export default function App() {
     const firstProseParagraph = paragraphs.find(
       (p) => !isManualPageBreakLine(p) && p !== '***' && p !== '---' && p !== '* * *',
     );
+    const cleanSynopsis = (extras?.synopsis ?? writingProject.synopsis ?? '')
+      .trim()
+      .slice(0, 1500);
     const todayDate = new Date().toISOString().slice(0, 10);
 
     setNovels((prev) => {
@@ -2578,6 +2582,7 @@ export default function App() {
           sceneDivider: extras?.sceneDivider ?? existing.sceneDivider,
           coAuthorName: extras?.coAuthorName ?? existing.coAuthorName,
           coAuthorEmail: extras?.coAuthorEmail ?? existing.coAuthorEmail,
+          synopsis: cleanSynopsis || existing.synopsis,
           coverUrl: extras?.coverUrl || writingProject.coverUrl || existing.coverUrl,
           chapters: nextChapters,
         };
@@ -2601,7 +2606,10 @@ export default function App() {
           tropes: extras?.tropes ?? writingProject.tropes,
           triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
           sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider ?? 'luna',
-          synopsis: firstProseParagraph?.slice(0, 220) || 'Nueva obra estrenada en Noctabooks.',
+          synopsis:
+            cleanSynopsis ||
+            firstProseParagraph?.slice(0, 220) ||
+            'Nueva obra estrenada en Noctabooks.',
           coverUrl:
             extras?.coverUrl ||
             writingProject.coverUrl ||
@@ -2991,6 +2999,246 @@ export default function App() {
       }
     },
     [canAccessCreatorPanel, handleUpdateWritingProject, user.id, user.name, writingProject],
+  );
+
+  const handleUpdateNovelSynopsis = useCallback(
+    (params: {
+      novelId?: string;
+      novelTitle?: string;
+      synopsis: string;
+      category?: Exclude<NovelCategory, 'Todas'>;
+    }) => {
+      const cleanSynopsis = params.synopsis.trim().slice(0, 1500);
+      const targetTitle = (params.novelTitle || '').trim().toLowerCase();
+      const cleanUserName = user.name.trim().toLowerCase();
+
+      setNovels((prev) => {
+        let changed = false;
+        const nextNovels = prev.map((n) => {
+          const matchesNovel = params.novelId
+            ? n.id === params.novelId
+            : Boolean(targetTitle) &&
+              n.title.trim().toLowerCase() === targetTitle &&
+              (n.authorId === user.id ||
+                n.authorName.trim().toLowerCase() === cleanUserName ||
+                canAccessCreatorPanel);
+          if (!matchesNovel) return n;
+          changed = true;
+          const nextCat = params.category ?? n.category;
+          const updated: Novel = {
+            ...n,
+            synopsis: cleanSynopsis,
+            category: nextCat,
+            isAdult: nextCat === '+18' || nextCat === 'Dark Romance',
+          };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updated.id,
+            updated as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          return updated;
+        });
+
+        if (changed) {
+          try {
+            window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+          } catch {
+            // ignore quota errors
+          }
+        }
+        return changed ? nextNovels : prev;
+      });
+
+      setReaderTarget((prev) => {
+        if (!prev) return prev;
+        const matchesReader = params.novelId
+          ? prev.novel.id === params.novelId
+          : Boolean(targetTitle) && prev.novel.title.trim().toLowerCase() === targetTitle;
+        if (!matchesReader) return prev;
+        const nextCat = params.category ?? prev.novel.category;
+        return {
+          ...prev,
+          novel: {
+            ...prev.novel,
+            synopsis: cleanSynopsis,
+            category: nextCat,
+            isAdult: nextCat === '+18' || nextCat === 'Dark Romance',
+          },
+        };
+      });
+
+      if (
+        !params.novelId ||
+        (targetTitle && writingProject.title.trim().toLowerCase() === targetTitle)
+      ) {
+        handleUpdateWritingProject({
+          ...writingProject,
+          synopsis: cleanSynopsis,
+          ...(params.category ? { category: params.category } : {}),
+        });
+      }
+    },
+    [canAccessCreatorPanel, handleUpdateWritingProject, user.id, user.name, writingProject],
+  );
+
+  const handleReorderChapters = useCallback(
+    (params: {
+      novelId?: string;
+      novelTitle?: string;
+      orderedChapters: Array<{ id: string; title: string; prevTitle?: string }>;
+    }) => {
+      const targetTitle = (params.novelTitle || '').trim().toLowerCase();
+      const cleanUserName = user.name.trim().toLowerCase();
+      const orderById = new Map<string, { rank: number; newTitle: string }>();
+      const orderByTitle = new Map<string, { rank: number; newTitle: string }>();
+
+      params.orderedChapters.forEach((item, idx) => {
+        if (item.id) orderById.set(item.id, { rank: idx, newTitle: item.title });
+        const normPrev = (item.prevTitle || item.title).trim().toLowerCase();
+        if (normPrev && !orderByTitle.has(normPrev)) {
+          orderByTitle.set(normPrev, { rank: idx, newTitle: item.title });
+        }
+        const normCur = item.title.trim().toLowerCase();
+        if (normCur && !orderByTitle.has(normCur)) {
+          orderByTitle.set(normCur, { rank: idx, newTitle: item.title });
+        }
+      });
+
+      const reorderList = <T extends { id: string; title: string; number: number }>(
+        list: T[],
+        syncTitles: boolean,
+      ): T[] => {
+        const indexed = list.map((ch, origIdx) => {
+          const match =
+            orderById.get(ch.id) ?? orderByTitle.get(ch.title.trim().toLowerCase());
+          return {
+            ch,
+            rank: match ? match.rank : Number.MAX_SAFE_INTEGER,
+            newTitle: match?.newTitle,
+            origIdx,
+          };
+        });
+        indexed.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.origIdx - b.origIdx));
+        return indexed.map((item, idx) => ({
+          ...item.ch,
+          number: idx + 1,
+          ...(syncTitles && item.newTitle ? { title: item.newTitle } : {}),
+        }));
+      };
+
+      setNovels((prev) => {
+        let changed = false;
+        const nextNovels = prev.map((n) => {
+          const matchesNovel = params.novelId
+            ? n.id === params.novelId
+            : Boolean(targetTitle) &&
+              n.title.trim().toLowerCase() === targetTitle &&
+              (n.authorId === user.id ||
+                n.authorName.trim().toLowerCase() === cleanUserName ||
+                canAccessCreatorPanel);
+          if (!matchesNovel) return n;
+          changed = true;
+          const reordered = reorderList(n.chapters, true);
+          const updated: Novel = { ...n, chapters: reordered };
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updated.id,
+            updated as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          return updated;
+        });
+
+        if (changed) {
+          try {
+            window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
+          } catch {
+            // ignore quota errors
+          }
+        }
+        return changed ? nextNovels : prev;
+      });
+
+      setReaderTarget((prev) => {
+        if (!prev) return prev;
+        const matchesReader = params.novelId
+          ? prev.novel.id === params.novelId
+          : Boolean(targetTitle) && prev.novel.title.trim().toLowerCase() === targetTitle;
+        if (!matchesReader) return prev;
+        const currentChapterId = prev.novel.chapters[prev.chapterIdx]?.id;
+        const reordered = reorderList(prev.novel.chapters, true);
+        const newIdx = currentChapterId
+          ? Math.max(0, reordered.findIndex((c) => c.id === currentChapterId))
+          : 0;
+        return {
+          novel: { ...prev.novel, chapters: reordered },
+          chapterIdx: newIdx,
+        };
+      });
+
+      if (
+        params.novelId &&
+        targetTitle &&
+        writingProject.title.trim().toLowerCase() === targetTitle
+      ) {
+        const reorderedDraft = reorderList(writingProject.chapters, true);
+        handleUpdateWritingProject({
+          ...writingProject,
+          chapters: reorderedDraft,
+        });
+      }
+    },
+    [canAccessCreatorPanel, handleUpdateWritingProject, user.id, user.name, writingProject],
+  );
+
+  const handleLoadNovelIntoWriter = useCallback(
+    (novel: Novel) => {
+      const convertedChapters = novel.chapters.map((ch, idx) => ({
+        id: ch.id || `w_ch_${Date.now()}_${idx}`,
+        number: idx + 1,
+        title: ch.title,
+        content: ch.paragraphs.join('\n\n'),
+        soundtrack: ch.soundtrack,
+        isPublished: true,
+        reads: ch.reads ?? 0,
+        likesCount: ch.likesCount ?? 0,
+        highlightsCount: ch.highlightsCount ?? 0,
+        quotesSharedCount: ch.quotesSharedCount ?? 0,
+        commentsCount: ch.comments?.length ?? 0,
+        updatedAt: ch.publishedAt || new Date().toLocaleString('es-ES'),
+      }));
+
+      handleUpdateWritingProject({
+        ...writingProject,
+        id: `proj_novel_${novel.id}`,
+        title: novel.title,
+        category: novel.category,
+        synopsis: novel.synopsis ?? '',
+        coverUrl: novel.coverUrl,
+        tropes: novel.tropes ?? [],
+        triggerWarnings: novel.triggerWarnings ?? [],
+        coAuthorName: novel.coAuthorName,
+        coAuthorEmail: novel.coAuthorEmail,
+        sceneDivider: novel.sceneDivider ?? 'luna',
+        chapters: convertedChapters,
+        glossary: (novel.glossary ?? []).map((g) => {
+          const cat: 'Linaje' | 'Lugar' | 'Magia / Regla' | 'Objeto' =
+            g.category === 'Linaje' ||
+            g.category === 'Lugar' ||
+            g.category === 'Magia / Regla' ||
+            g.category === 'Objeto'
+              ? g.category
+              : 'Lugar';
+          return {
+            id: g.id,
+            term: g.term,
+            category: cat,
+            description: g.definition,
+          };
+        }),
+      });
+      setActiveNav('escribir');
+    },
+    [handleUpdateWritingProject, writingProject],
   );
 
   const handleAccountSuspended = (law: string, reason: string) => {
@@ -4502,6 +4750,8 @@ export default function App() {
             onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
             onUpdateProject={handleUpdateWritingProject}
             onUpdateNovelCover={handleUpdateNovelCover}
+            onUpdateNovelSynopsis={handleUpdateNovelSynopsis}
+            onReorderChapters={handleReorderChapters}
             onPublishChapter={handlePublishChapter}
             onUnpublishChapter={handleUnpublishChapter}
             onDeleteChapter={handleDeleteChapter}
@@ -4611,6 +4861,9 @@ export default function App() {
             onOpenReader={(nId, chIdx) => handleOpenReader(nId, chIdx)}
             onOpenCharacterStudio={(nId) => setStudioNovelId(nId)}
             onUpdateNovelCover={handleUpdateNovelCover}
+            onUpdateNovelSynopsis={handleUpdateNovelSynopsis}
+            onReorderChapters={handleReorderChapters}
+            onOpenInWriter={handleLoadNovelIntoWriter}
             onUnpublishChapter={handleUnpublishChapter}
             onDeleteChapter={handleDeleteChapter}
             onAddFanClubPost={handleAddFanClubPost}
