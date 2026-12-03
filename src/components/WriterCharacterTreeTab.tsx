@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Camera,
+  Check,
   CheckCircle2,
   GitFork,
   LayoutGrid,
   Link2,
   Lock,
+  Pencil,
   Plus,
   Sparkles,
   Trash2,
@@ -55,13 +58,31 @@ const QUICK_RELATION_PRESETS: Array<{ label: string; type: RelationType }> = [
   { label: 'Padre', type: 'Padres' },
   { label: 'Madre', type: 'Padres' },
   { label: 'Hijo/a', type: 'Padres' },
+  { label: 'Padrastro', type: 'Padres' },
+  { label: 'Madrastra', type: 'Padres' },
+  { label: 'Tío/a', type: 'Padres' },
+  { label: 'Abuelo/a', type: 'Padres' },
   { label: 'Hermano/a', type: 'Hermanos' },
+  { label: 'Hermanastro/a', type: 'Hermanos' },
   { label: 'Mellizos', type: 'Hermanos' },
   { label: 'Pareja', type: 'Pareja' },
   { label: 'Prometido/a', type: 'Pareja' },
   { label: 'Esposo/a', type: 'Pareja' },
+  { label: 'Amante secreto', type: 'Pareja' },
+  { label: 'Mejor amigo/a', type: 'Aliados' },
   { label: 'Aliado/a', type: 'Aliados' },
+  { label: 'Tutor/a', type: 'Aliados' },
+  { label: 'Guardia', type: 'Aliados' },
   { label: 'Rival', type: 'Rivales' },
+  { label: 'Enemigo/a', type: 'Rivales' },
+];
+
+const RELATION_CATEGORIES: Array<{ type: RelationType; hint: string }> = [
+  { type: 'Padres', hint: 'Linaje / Padres / Hijos (nivel superior e inferior)' },
+  { type: 'Hermanos', hint: 'Hermanos / Mellizos / Primos' },
+  { type: 'Pareja', hint: 'Pareja / Prometidos / Esposos / Amante' },
+  { type: 'Aliados', hint: 'Mejor amigo/a / Aliado / Tutor / Guardia' },
+  { type: 'Rivales', hint: 'Rival / Enemigo (línea punteada)' },
 ];
 
 export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
@@ -89,11 +110,19 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
   const [newGender, setNewGender] = useState<'Mujer' | 'Hombre'>('Mujer');
   const [newAge, setNewAge] = useState('25');
 
-  // Conectar relación manual
+  // Conectar relación manual (barra rápida + modal de creación/edición total)
   const [relFromId, setRelFromId] = useState<string>('');
   const [relToId, setRelToId] = useState<string>('');
   const [relType, setRelType] = useState<RelationType>('Hermanos');
   const [relLabel, setRelLabel] = useState<string>('Hermano/a');
+  const [relationModal, setRelationModal] = useState<{
+    mode: 'create' | 'edit';
+    relId?: string;
+    fromId: string;
+    toId: string;
+    type: RelationType;
+    label: string;
+  } | null>(null);
 
   // Secretos con candado por capítulo
   const [secretChapter, setSecretChapter] = useState<number>(1);
@@ -250,12 +279,12 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     const cleanLabel = relLabel.trim() || relType;
     const duplicate = relations.some(
       (r) =>
-        r.type === relType &&
+        (r.label || r.type).trim().toLowerCase() === cleanLabel.toLowerCase() &&
         ((r.fromId === relFromId && r.toId === relToId) ||
           (r.fromId === relToId && r.toId === relFromId)),
     );
     if (duplicate) {
-      showTempMessage('Ese vínculo ya existe en el árbol.');
+      showTempMessage('Ese vínculo exacto ya existe. Tocá la línea dorada en el árbol para editarlo.');
       return;
     }
     const newRel: CharacterRelation = {
@@ -272,9 +301,81 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     showTempMessage(`Vínculo «${cleanLabel}» conectado en el árbol.`);
   };
 
+  const openCreateRelationModal = () => {
+    if (characters.length < 2) {
+      showTempMessage('Necesitás al menos 2 personajes en el árbol para crear un vínculo.');
+      return;
+    }
+    const defaultFrom = selectedChar?.id || characters[0].id;
+    const defaultTo =
+      characters.find((c) => c.id !== defaultFrom)?.id ?? characters[1].id;
+    setRelationModal({
+      mode: 'create',
+      fromId: defaultFrom,
+      toId: defaultTo,
+      type: 'Aliados',
+      label: 'Mejor amigo/a',
+    });
+  };
+
+  const openEditRelationModal = (rel: CharacterRelation) => {
+    setRelationModal({
+      mode: 'edit',
+      relId: rel.id,
+      fromId: rel.fromId,
+      toId: rel.toId,
+      type: rel.type,
+      label: rel.label || rel.type,
+    });
+  };
+
+  const handleSaveRelationModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!relationModal) return;
+    if (!relationModal.fromId || !relationModal.toId || relationModal.fromId === relationModal.toId) {
+      return;
+    }
+    const cleanLabel = relationModal.label.trim() || relationModal.type;
+    let nextRels: CharacterRelation[];
+    if (relationModal.mode === 'edit' && relationModal.relId) {
+      nextRels = relations.map((r) =>
+        r.id === relationModal.relId
+          ? {
+              ...r,
+              fromId: relationModal.fromId,
+              toId: relationModal.toId,
+              type: relationModal.type,
+              label: cleanLabel,
+            }
+          : r,
+      );
+      showTempMessage(`Vínculo actualizado a «${cleanLabel}» ✓`);
+    } else {
+      const newRel: CharacterRelation = {
+        id: `rel_manual_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        fromId: relationModal.fromId,
+        toId: relationModal.toId,
+        type: relationModal.type,
+        label: cleanLabel,
+      };
+      nextRels = [...relations, newRel];
+      showTempMessage(`Vínculo «${cleanLabel}» conectado en el árbol ✓`);
+    }
+
+    const nextChars =
+      relationModal.type === 'Padres'
+        ? autoArrangeTreePositions(characters, nextRels)
+        : characters;
+    onChangeCharactersAndRelations(nextChars, nextRels);
+    setRelationModal(null);
+  };
+
   const handleRemoveRelation = (relId: string) => {
     const nextRels = relations.filter((r) => r.id !== relId);
     onChangeCharactersAndRelations(characters, nextRels);
+    if (relationModal?.relId === relId) {
+      setRelationModal(null);
+    }
   };
 
   const handleTriggerPhotoUpload = (charId: string) => {
@@ -478,6 +579,17 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
             <UserPlus className="w-3.5 h-3.5 text-[#D4AF37]" />
             <span>+ Nuevo personaje</span>
           </button>
+
+          <button
+            type="button"
+            onClick={openCreateRelationModal}
+            disabled={characters.length < 2}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[#D4AF37]/60 bg-[#0B090A] px-3.5 py-2.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#1E0F14] disabled:opacity-40"
+            title="Crear o conectar manualmente cualquier parentesco o vínculo entre personajes"
+          >
+            <Link2 className="w-3.5 h-3.5" />
+            <span>+ Vincular personaje</span>
+          </button>
         </div>
       </div>
 
@@ -613,8 +725,8 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                 <span className="text-[11px] font-medium text-[#D4AF37]">
                   Mapa visual del Árbol · Tocá o arrastrá un rostro para acomodarlo
                 </span>
-                <span className="text-[11px] text-[#9C8D80]">
-                  Líneas doradas = vínculos detectados o conectados
+                <span className="text-[11px] text-[#C9BFAF]">
+                  Tocá cualquier línea dorada para editar o corregir el vínculo
                 </span>
               </div>
 
@@ -639,7 +751,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                     </linearGradient>
                   </defs>
 
-                  {/* Líneas doradas de conexión */}
+                  {/* Líneas doradas de conexión interactivas */}
                   {relations.map((rel, idx) => {
                     const from = characters.find((c) => c.id === rel.fromId);
                     const to = characters.find((c) => c.id === rel.toId);
@@ -648,38 +760,54 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                     const mx = (from.position.x + to.position.x) / 2;
                     const curveLift = idx % 2 === 0 ? -24 : 20;
                     const my = (from.position.y + to.position.y) / 2 + curveLift;
-                    const badgeLabel = (rel.label || rel.type).slice(0, 20);
-                    const badgeWidth = Math.max(76, badgeLabel.length * 6.5 + 16);
+                    const badgeLabel = (rel.label || rel.type).slice(0, 22);
+                    const badgeWidth = Math.max(80, badgeLabel.length * 6.5 + 22);
+                    const pathD = `M ${from.position.x} ${from.position.y} Q ${mx} ${my} ${to.position.x} ${to.position.y}`;
+                    const isEditingThis = relationModal?.relId === rel.id;
 
                     return (
-                      <g key={rel.id}>
+                      <g
+                        key={rel.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditRelationModal(rel);
+                        }}
+                        className="cursor-pointer group"
+                      >
+                        {/* Área amplia invisible para facilitar el toque en la línea */}
                         <path
-                          d={`M ${from.position.x} ${from.position.y} Q ${mx} ${my} ${to.position.x} ${to.position.y}`}
+                          d={pathD}
                           fill="none"
-                          stroke="url(#goldLineGrad)"
-                          strokeWidth="2.4"
+                          stroke="transparent"
+                          strokeWidth="18"
+                        />
+                        <path
+                          d={pathD}
+                          fill="none"
+                          stroke={isEditingThis ? '#FFF2B2' : 'url(#goldLineGrad)'}
+                          strokeWidth={isEditingThis ? '3.4' : '2.4'}
                           strokeDasharray={rel.type === 'Rivales' ? '6 4' : undefined}
-                          opacity="0.9"
+                          opacity="0.92"
                         />
                         <rect
                           x={mx - badgeWidth / 2}
                           y={my - 10}
                           width={badgeWidth}
-                          height="19"
-                          rx="5"
-                          fill="#140F11"
+                          height="20"
+                          rx="6"
+                          fill={isEditingThis ? '#5C1624' : '#140F11'}
                           stroke="#D4AF37"
-                          strokeOpacity="0.75"
+                          strokeOpacity={isEditingThis ? '1' : '0.8'}
                         />
                         <text
                           x={mx}
-                          y={my + 3}
+                          y={my + 3.5}
                           textAnchor="middle"
-                          fill="#F0CE62"
+                          fill="#F5E199"
                           fontSize="10"
                           fontWeight="600"
                         >
-                          {badgeLabel}
+                          {badgeLabel} ✎
                         </text>
                       </g>
                     );
@@ -753,22 +881,25 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
               </div>
             </div>
 
-            {/* Conector manual de vínculos y lista editable */}
+            {/* Conector manual libre de vínculos y lista editable */}
             {characters.length >= 2 && (
               <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37]">
                     <Link2 className="w-3.5 h-3.5" />
-                    <span>Conectar o ajustar vínculo en el árbol</span>
+                    <span>+ Vincular personaje o corregir vínculo</span>
+                  </span>
+                  <span className="text-[11px] text-[#9C8D80]">
+                    Elegí de la lista o escribí cualquier vínculo a mano
                   </span>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
                   <select
                     value={relFromId}
                     onChange={(e) => setRelFromId(e.target.value)}
                     aria-label="Primer personaje del vínculo"
-                    className="sm:col-span-3 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                    className="sm:col-span-5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
                   >
                     {characters.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -777,37 +908,69 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                     ))}
                   </select>
 
+                  <div className="sm:col-span-2 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRelFromId(relToId);
+                        setRelToId(relFromId);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-[11px] text-[#D4AF37] hover:border-[#D4AF37]"
+                      title="Invertir orden de los personajes"
+                      aria-label="Invertir personajes"
+                    >
+                      <ArrowLeftRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
                   <select
-                    value={relLabel}
+                    value={relToId}
+                    onChange={(e) => setRelToId(e.target.value)}
+                    aria-label="Segundo personaje del vínculo"
+                    className="sm:col-span-5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                  >
+                    {characters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <select
+                    value={
+                      QUICK_RELATION_PRESETS.some((p) => p.label === relLabel)
+                        ? relLabel
+                        : '__custom__'
+                    }
                     onChange={(e) => {
+                      if (e.target.value === '__custom__') return;
                       const chosen = QUICK_RELATION_PRESETS.find(
                         (p) => p.label === e.target.value,
                       );
                       setRelLabel(e.target.value);
                       if (chosen) setRelType(chosen.type);
                     }}
-                    aria-label="Tipo de parentesco o vínculo"
-                    className="sm:col-span-3 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                    aria-label="Lista rápida de parentescos"
+                    className="sm:col-span-4 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
                   >
                     {QUICK_RELATION_PRESETS.map((p) => (
                       <option key={p.label} value={p.label}>
                         {p.label}
                       </option>
                     ))}
+                    <option value="__custom__">Personalizado (escribir)...</option>
                   </select>
 
-                  <select
-                    value={relToId}
-                    onChange={(e) => setRelToId(e.target.value)}
-                    aria-label="Segundo personaje del vínculo"
-                    className="sm:col-span-3 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
-                  >
-                    {characters.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                  <input
+                    type="text"
+                    value={relLabel}
+                    onChange={(e) => setRelLabel(e.target.value)}
+                    placeholder="Escribí a mano (ej. Mejor amiga, Padrastro, Tutor)..."
+                    aria-label="Nombre libre del parentesco o vínculo"
+                    className="sm:col-span-5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6] placeholder-[#7B6E65] focus:border-[#D4AF37] focus:outline-none"
+                  />
 
                   <button
                     type="button"
@@ -820,32 +983,45 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                 </div>
 
                 {relations.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {relations.map((rel) => {
-                      const from = characters.find((c) => c.id === rel.fromId);
-                      const to = characters.find((c) => c.id === rel.toId);
-                      if (!from || !to) return null;
-                      return (
-                        <span
-                          key={rel.id}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/35 bg-[#0B090A] px-2.5 py-1 text-[11px] text-[#E3D8CA]"
-                        >
-                          <span>
-                            <strong className="text-[#F5EFE6]">{from.name}</strong>{' '}
-                            <span className="text-[#D4AF37]">({rel.label || rel.type})</span>{' '}
-                            <strong className="text-[#F5EFE6]">{to.name}</strong>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveRelation(rel.id)}
-                            className="text-[#9C8D80] hover:text-red-300"
-                            aria-label={`Quitar vínculo entre ${from.name} y ${to.name}`}
+                  <div className="space-y-1.5 pt-1">
+                    <p className="text-[11px] text-[#9C8D80]">
+                      Tocá cualquier vínculo para cambiar su parentesco o corregirlo:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {relations.map((rel) => {
+                        const from = characters.find((c) => c.id === rel.fromId);
+                        const to = characters.find((c) => c.id === rel.toId);
+                        if (!from || !to) return null;
+                        return (
+                          <span
+                            key={rel.id}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/35 bg-[#0B090A] pl-2.5 pr-1.5 py-1 text-[11px] text-[#E3D8CA] hover:border-[#D4AF37]"
                           >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </span>
-                      );
-                    })}
+                            <button
+                              type="button"
+                              onClick={() => openEditRelationModal(rel)}
+                              className="inline-flex items-center gap-1.5 text-left"
+                              title="Editar o corregir este vínculo"
+                            >
+                              <span>
+                                <strong className="text-[#F5EFE6]">{from.name}</strong>{' '}
+                                <span className="text-[#D4AF37]">({rel.label || rel.type})</span>{' '}
+                                <strong className="text-[#F5EFE6]">{to.name}</strong>
+                              </span>
+                              <Pencil className="w-3 h-3 text-[#D4AF37]" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveRelation(rel.id)}
+                              className="p-0.5 text-[#9C8D80] hover:text-red-300"
+                              aria-label={`Quitar vínculo entre ${from.name} y ${to.name}`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1173,6 +1349,212 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
             );
           }}
         />
+      )}
+
+      {/* Modal de creación y edición total de relaciones / parentescos */}
+      {relationModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[88] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+        >
+          <form
+            onSubmit={handleSaveRelationModal}
+            className="w-full max-w-lg rounded-2xl border border-[#D4AF37]/45 bg-[#140F11] p-5 sm:p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                  {relationModal.mode === 'edit'
+                    ? 'Corregir o editar vínculo del árbol'
+                    : 'Vincular personajes manualmente'}
+                </p>
+                <h4 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                  {relationModal.mode === 'edit'
+                    ? 'Ajustar parentesco o relación'
+                    : 'Nuevo vínculo en el árbol'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRelationModal(null)}
+                className="p-1.5 text-[#C9BFAF] hover:text-[#F5EFE6]"
+                aria-label="Cerrar editor de vínculo"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-11 gap-2 items-end">
+              <div className="sm:col-span-5">
+                <label className="block text-[10px] uppercase tracking-wider text-[#C9BFAF] mb-1">
+                  Personaje A
+                </label>
+                <select
+                  value={relationModal.fromId}
+                  onChange={(e) =>
+                    setRelationModal((prev) =>
+                      prev ? { ...prev, fromId: e.target.value } : prev,
+                    )
+                  }
+                  className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                >
+                  {characters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-1 flex justify-center pb-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRelationModal((prev) =>
+                      prev ? { ...prev, fromId: prev.toId, toId: prev.fromId } : prev,
+                    )
+                  }
+                  className="p-2 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#D4AF37] hover:border-[#D4AF37]"
+                  title="Invertir dirección del vínculo"
+                  aria-label="Invertir dirección"
+                >
+                  <ArrowLeftRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="sm:col-span-5">
+                <label className="block text-[10px] uppercase tracking-wider text-[#C9BFAF] mb-1">
+                  Personaje B
+                </label>
+                <select
+                  value={relationModal.toId}
+                  onChange={(e) =>
+                    setRelationModal((prev) =>
+                      prev ? { ...prev, toId: e.target.value } : prev,
+                    )
+                  }
+                  className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                >
+                  {characters.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {relationModal.fromId === relationModal.toId && (
+              <p className="text-[11px] text-amber-300">
+                Elegí dos personajes distintos para conectar el vínculo.
+              </p>
+            )}
+
+            <div className="space-y-2">
+              <label className="block text-[11px] font-medium text-[#D4AF37]">
+                Escribí libremente el parentesco o vínculo (o elegí uno abajo):
+              </label>
+              <input
+                type="text"
+                value={relationModal.label}
+                onChange={(e) =>
+                  setRelationModal((prev) =>
+                    prev ? { ...prev, label: e.target.value } : prev,
+                  )
+                }
+                placeholder="Ej. Mejor amiga, Padrastro, Madrastra, Amante secreto, Tutor, Guardia..."
+                required
+                className="w-full rounded-lg border border-[#D4AF37]/50 bg-[#0B090A] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#7B6E65] focus:border-[#D4AF37] focus:outline-none"
+              />
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pt-1">
+                {QUICK_RELATION_PRESETS.map((preset) => {
+                  const active =
+                    relationModal.label.trim().toLowerCase() === preset.label.toLowerCase();
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() =>
+                        setRelationModal((prev) =>
+                          prev ? { ...prev, label: preset.label, type: preset.type } : prev,
+                        )
+                      }
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37]'
+                          : 'border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]/45'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-[#C9BFAF] mb-1.5">
+                Grupo en el árbol genealógico (estilo de línea y jerarquía)
+              </label>
+              <select
+                value={relationModal.type}
+                onChange={(e) =>
+                  setRelationModal((prev) =>
+                    prev ? { ...prev, type: e.target.value as RelationType } : prev,
+                  )
+                }
+                className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-2 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+              >
+                {RELATION_CATEGORIES.map((cat) => (
+                  <option key={cat.type} value={cat.type}>
+                    {cat.type} — {cat.hint}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+              {relationModal.mode === 'edit' && relationModal.relId ? (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveRelation(relationModal.relId!)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/40 bg-[#2D0D14] px-3 py-2 text-xs font-medium text-red-200 hover:bg-[#5C1624]"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Borrar línea</span>
+                </button>
+              ) : (
+                <span />
+              )}
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRelationModal(null)}
+                  className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-4 py-2 text-xs font-medium text-[#C9BFAF]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    !relationModal.fromId ||
+                    !relationModal.toId ||
+                    relationModal.fromId === relationModal.toId ||
+                    !relationModal.label.trim()
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-45"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>
+                    {relationModal.mode === 'edit' ? 'Guardar cambios' : 'Crear vínculo'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* Confirmación discreta para eliminar personaje */}

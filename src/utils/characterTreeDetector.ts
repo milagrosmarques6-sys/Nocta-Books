@@ -59,6 +59,10 @@ const KINSHIP_MAP: Record<string, KinshipSpec> = {
   hermana: { type: 'Hermanos', label: 'Hermana', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   hermanastro: { type: 'Hermanos', label: 'Hermanastro', direction: 'undirected', inferredSubjectGender: 'Hombre' },
   hermanastra: { type: 'Hermanos', label: 'Hermanastra', direction: 'undirected', inferredSubjectGender: 'Mujer' },
+  padrastro: { type: 'Padres', label: 'Padrastro', direction: 'subject_is_from', inferredSubjectGender: 'Hombre', inferredAgeHint: 46 },
+  madrastra: { type: 'Padres', label: 'Madrastra', direction: 'subject_is_from', inferredSubjectGender: 'Mujer', inferredAgeHint: 44 },
+  hijastro: { type: 'Padres', label: 'Hijastro', direction: 'object_is_from', inferredSubjectGender: 'Hombre', inferredAgeHint: 21 },
+  hijastra: { type: 'Padres', label: 'Hijastra', direction: 'object_is_from', inferredSubjectGender: 'Mujer', inferredAgeHint: 21 },
   mellizo: { type: 'Hermanos', label: 'Mellizo', direction: 'undirected', inferredSubjectGender: 'Hombre' },
   melliza: { type: 'Hermanos', label: 'Melliza', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   gemelo: { type: 'Hermanos', label: 'Gemelo', direction: 'undirected', inferredSubjectGender: 'Hombre' },
@@ -73,6 +77,8 @@ const KINSHIP_MAP: Record<string, KinshipSpec> = {
   pareja: { type: 'Pareja', label: 'Pareja', direction: 'undirected' },
   novio: { type: 'Pareja', label: 'Novio', direction: 'undirected', inferredSubjectGender: 'Hombre', inferredAgeHint: 25 },
   novia: { type: 'Pareja', label: 'Novia', direction: 'undirected', inferredSubjectGender: 'Mujer', inferredAgeHint: 24 },
+  'amante secreto': { type: 'Pareja', label: 'Amante secreto', direction: 'undirected' },
+  'amante secreta': { type: 'Pareja', label: 'Amante secreta', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   amante: { type: 'Pareja', label: 'Amante', direction: 'undirected' },
   rival: { type: 'Rivales', label: 'Rival', direction: 'undirected' },
   enemigo: { type: 'Rivales', label: 'Enemigo', direction: 'undirected', inferredSubjectGender: 'Hombre' },
@@ -81,16 +87,24 @@ const KINSHIP_MAP: Record<string, KinshipSpec> = {
   adversaria: { type: 'Rivales', label: 'Adversaria', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   nemesis: { type: 'Rivales', label: 'Némesis', direction: 'undirected' },
   némesis: { type: 'Rivales', label: 'Némesis', direction: 'undirected' },
+  'mejor amigo': { type: 'Aliados', label: 'Mejor amigo', direction: 'undirected', inferredSubjectGender: 'Hombre' },
+  'mejor amiga': { type: 'Aliados', label: 'Mejor amiga', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   aliado: { type: 'Aliados', label: 'Aliado', direction: 'undirected', inferredSubjectGender: 'Hombre' },
   aliada: { type: 'Aliados', label: 'Aliada', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   amigo: { type: 'Aliados', label: 'Amigo/a', direction: 'undirected', inferredSubjectGender: 'Hombre' },
   amiga: { type: 'Aliados', label: 'Amiga', direction: 'undirected', inferredSubjectGender: 'Mujer' },
   confidente: { type: 'Aliados', label: 'Confidente', direction: 'undirected' },
+  tutor: { type: 'Aliados', label: 'Tutor', direction: 'subject_is_from', inferredSubjectGender: 'Hombre', inferredAgeHint: 42 },
+  tutora: { type: 'Aliados', label: 'Tutora', direction: 'subject_is_from', inferredSubjectGender: 'Mujer', inferredAgeHint: 40 },
+  guardia: { type: 'Aliados', label: 'Guardia', direction: 'undirected' },
+  guardaespaldas: { type: 'Aliados', label: 'Guardaespaldas', direction: 'undirected' },
 };
 
 const PLURAL_KINSHIP_MAP: Record<string, { type: RelationType; label: string }> = {
   hermanos: { type: 'Hermanos', label: 'Hermanos' },
   hermanas: { type: 'Hermanos', label: 'Hermanas' },
+  hermanastros: { type: 'Hermanos', label: 'Hermanastros' },
+  hermanastras: { type: 'Hermanos', label: 'Hermanastras' },
   mellizos: { type: 'Hermanos', label: 'Mellizos' },
   mellizas: { type: 'Hermanos', label: 'Mellizas' },
   gemelos: { type: 'Hermanos', label: 'Gemelos' },
@@ -103,6 +117,8 @@ const PLURAL_KINSHIP_MAP: Record<string, { type: RelationType; label: string }> 
   novios: { type: 'Pareja', label: 'Novios' },
   rivales: { type: 'Rivales', label: 'Rivales' },
   enemigos: { type: 'Rivales', label: 'Enemigos' },
+  'mejores amigos': { type: 'Aliados', label: 'Mejores amigos' },
+  'mejores amigas': { type: 'Aliados', label: 'Mejores amigas' },
   aliados: { type: 'Aliados', label: 'Aliados' },
   amigos: { type: 'Aliados', label: 'Amigos' },
   amigas: { type: 'Aliados', label: 'Amigas' },
@@ -481,33 +497,51 @@ export function scanManuscriptForCharactersAndTree(params: {
     }
   };
 
-  // Lista ordenada de palabras clave de parentesco / vínculo
-  const singularKeysPattern = Object.keys(KINSHIP_MAP).join('|');
-  const pluralKeysPattern = Object.keys(PLURAL_KINSHIP_MAP).join('|');
+  // Lista ordenada de palabras clave de parentesco / vínculo (frases compuestas primero)
+  const ciWord = (phrase: string) =>
+    phrase
+      .trim()
+      .split(/\s+/)
+      .map((w) => {
+        const first = w[0] || '';
+        const rest = w.slice(1);
+        const fL = first.toLowerCase();
+        const fU = first.toUpperCase();
+        return fL !== fU ? `[${fU}${fL}]${rest}` : w;
+      })
+      .join('\\s+');
+  const buildAltPattern = (keys: string[]) =>
+    [...keys]
+      .sort((a, b) => b.length - a.length)
+      .map(ciWord)
+      .join('|');
+  const singularKeysPattern = buildAltPattern(Object.keys(KINSHIP_MAP));
+  const pluralKeysPattern = buildAltPattern(Object.keys(PLURAL_KINSHIP_MAP));
+  const normalizeRelKey = (raw: string) => raw.toLowerCase().replace(/\s+/g, ' ').trim();
   const NAME_TOKEN = '([A-ZÁÉÍÓÚÑ][a-záéíóúüñ]{1,20}(?:\\s+[A-ZÁÉÍÓÚÑ][a-záéíóúüñ]{1,20})?)';
 
   const patternCopula = new RegExp(
-    `${NAME_TOKEN}\\s*(?:,|—|\\(|\\bes\\b|\\bera\\b|\\bfue\\b|\\bresult[oó]\\s+ser\\b)\\s*(?:el\\s+|la\\s+|un\\s+|una\\s+)?(?:(?:mayor|menor|[uú]nico|[uú]nica|verdadero|verdadera|antiguo|antigua)\\s+)?(${singularKeysPattern})(?:\\s+(?:mayor|menor|secreto|secreta))?\\s+(?:de|del)\\s+${NAME_TOKEN}`,
-    'gi',
+    `${NAME_TOKEN}\\s*(?:,|—|\\(|\\b(?:[Ee]s|[Ee]ra|[Ff]ue|[Rr]esult[oó]\\s+ser)\\b)\\s*(?:(?:[Ee]l|[Ll]a|[Uu]n|[Uu]na)\\s+)?(?:(?:[Mm]ayor|[Mm]enor|[Úú]nico|[Úú]nica|[Vv]erdadero|[Vv]erdadera|[Aa]ntiguo|[Aa]ntigua)\\s+)?(${singularKeysPattern})(?:\\s+(?:mayor|menor|secreto|secreta))?\\s+(?:de|del)\\s+${NAME_TOKEN}`,
+    'g',
   );
 
   const patternAndPossessive = new RegExp(
-    `${NAME_TOKEN}\\s+(?:y|con)\\s+su\\s+(?:(?:querido|querida|propio|propia|mayor|menor|[uú]nico|[uú]nica)\\s+)?(${singularKeysPattern})\\s+${NAME_TOKEN}`,
-    'gi',
+    `${NAME_TOKEN}\\s+(?:y|con)\\s+[Ss]u\\s+(?:(?:querido|querida|propio|propia|mayor|menor|[uú]nico|[uú]nica)\\s+)?(${singularKeysPattern})\\s+${NAME_TOKEN}`,
+    'g',
   );
 
   const patternPluralPair = new RegExp(
     `${NAME_TOKEN}\\s+y\\s+${NAME_TOKEN}\\s+(?:son|eran|fueron|se\\s+volvieron)\\s+(?:como\\s+)?(${pluralKeysPattern})`,
-    'gi',
+    'g',
   );
 
   const patternPossessiveStandalone = new RegExp(
-    `\\b(?:su|mi|tu)\\s+(?:(?:querido|querida|propio|propia|mayor|menor|[uú]nico|[uú]nica|fiel|eterno|eterna)\\s+)?(${singularKeysPattern})\\s+${NAME_TOKEN}`,
-    'gi',
+    `\\b(?:[Ss]u|[Mm]i|[Tt]u)\\s+(?:(?:querido|querida|propio|propia|mayor|menor|[uú]nico|[uú]nica|fiel|eterno|eterna)\\s+)?(${singularKeysPattern})\\s+${NAME_TOKEN}`,
+    'g',
   );
 
   const patternDialogueOrAction = new RegExp(
-    `(?:—\\s*|\\b(?:a|con|hacia|para|de|junto\\s+a|seg[uú]n)\\s+)${NAME_TOKEN}\\b|\\b${NAME_TOKEN}\\s+(?:dijo|susurr[oó]|respondi[oó]|pregunt[oó]|grit[oó]|murmur[oó]|mir[oó]|sonri[oó]|camin[oó]|entr[oó]|sali[oó]|abraz[oó]|bes[oó]|tom[oó]|observ[oó]|pens[oó]|record[oó]|sab[ií]a|quer[ií]a|ten[ií]a|estaba)\\b`,
+    `(?:—\\s*|\\b(?:[Aa]|[Cc]on|[Hh]acia|[Pp]ara|[Dd]e|[Jj]unto\\s+a|[Ss]eg[uú]n)\\s+)${NAME_TOKEN}\\b|\\b${NAME_TOKEN}\\s+(?:dijo|susurr[oó]|respondi[oó]|pregunt[oó]|grit[oó]|murmur[oó]|mir[oó]|sonri[oó]|camin[oó]|entr[oó]|sali[oó]|abraz[oó]|bes[oó]|tom[oó]|observ[oó]|pens[oó]|record[oó]|sab[ií]a|quer[ií]a|ten[ií]a|estaba)\\b`,
     'g',
   );
 
@@ -533,18 +567,18 @@ export function scanManuscriptForCharactersAndTree(params: {
         let m: RegExpExecArray | null;
         while ((m = patternCopula.exec(sentence)) !== null) {
           const [, rawSubj, rawRel, rawObj] = m;
-          const spec = KINSHIP_MAP[rawRel.toLowerCase()];
+          const spec = KINSHIP_MAP[normalizeRelKey(rawRel)];
           if (spec && isValidCandidateName(rawSubj) && isValidCandidateName(rawObj)) {
             addDetectedRelation(rawSubj, rawObj, spec, ch.number, snippet);
             lastMentionedInPara = cleanDetectedName(rawObj);
           }
         }
 
-        // 2. "Camila y su hermano Mateo"
+        // 2. "Camila y su hermano Mateo" / "Lucía y su mejor amiga Sofía"
         patternAndPossessive.lastIndex = 0;
         while ((m = patternAndPossessive.exec(sentence)) !== null) {
           const [, rawFirst, rawRel, rawSecond] = m;
-          const spec = KINSHIP_MAP[rawRel.toLowerCase()];
+          const spec = KINSHIP_MAP[normalizeRelKey(rawRel)];
           if (spec && isValidCandidateName(rawFirst) && isValidCandidateName(rawSecond)) {
             // Aquí rawSecond es el/la <RelWord> de rawFirst (ej. Mateo es hermano de Camila)
             addDetectedRelation(rawSecond, rawFirst, spec, ch.number, snippet);
@@ -552,11 +586,11 @@ export function scanManuscriptForCharactersAndTree(params: {
           }
         }
 
-        // 3. "Lucas y Mateo son hermanos"
+        // 3. "Lucas y Mateo son hermanos" / "Sofía y Elena son mejores amigas"
         patternPluralPair.lastIndex = 0;
         while ((m = patternPluralPair.exec(sentence)) !== null) {
           const [, rawA, rawB, rawPlural] = m;
-          const pluralSpec = PLURAL_KINSHIP_MAP[rawPlural.toLowerCase()];
+          const pluralSpec = PLURAL_KINSHIP_MAP[normalizeRelKey(rawPlural)];
           if (pluralSpec && isValidCandidateName(rawA) && isValidCandidateName(rawB)) {
             addDetectedRelation(
               rawA,
@@ -587,7 +621,7 @@ export function scanManuscriptForCharactersAndTree(params: {
         patternPossessiveStandalone.lastIndex = 0;
         while ((m = patternPossessiveStandalone.exec(sentence)) !== null) {
           const [, rawRel, rawTarget] = m;
-          const spec = KINSHIP_MAP[rawRel.toLowerCase()];
+          const spec = KINSHIP_MAP[normalizeRelKey(rawRel)];
           if (!spec || !isValidCandidateName(rawTarget)) continue;
 
           // Buscar antecedente más cercano en la misma oración (antes del "su ...") o en la oración previa del párrafo
