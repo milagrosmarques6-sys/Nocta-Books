@@ -76,6 +76,7 @@ import type {
   Novel,
   NovelCategory,
   PlatformConfig,
+  PrivateIdeaNote,
   ReadingBookmark,
   ReadingGoal,
   ReadingList,
@@ -3241,6 +3242,90 @@ export default function App() {
     [handleUpdateWritingProject, writingProject],
   );
 
+  const handleSendIdeaToNovel = useCallback(
+    (params: {
+      targetNovel: Novel;
+      idea: PrivateIdeaNote;
+      keepIdeaInNotebook: boolean;
+    }): string => {
+      const { targetNovel, idea, keepIdeaInNotebook } = params;
+      const num = targetNovel.chapters.length + 1;
+      const rawTitle = idea.title.trim();
+      const chTitle = rawTitle
+        ? /^cap[ií]tulo\s+\d+/i.test(rawTitle)
+          ? rawTitle
+          : `Capítulo ${num}: ${rawTitle}`
+        : `Capítulo ${num}: Borrador desde ideas`;
+      const newChapterId = `w_ch_${Date.now()}`;
+
+      const convertedChapters = [
+        ...targetNovel.chapters.map((ch, idx) => ({
+          id: ch.id || `w_ch_${Date.now()}_${idx}`,
+          number: idx + 1,
+          title: ch.title,
+          content: ch.paragraphs.join('\n\n'),
+          soundtrack: ch.soundtrack,
+          isPublished: true,
+          reads: ch.reads ?? 0,
+          likesCount: ch.likesCount ?? 0,
+          highlightsCount: ch.highlightsCount ?? 0,
+          quotesSharedCount: ch.quotesSharedCount ?? 0,
+          commentsCount: ch.comments?.length ?? 0,
+          updatedAt: ch.publishedAt || new Date().toLocaleString('es-ES'),
+        })),
+        {
+          id: newChapterId,
+          number: num,
+          title: chTitle,
+          content: idea.content,
+          isPublished: false,
+          reads: 0,
+          highlightsCount: 0,
+          commentsCount: 0,
+          updatedAt: new Date().toLocaleString('es-ES'),
+        },
+      ];
+
+      const nextIdeas = keepIdeaInNotebook
+        ? writingProject.privateIdeas ?? []
+        : (writingProject.privateIdeas ?? []).filter((item) => item.id !== idea.id);
+
+      handleUpdateWritingProject({
+        ...writingProject,
+        id: `proj_novel_${targetNovel.id}`,
+        title: targetNovel.title,
+        category: targetNovel.category,
+        synopsis: targetNovel.synopsis ?? '',
+        coverUrl: targetNovel.coverUrl,
+        tropes: targetNovel.tropes ?? [],
+        triggerWarnings: targetNovel.triggerWarnings ?? [],
+        coAuthorName: targetNovel.coAuthorName,
+        coAuthorEmail: targetNovel.coAuthorEmail,
+        sceneDivider: targetNovel.sceneDivider ?? 'luna',
+        chapters: convertedChapters,
+        privateIdeas: nextIdeas,
+        glossary: (targetNovel.glossary ?? []).map((g) => {
+          const cat: 'Linaje' | 'Lugar' | 'Magia / Regla' | 'Objeto' =
+            g.category === 'Linaje' ||
+            g.category === 'Lugar' ||
+            g.category === 'Magia / Regla' ||
+            g.category === 'Objeto'
+              ? g.category
+              : 'Lugar';
+          return {
+            id: g.id,
+            term: g.term,
+            category: cat,
+            description: g.definition,
+          };
+        }),
+      });
+
+      return newChapterId;
+    },
+    [handleUpdateWritingProject, writingProject],
+  );
+
   const handleAccountSuspended = (law: string, reason: string) => {
     markSuspendedLocal(user.email, reason, law);
     if (user.email) {
@@ -4752,6 +4837,7 @@ export default function App() {
             onUpdateNovelCover={handleUpdateNovelCover}
             onUpdateNovelSynopsis={handleUpdateNovelSynopsis}
             onReorderChapters={handleReorderChapters}
+            onSendIdeaToNovel={handleSendIdeaToNovel}
             onPublishChapter={handlePublishChapter}
             onUnpublishChapter={handleUnpublishChapter}
             onDeleteChapter={handleDeleteChapter}

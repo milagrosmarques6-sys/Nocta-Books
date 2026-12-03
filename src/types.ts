@@ -383,6 +383,22 @@ export interface ScheduledRelease {
   status: 'Programado' | 'Publicado';
 }
 
+export type PrivateIdeaTag =
+  | 'Idea de historia'
+  | 'Escena suelta'
+  | 'Diálogo'
+  | 'Giro de trama'
+  | 'Personaje';
+
+export interface PrivateIdeaNote {
+  id: string;
+  title: string;
+  tag: PrivateIdeaTag;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface WritingProject {
   id: string;
   title: string;
@@ -414,6 +430,7 @@ export interface WritingProject {
   glossary: GlossaryNote[];
   versions: VersionSnapshot[];
   betaInvites: BetaInvite[];
+  privateIdeas?: PrivateIdeaNote[];
 }
 
 export interface LiveRoom {

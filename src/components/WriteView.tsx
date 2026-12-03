@@ -19,6 +19,7 @@ import {
   History,
   ImagePlus,
   Layers,
+  Lightbulb,
   Loader2,
   Maximize2,
   Minimize2,
@@ -50,6 +51,7 @@ import type {
   GlossaryNote,
   Novel,
   NovelCategory,
+  PrivateIdeaNote,
   SceneCard,
   SceneDividerStyle,
   ScheduledRelease,
@@ -73,6 +75,7 @@ import {
 import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CoverEditorModal } from './CoverEditorModal';
 import { PaginatedChapterEditor } from './PaginatedChapterEditor';
+import { PrivateIdeasStudio } from './PrivateIdeasStudio';
 import { SpellcheckPanelModal } from './SpellcheckPanelModal';
 
 interface WriteViewProps {
@@ -132,12 +135,18 @@ interface WriteViewProps {
     chapterId: string;
     chapterTitle?: string;
   }) => void;
+  onSendIdeaToNovel?: (params: {
+    targetNovel: Novel;
+    idea: PrivateIdeaNote;
+    keepIdeaInNotebook: boolean;
+  }) => string;
   onScheduleRelease: (release: ScheduledRelease) => void;
   onAccountSuspended: (law: string, reason: string) => void;
 }
 
 type WriteSubTab =
   | 'editor'
+  | 'ideas'
   | 'detalles'
   | 'escaleta'
   | 'universo'
@@ -148,6 +157,7 @@ type WriteSubTab =
 
 const VALID_WRITE_SUB_TABS: ReadonlySet<WriteSubTab> = new Set<WriteSubTab>([
   'editor',
+  'ideas',
   'detalles',
   'escaleta',
   'universo',
@@ -233,6 +243,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
   onPublishChapter,
   onUnpublishChapter,
   onDeleteChapter,
+  onSendIdeaToNovel,
   onScheduleRelease,
   onAccountSuspended,
 }) => {
@@ -958,6 +969,11 @@ export const WriteView: React.FC<WriteViewProps> = ({
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {[
               { id: 'editor' as const, label: 'Editor', icon: Sparkles },
+              {
+                id: 'ideas' as const,
+                label: `💡 Borradores e Ideas${(project.privateIdeas?.length ?? 0) > 0 ? ` (${project.privateIdeas?.length})` : ''}`,
+                icon: Lightbulb,
+              },
               { id: 'detalles' as const, label: 'Datos, Sinopsis y Tropes', icon: Tag },
               { id: 'estreno' as const, label: 'Publicar / Estreno', icon: CalendarClock },
               { id: 'estadisticas' as const, label: 'Estadísticas', icon: BarChart3 },
@@ -977,7 +993,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
                       : 'border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/40'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  {tab.id !== 'ideas' && <Icon className="w-3.5 h-3.5" />}
                   <span>{tab.label}</span>
                 </button>
               );
@@ -1910,6 +1926,127 @@ export const WriteView: React.FC<WriteViewProps> = ({
             )}
           </section>
         </div>
+      )}
+
+      {subTab === 'ideas' && (
+        <PrivateIdeasStudio
+          ideas={project.privateIdeas ?? []}
+          currentProjectTitle={project.title}
+          myPublishedNovels={myPublishedNovels}
+          paperMode={paperMode}
+          onChangePaperMode={setPaperMode}
+          onUpdateIdeas={(nextIdeas) =>
+            onUpdateProject({
+              ...project,
+              privateIdeas: nextIdeas,
+            })
+          }
+          onConvertToChapter={({
+            idea,
+            targetType,
+            targetNovelId,
+            newStoryTitle,
+            keepIdeaInNotebook,
+          }) => {
+            const currentIdeas = project.privateIdeas ?? [];
+            const nextIdeas = keepIdeaInNotebook
+              ? currentIdeas
+              : currentIdeas.filter((item) => item.id !== idea.id);
+            const rawTitle = idea.title.trim();
+
+            if (targetType === 'published_novel' && targetNovelId && onSendIdeaToNovel) {
+              const targetNovel = myPublishedNovels.find((n) => n.id === targetNovelId);
+              if (targetNovel) {
+                const createdId = onSendIdeaToNovel({
+                  targetNovel,
+                  idea,
+                  keepIdeaInNotebook,
+                });
+                setActiveChapterId(createdId);
+                setSubTab('editor');
+                const okMsg = `Idea convertida en capítulo nuevo (borrador privado) dentro de «${targetNovel.title}».`;
+                setQuickPublishFeedback({ type: 'ok', text: okMsg });
+                window.setTimeout(() => {
+                  setQuickPublishFeedback((prev) => (prev?.text === okMsg ? null : prev));
+                }, 4500);
+                return;
+              }
+            }
+
+            if (targetType === 'new_story' && newStoryTitle?.trim()) {
+              const cleanStoryTitle = newStoryTitle.trim();
+              const chTitle = rawTitle
+                ? /^cap[ií]tulo\s+\d+/i.test(rawTitle)
+                  ? rawTitle
+                  : `Capítulo 1: ${rawTitle}`
+                : 'Capítulo 1: Nuevo borrador';
+              const newChId = `w_ch_${Date.now()}`;
+              onUpdateProject({
+                ...project,
+                id: `proj_${Date.now()}`,
+                title: cleanStoryTitle,
+                synopsis: '',
+                coverUrl: undefined,
+                tropes: [],
+                triggerWarnings: [],
+                coAuthorName: undefined,
+                coAuthorEmail: undefined,
+                chapters: [
+                  {
+                    id: newChId,
+                    number: 1,
+                    title: chTitle,
+                    content: idea.content,
+                    isPublished: false,
+                    reads: 0,
+                    highlightsCount: 0,
+                    commentsCount: 0,
+                    updatedAt: new Date().toLocaleString('es-ES'),
+                  },
+                ],
+                privateIdeas: nextIdeas,
+              });
+              setActiveChapterId(newChId);
+              setSubTab('editor');
+              const okMsg = `Nueva historia «${cleanStoryTitle}» iniciada con «${chTitle}».`;
+              setQuickPublishFeedback({ type: 'ok', text: okMsg });
+              window.setTimeout(() => {
+                setQuickPublishFeedback((prev) => (prev?.text === okMsg ? null : prev));
+              }, 4500);
+              return;
+            }
+
+            const num = project.chapters.length + 1;
+            const chTitle = rawTitle
+              ? /^cap[ií]tulo\s+\d+/i.test(rawTitle)
+                ? rawTitle
+                : `Capítulo ${num}: ${rawTitle}`
+              : `Capítulo ${num}: Borrador desde ideas`;
+            const newCh = {
+              id: `w_ch_${Date.now()}`,
+              number: num,
+              title: chTitle,
+              content: idea.content,
+              isPublished: false,
+              reads: 0,
+              highlightsCount: 0,
+              commentsCount: 0,
+              updatedAt: new Date().toLocaleString('es-ES'),
+            };
+            onUpdateProject({
+              ...project,
+              chapters: [...project.chapters, newCh],
+              privateIdeas: nextIdeas,
+            });
+            setActiveChapterId(newCh.id);
+            setSubTab('editor');
+            const okMsg = `«${chTitle}» se sumó como borrador privado a «${project.title}».`;
+            setQuickPublishFeedback({ type: 'ok', text: okMsg });
+            window.setTimeout(() => {
+              setQuickPublishFeedback((prev) => (prev?.text === okMsg ? null : prev));
+            }, 4500);
+          }}
+        />
       )}
 
       {subTab === 'escaleta' && (
