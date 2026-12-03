@@ -9,7 +9,7 @@ interface FaceCropModalProps {
 }
 
 const VIEWFINDER_SIZE = 224;
-const OUTPUT_SIZE = 200;
+const OUTPUT_SIZE = 150;
 
 export const FaceCropModal: React.FC<FaceCropModalProps> = ({
   characterName,
@@ -153,7 +153,7 @@ export const FaceCropModal: React.FC<FaceCropModalProps> = ({
       const drawY = (OUTPUT_SIZE - drawH) / 2 + safeOffsetY * scaleFactor;
 
       ctx.drawImage(img, drawX, drawY, drawW, drawH);
-      const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.75);
       onConfirmCrop(optimizedDataUrl);
     } catch {
       onConfirmCrop(imageSrc);

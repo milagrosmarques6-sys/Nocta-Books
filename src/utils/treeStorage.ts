@@ -9,14 +9,17 @@ export interface StoredTreeState {
 
 export function getTreeStorageKey(novelId: string): string {
   const safeId = (novelId || 'default').trim() || 'default';
+  return `noctabooks_arbol_${safeId}`;
+}
+
+function getLegacyTreeStorageKey(novelId: string): string {
+  const safeId = (novelId || 'default').trim() || 'default';
   return `arbol_${safeId}`;
 }
 
-export function loadSavedTreeState(novelId: string): StoredTreeState | null {
-  if (typeof window === 'undefined' || !novelId) return null;
+function parseStoredTreeJson(raw: string | null): StoredTreeState | null {
+  if (!raw) return null;
   try {
-    const raw = window.localStorage.getItem(getTreeStorageKey(novelId));
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredTreeState> | null;
     if (!parsed || typeof parsed !== 'object') return null;
     if (!Array.isArray(parsed.characters) || !Array.isArray(parsed.relations)) {
@@ -30,6 +33,30 @@ export function loadSavedTreeState(novelId: string): StoredTreeState | null {
         : [],
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : '',
     };
+  } catch {
+    return null;
+  }
+}
+
+export function loadSavedTreeState(novelId: string): StoredTreeState | null {
+  if (typeof window === 'undefined' || !novelId) return null;
+  try {
+    const primaryKey = getTreeStorageKey(novelId);
+    const primary = parseStoredTreeJson(window.localStorage.getItem(primaryKey));
+    if (primary) return primary;
+
+    const legacyKey = getLegacyTreeStorageKey(novelId);
+    const legacy = parseStoredTreeJson(window.localStorage.getItem(legacyKey));
+    if (legacy) {
+      try {
+        window.localStorage.setItem(primaryKey, JSON.stringify(legacy));
+        window.localStorage.removeItem(legacyKey);
+      } catch {
+        // Ignorar si no se puede migrar
+      }
+      return legacy;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -53,6 +80,10 @@ export function saveTreeStateToStorage(
       updatedAt: new Date().toISOString(),
     };
     window.localStorage.setItem(getTreeStorageKey(novelId), JSON.stringify(payload));
+    const legacyKey = getLegacyTreeStorageKey(novelId);
+    if (window.localStorage.getItem(legacyKey) !== null) {
+      window.localStorage.removeItem(legacyKey);
+    }
   } catch {
     // Ignorar error de cuota de almacenamiento
   }

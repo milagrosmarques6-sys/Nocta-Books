@@ -10,6 +10,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  Save,
   Sparkles,
   Trash2,
   Unlock,
@@ -36,6 +37,7 @@ import {
   normalizeCharNameKey,
   scanManuscriptForCharactersAndTree,
 } from '../utils/characterTreeDetector';
+import { saveTreeStateToStorage } from '../utils/treeStorage';
 import { FaceCropModal } from './FaceCropModal';
 
 interface WriterCharacterTreeTabProps {
@@ -103,6 +105,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     () => characters[0]?.id ?? '',
   );
   const [scanMessage, setScanMessage] = useState<string | null>(null);
+  const [layoutSavedFeedback, setLayoutSavedFeedback] = useState(false);
   const [showNewCharForm, setShowNewCharForm] = useState(false);
 
   // Nuevo personaje manual
@@ -243,6 +246,19 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     showTempMessage('Árbol genealógico ordenado automáticamente.');
   };
 
+  const handleSaveLayoutExplicit = () => {
+    saveTreeStateToStorage(novelId, {
+      characters,
+      relations,
+      ignoredNames,
+    });
+    onChangeCharactersAndRelations(characters, relations);
+    setLayoutSavedFeedback(true);
+    window.setTimeout(() => {
+      setLayoutSavedFeedback(false);
+    }, 4500);
+  };
+
   const handleCreateCharacter = (e: React.FormEvent) => {
     e.preventDefault();
     const cleanName = newName.trim();
@@ -270,7 +286,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
       },
     };
 
-    const nextChars = autoArrangeTreePositions([...characters, newChar], relations);
+    const nextChars = [...characters, newChar];
     onChangeCharactersAndRelations(nextChars, relations);
     setSelectedCharId(newChar.id);
     setNewName('');
@@ -299,9 +315,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
       label: cleanLabel,
     };
     const nextRels = [...relations, newRel];
-    const nextChars =
-      relType === 'Padres' ? autoArrangeTreePositions(characters, nextRels) : characters;
-    onChangeCharactersAndRelations(nextChars, nextRels);
+    onChangeCharactersAndRelations(characters, nextRels);
     showTempMessage(`Vínculo «${cleanLabel}» conectado en el árbol.`);
   };
 
@@ -366,11 +380,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
       showTempMessage(`Vínculo «${cleanLabel}» conectado en el árbol ✓`);
     }
 
-    const nextChars =
-      relationModal.type === 'Padres'
-        ? autoArrangeTreePositions(characters, nextRels)
-        : characters;
-    onChangeCharactersAndRelations(nextChars, nextRels);
+    onChangeCharactersAndRelations(characters, nextRels);
     setRelationModal(null);
   };
 
@@ -829,12 +839,31 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
           <div className="xl:col-span-7 space-y-4">
             <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                <span className="text-[11px] font-medium text-[#D4AF37]">
-                  Mapa visual del Árbol · Tocá o arrastrá un rostro para acomodarlo
-                </span>
-                <span className="text-[11px] text-[#C9BFAF]">
-                  Tocá cualquier línea dorada para editar o corregir el vínculo
-                </span>
+                <div className="space-y-0.5">
+                  <span className="block text-[11px] font-medium text-[#D4AF37]">
+                    Mapa visual del Árbol · Arrastrá cada rostro para acomodarlo donde quieras
+                  </span>
+                  <span className="block text-[11px] text-[#C9BFAF]">
+                    Tocá cualquier línea dorada para editar el vínculo · Se guarda al soltar
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {layoutSavedFeedback && (
+                    <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
+                      ✓ Posiciones y fotos guardadas
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSaveLayoutExplicit}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#0B090A] px-2.5 py-1.5 text-[11px] font-semibold text-[#D4AF37] hover:bg-[#5C1624] hover:text-[#FAF3E0] transition-colors"
+                    title="Confirmar y guardar todas las posiciones (x, y) y fotos del árbol"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Guardar acomodo</span>
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] relative overflow-x-auto">

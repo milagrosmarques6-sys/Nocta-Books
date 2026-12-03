@@ -42,6 +42,7 @@ import {
   handleImgFallback,
   resolveSafePortraitUrl,
 } from '../utils/fallbackImages';
+import { loadSavedTreeState } from '../utils/treeStorage';
 
 interface CharacterSaveResult {
   ok: boolean;
@@ -264,30 +265,29 @@ async function readPortraitFileAsDataUrl(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  if (rawDataUrl.length <= 220_000) return rawDataUrl;
-
   return new Promise<string>((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxDim = 640;
-      let width = img.naturalWidth || maxDim;
-      let height = img.naturalHeight || maxDim;
-      if (width > maxDim || height > maxDim) {
-        const scale = Math.min(maxDim / width, maxDim / height);
-        width = Math.max(1, Math.round(width * scale));
-        height = Math.max(1, Math.round(height * scale));
-      }
+      const targetSize = 150;
+      const srcW = img.naturalWidth || targetSize;
+      const srcH = img.naturalHeight || targetSize;
+      const side = Math.min(srcW, srcH);
+      const sx = Math.max(0, (srcW - side) / 2);
+      const sy = Math.max(0, (srcH - side) / 4);
+
       const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
+      canvas.width = targetSize;
+      canvas.height = targetSize;
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         resolve(rawDataUrl);
         return;
       }
-      ctx.drawImage(img, 0, 0, width, height);
+      ctx.fillStyle = '#0B090A';
+      ctx.fillRect(0, 0, targetSize, targetSize);
+      ctx.drawImage(img, sx, sy, side, side, 0, 0, targetSize, targetSize);
       try {
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', 0.75));
       } catch {
         resolve(rawDataUrl);
       }
@@ -298,25 +298,23 @@ async function readPortraitFileAsDataUrl(file: File): Promise<string> {
 }
 
 function captureVideoFrameAsDataUrl(videoEl: HTMLVideoElement): string | null {
-  const vw = videoEl.videoWidth || 640;
-  const vh = videoEl.videoHeight || 640;
+  const vw = videoEl.videoWidth || 150;
+  const vh = videoEl.videoHeight || 150;
   if (vw <= 0 || vh <= 0) return null;
-  const maxDim = 640;
-  let width = vw;
-  let height = vh;
-  if (width > maxDim || height > maxDim) {
-    const scale = Math.min(maxDim / width, maxDim / height);
-    width = Math.max(1, Math.round(width * scale));
-    height = Math.max(1, Math.round(height * scale));
-  }
+  const targetSize = 150;
+  const side = Math.min(vw, vh);
+  const sx = Math.max(0, (vw - side) / 2);
+  const sy = Math.max(0, (vh - side) / 4);
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = targetSize;
+  canvas.height = targetSize;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  ctx.drawImage(videoEl, 0, 0, width, height);
+  ctx.fillStyle = '#0B090A';
+  ctx.fillRect(0, 0, targetSize, targetSize);
+  ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, targetSize, targetSize);
   try {
-    return canvas.toDataURL('image/jpeg', 0.82);
+    return canvas.toDataURL('image/jpeg', 0.75);
   } catch {
     return null;
   }
@@ -330,8 +328,12 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   onAddRelation,
   onUpdateCharacterPortraits,
 }) => {
+  const savedTree = loadSavedTreeState(novel.id);
+  const displayCharacters = savedTree ? savedTree.characters : novel.characters;
+  const displayRelations = savedTree ? savedTree.relations : novel.relations;
+
   const [studioTab, setStudioTab] = useState<'tree' | 'creator'>('tree');
-  const [selectedCharId, setSelectedCharId] = useState<string>(novel.characters[0]?.id ?? '');
+  const [selectedCharId, setSelectedCharId] = useState<string>(displayCharacters[0]?.id ?? '');
   const [portraitView, setPortraitView] = useState<'frontal' | 'perfil'>('frontal');
   const [zoomLevel, setZoomLevel] = useState(1);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<string[]>([]);
@@ -359,8 +361,8 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   const [cameraOpening, setCameraOpening] = useState(false);
 
   // Relation builder in tree
-  const [relFrom, setRelFrom] = useState(novel.characters[0]?.id ?? '');
-  const [relTo, setRelTo] = useState(novel.characters[1]?.id ?? '');
+  const [relFrom, setRelFrom] = useState(displayCharacters[0]?.id ?? '');
+  const [relTo, setRelTo] = useState(displayCharacters[1]?.id ?? '');
   const [relType, setRelType] = useState<RelationType>('Aliados');
   const [relLabel, setRelLabel] = useState('');
 
@@ -442,7 +444,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     stopCameraStream();
   }, [studioTab]);
 
-  const selectedChar = novel.characters.find((c) => c.id === selectedCharId) ?? novel.characters[0];
+  const selectedChar = displayCharacters.find((c) => c.id === selectedCharId) ?? displayCharacters[0];
 
   const STRICT_GENDER_EN: Record<string, string> = {
     Mujer: 'woman, female',
@@ -885,7 +887,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
     setSavingNewChar(true);
     setGenError(null);
     try {
-      const idx = novel.characters.length;
+      const idx = displayCharacters.length;
       const useCustomMedia = previewMode === 'ai' && (generatedFrontal || generatedPerfil);
       const [bakedFrontal, bakedPerfil] = await Promise.all([
         bakePhotorealisticPortraitDataUrl(
@@ -940,10 +942,10 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
           y: 120 + Math.floor(idx / 3) * 190,
         },
       };
-      const defaultRel: CharacterRelation | undefined = novel.characters[0]
+      const defaultRel: CharacterRelation | undefined = displayCharacters[0]
         ? {
             id: `rel_${Date.now()}`,
-            fromId: novel.characters[0].id,
+            fromId: displayCharacters[0].id,
             toId: newChar.id,
             type: 'Aliados',
             label: 'Vínculo en la trama',
@@ -1048,7 +1050,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                 </div>
 
                 <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] relative overflow-x-auto">
-                  <svg viewBox="0 0 800 430" className="w-full min-w-[600px] h-[390px]">
+                  <svg viewBox="0 0 800 450" className="w-full min-w-[600px] h-[400px]">
                     <defs>
                       <radialGradient id="nodeGlow" cx="50%" cy="50%" r="50%">
                         <stop offset="0%" stopColor="#5C1624" stopOpacity="0.6" />
@@ -1057,12 +1059,13 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     </defs>
 
                     {/* Relationship Lines */}
-                    {novel.relations.map((rel) => {
-                      const from = novel.characters.find((c) => c.id === rel.fromId);
-                      const to = novel.characters.find((c) => c.id === rel.toId);
+                    {displayRelations.map((rel, idx) => {
+                      const from = displayCharacters.find((c) => c.id === rel.fromId);
+                      const to = displayCharacters.find((c) => c.id === rel.toId);
                       if (!from || !to) return null;
                       const mx = (from.position.x + to.position.x) / 2;
-                      const my = (from.position.y + to.position.y) / 2 - 22;
+                      const curveLift = idx % 2 === 0 ? -24 : 20;
+                      const my = (from.position.y + to.position.y) / 2 + curveLift;
                       const color = RELATION_COLORS[rel.type];
                       const badgeText = (rel.label || rel.type).slice(0, 20);
                       const badgeW = Math.max(72, badgeText.length * 6.5 + 16);
@@ -1101,7 +1104,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     })}
 
                     {/* Character Nodes */}
-                    {novel.characters.map((char) => {
+                    {displayCharacters.map((char) => {
                       const isSel = selectedChar?.id === char.id;
                       return (
                         <g
@@ -1135,7 +1138,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             y={char.position.y - 34}
                             width="68"
                             height="68"
-                            preserveAspectRatio="xMidYMin slice"
+                            preserveAspectRatio="xMidYMid slice"
                             clipPath={`url(#clip-${char.id})`}
                           />
                           <rect
@@ -1164,7 +1167,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                 </div>
 
                 {/* Add Relationship Connector */}
-                {novel.characters.length >= 2 && (
+                {displayCharacters.length >= 2 && (
                   <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-4">
                     <p className="text-xs font-medium text-[#D4AF37] mb-2.5">
                       Conectar relación en el árbol
@@ -1175,7 +1178,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                         onChange={(e) => setRelFrom(e.target.value)}
                         className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
                       >
-                        {novel.characters.map((c) => (
+                        {displayCharacters.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.name}
                           </option>
@@ -1197,7 +1200,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                         onChange={(e) => setRelTo(e.target.value)}
                         className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
                       >
-                        {novel.characters.map((c) => (
+                        {displayCharacters.map((c) => (
                           <option key={c.id} value={c.id}>
                             {c.name}
                           </option>
