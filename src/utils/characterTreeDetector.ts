@@ -124,36 +124,57 @@ const PLURAL_KINSHIP_MAP: Record<string, { type: RelationType; label: string }> 
   amigas: { type: 'Aliados', label: 'Amigas' },
 };
 
-const SPANISH_STOP_WORDS = new Set([
-  'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'lo', 'al', 'del',
-  'de', 'en', 'por', 'para', 'con', 'sin', 'sobre', 'bajo', 'entre', 'hacia',
-  'hasta', 'desde', 'durante', 'mediante', 'tras', 'ante', 'contra', 'segun', 'según',
-  'y', 'o', 'u', 'e', 'ni', 'pero', 'mas', 'sino', 'aunque', 'porque', 'pues',
-  'como', 'cuando', 'mientras', 'donde', 'si', 'sí', 'no', 'nunca', 'jamas', 'jamás',
-  'siempre', 'todo', 'toda', 'todos', 'todas', 'nada', 'algo', 'alguien', 'nadie',
-  'ninguno', 'ninguna', 'alguno', 'alguna', 'otro', 'otra', 'otros', 'otras',
-  'este', 'esta', 'estos', 'estas', 'ese', 'esa', 'esos', 'esas', 'aquel', 'aquella',
-  'yo', 'tu', 'tú', 'vos', 'usted', 'ustedes', 'el', 'él', 'ella', 'ellos', 'ellas',
-  'nosotros', 'nosotras', 'mi', 'mis', 'su', 'sus', 'tu', 'tus', 'nuestro', 'nuestra',
-  'que', 'qué', 'quien', 'quién', 'quienes', 'cual', 'cuál', 'cuanto', 'cuánto',
-  'capítulo', 'capitulo', 'página', 'pagina', 'parte', 'prologo', 'prólogo', 'epilogo', 'epílogo',
-  'noctabooks', 'dios', 'señor', 'senor', 'señora', 'senora', 'don', 'doña', 'dona',
-  'doctor', 'doctora', 'capitan', 'capitán', 'rey', 'reina', 'principe', 'príncipe', 'princesa',
-  'entonces', 'despues', 'después', 'luego', 'ahora', 'antes', 'ayer', 'hoy', 'mañana', 'manana',
-  'noche', 'dia', 'día', 'tarde', 'madrugada', 'alba', 'tiempo', 'momento', 'instante',
-  'aqui', 'aquí', 'alli', 'allí', 'alla', 'allá', 'cerca', 'lejos', 'dentro', 'fuera',
-  'quizas', 'quizás', 'tal', 'vez', 'acaso', 'apenas', 'casi', 'solo', 'sólo', 'solamente',
-  'bueno', 'buenos', 'buenas', 'hola', 'adios', 'adiós', 'gracias', 'perdon', 'perdón',
-  'claro', 'vale', 'bien', 'mal', 'muy', 'mas', 'más', 'menos', 'tan', 'tanto', 'tanta',
-  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
-  'septiembre', 'octubre', 'noviembre', 'diciembre',
-  'lunes', 'martes', 'miercoles', 'miércoles', 'jueves', 'viernes', 'sabado', 'sábado', 'domingo',
-  'sin', 'embargo', 'ademas', 'además', 'aun', 'aún', 'todavia', 'todavía', 'tampoco',
-  'cada', 'ambos', 'ambas', 'cualquier', 'cualquiera', 'mismo', 'misma',
-  'sus', 'casa', 'ciudad', 'reino', 'palacio', 'bosque', 'castillo', 'puerta', 'ventana',
-  'sangre', 'sombras', 'luz', 'luna', 'sol', 'fuego', 'mar', 'cielo', 'invierno', 'verano',
-  'verdad', 'mentira', 'silencio', 'miedo', 'dolor', 'amor', 'odio', 'destino', 'alma',
-]);
+const SPANISH_STOP_WORDS = new Set(
+  [
+    'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas', 'lo', 'al', 'del',
+    'de', 'en', 'por', 'para', 'con', 'sin', 'sobre', 'bajo', 'entre', 'hacia',
+    'hasta', 'desde', 'durante', 'mediante', 'tras', 'ante', 'contra', 'segun',
+    'y', 'o', 'u', 'e', 'ni', 'pero', 'mas', 'sino', 'aunque', 'porque', 'pues',
+    'como', 'cuando', 'mientras', 'donde', 'si', 'no', 'nunca', 'jamas',
+    'siempre', 'todo', 'toda', 'todos', 'todas', 'nada', 'algo', 'alguien', 'nadie',
+    'ninguno', 'ninguna', 'alguno', 'alguna', 'otro', 'otra', 'otros', 'otras',
+    'este', 'esta', 'estos', 'estas', 'ese', 'esa', 'esos', 'esas', 'aquel', 'aquella',
+    'aquellos', 'aquellas', 'esto', 'eso', 'aquello',
+    'yo', 'tu', 'vos', 'usted', 'ustedes', 'ella', 'ellos', 'ellas',
+    'nosotros', 'nosotras', 'vosotros', 'vosotras', 'mi', 'mis', 'su', 'sus', 'tus',
+    'nuestro', 'nuestra', 'nuestros', 'nuestras',
+    'que', 'quien', 'quienes', 'cual', 'cuales', 'cuanto', 'cuanta', 'cuantos', 'cuantas',
+    'capitulo', 'pagina', 'parte', 'escena', 'prologo', 'epilogo', 'fin',
+    'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez',
+    'primero', 'primera', 'segundo', 'segunda', 'tercero', 'tercera', 'ultimo', 'ultima',
+    'noctabooks', 'dios', 'senor', 'senora', 'senorita', 'don', 'dona',
+    'doctor', 'doctora', 'capitan', 'rey', 'reina', 'principe', 'princesa',
+    'entonces', 'despues', 'luego', 'ahora', 'antes', 'ayer', 'hoy', 'manana',
+    'noche', 'dia', 'dias', 'tarde', 'madrugada', 'alba', 'tiempo', 'momento', 'instante',
+    'aqui', 'alli', 'alla', 'cerca', 'lejos', 'dentro', 'fuera', 'arriba', 'abajo',
+    'quizas', 'quiza', 'tal', 'vez', 'acaso', 'apenas', 'casi', 'solo', 'solamente',
+    'incluso', 'tambien', 'ademas', 'embargo', 'todavia', 'aun', 'tampoco', 'ya',
+    'bueno', 'buenos', 'buenas', 'hola', 'adios', 'gracias', 'perdon', 'disculpa',
+    'claro', 'vale', 'bien', 'mal', 'muy', 'menos', 'tan', 'tanto', 'tanta',
+    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto',
+    'septiembre', 'octubre', 'noviembre', 'diciembre',
+    'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo',
+    'cada', 'ambos', 'ambas', 'cualquier', 'cualquiera', 'mismo', 'misma', 'asi', 'ahi',
+    'casa', 'ciudad', 'reino', 'palacio', 'bosque', 'castillo', 'puerta', 'ventana',
+    'sangre', 'sombras', 'luz', 'luna', 'sol', 'fuego', 'mar', 'cielo', 'invierno', 'verano',
+    'verdad', 'mentira', 'silencio', 'miedo', 'dolor', 'amor', 'odio', 'destino', 'alma',
+    // Verbos frecuentes al iniciar oraciones o diálogos
+    'hay', 'era', 'eran', 'fue', 'fueron', 'es', 'son', 'sea', 'sido',
+    'esta', 'estan', 'estaba', 'estaban', 'estuvo', 'habia', 'habian', 'hubo',
+    'tiene', 'tienen', 'tenia', 'tenian', 'tuvo', 'hizo', 'hace', 'hacen', 'hacia',
+    'dijo', 'dice', 'dicen', 'decia', 'miro', 'mira', 'miraba', 'penso', 'piensa',
+    'sintio', 'siente', 'sentia', 'volvio', 'vuelve', 'llego', 'llega', 'salio', 'sale',
+    'entro', 'entra', 'abrio', 'abre', 'cerro', 'cierra', 'tomo', 'toma', 'dejo', 'deja',
+    'empezo', 'siguio', 'sabia', 'sabe', 'queria', 'quiere', 'podia', 'puede', 'pudo',
+    'debia', 'debe', 'parecia', 'parece', 'vino', 'viene', 'dio', 'vio', 'oyo', 'espera',
+    'oye', 'ven', 'dime', 'vamos', 'basta', 'llevaba', 'lleva', 'necesito', 'necesita',
+  ].map((w) =>
+    w
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase(),
+  ),
+);
 
 const FEMALE_EXACT_NAMES = new Set([
   'camila', 'elena', 'valeria', 'sofia', 'lucia', 'ana', 'maria', 'laura', 'paula', 'carmen',
@@ -541,7 +562,7 @@ export function scanManuscriptForCharactersAndTree(params: {
   );
 
   const patternDialogueOrAction = new RegExp(
-    `(?:—\\s*|\\b(?:[Aa]|[Cc]on|[Hh]acia|[Pp]ara|[Dd]e|[Jj]unto\\s+a|[Ss]eg[uú]n)\\s+)${NAME_TOKEN}\\b|\\b${NAME_TOKEN}\\s+(?:dijo|susurr[oó]|respondi[oó]|pregunt[oó]|grit[oó]|murmur[oó]|mir[oó]|sonri[oó]|camin[oó]|entr[oó]|sali[oó]|abraz[oó]|bes[oó]|tom[oó]|observ[oó]|pens[oó]|record[oó]|sab[ií]a|quer[ií]a|ten[ií]a|estaba)\\b`,
+    `(?:—\\s*(?:dijo|susurr[oó]|respondi[oó]|pregunt[oó]|grit[oó]|murmur[oó])|\\b(?:a|con|hacia|para|junto\\s+a|seg[uú]n))\\s+${NAME_TOKEN}\\b|\\b${NAME_TOKEN}\\s+(?:dijo|susurr[oó]|respondi[oó]|pregunt[oó]|grit[oó]|murmur[oó]|mir[oó]|sonri[oó]|camin[oó]|entr[oó]|sali[oó]|abraz[oó]|bes[oó]|tom[oó]|observ[oó]|pens[oó]|record[oó]|sab[ií]a|quer[ií]a|ten[ií]a|estaba)\\b`,
     'g',
   );
 

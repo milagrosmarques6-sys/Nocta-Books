@@ -148,6 +148,10 @@ import {
   normalizeAppTheme,
   saveAppTheme,
 } from './utils/appTheme';
+import {
+  loadSavedTreeState,
+  saveTreeStateToStorage,
+} from './utils/treeStorage';
 
 const DEFAULT_CREATOR_EMAIL = 'noctabooks160@gmail.com';
 const PRIMARY_CREATOR_EMAILS = new Set([
@@ -275,22 +279,42 @@ function readSavedActiveNav(): NavSection {
   }
 }
 
+function hydrateNovelSavedTree(n: Novel): Novel {
+  const savedTree = loadSavedTreeState(n.id);
+  if (!savedTree) return n;
+  return {
+    ...n,
+    characters: savedTree.characters.map((ch) => ({
+      ...ch,
+      portraitUrl: resolveSafePortraitUrl(ch.portraitUrl, ch.attributes, 'frontal'),
+      profilePortraitUrl: ch.profilePortraitUrl
+        ? resolveSafePortraitUrl(ch.profilePortraitUrl, ch.attributes, 'perfil')
+        : ch.profilePortraitUrl,
+    })),
+    relations: savedTree.relations,
+  };
+}
+
 function readInitialNovels(): Novel[] {
   if (typeof window === 'undefined') return INITIAL_NOVELS;
   try {
     const raw = window.localStorage.getItem(NOVELS_CACHE_KEY);
-    if (!raw) return INITIAL_NOVELS;
+    if (!raw) return INITIAL_NOVELS.map(hydrateNovelSavedTree);
     const parsed = JSON.parse(raw) as Novel[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return INITIAL_NOVELS;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return INITIAL_NOVELS.map(hydrateNovelSavedTree);
+    }
     const merged = [...parsed];
     INITIAL_NOVELS.forEach((local) => {
       if (!merged.some((m) => m && m.id === local.id)) {
         merged.push(local);
       }
     });
-    return merged.filter((n): n is Novel => Boolean(n && n.id && Array.isArray(n.chapters)));
+    return merged
+      .filter((n): n is Novel => Boolean(n && n.id && Array.isArray(n.chapters)))
+      .map(hydrateNovelSavedTree);
   } catch {
-    return INITIAL_NOVELS;
+    return INITIAL_NOVELS.map(hydrateNovelSavedTree);
   }
 }
 
@@ -310,7 +334,7 @@ function readInitialReaderTarget(
     const matched =
       availableNovels.find((n) => n.id === parsed.novelId) ??
       (parsed.novelSnapshot && parsed.novelSnapshot.id === parsed.novelId
-        ? parsed.novelSnapshot
+        ? hydrateNovelSavedTree(parsed.novelSnapshot)
         : null);
     if (!matched || !Array.isArray(matched.chapters) || matched.chapters.length === 0) {
       return null;
@@ -653,12 +677,13 @@ export default function App() {
         if (empty && !launchCleanedRef.current && !seededInitialNovelsRef.current) {
           seededInitialNovelsRef.current = true;
           seededPublicDomainRef.current = true;
-          INITIAL_NOVELS.forEach((n) => {
+          const hydratedInitial = INITIAL_NOVELS.map(hydrateNovelSavedTree);
+          hydratedInitial.forEach((n) => {
             saveDocToFirestore(COLLECTIONS.NOVELS, n.id, n as unknown as Record<string, unknown>).catch(
               () => {},
             );
           });
-          setNovels(INITIAL_NOVELS);
+          setNovels(hydratedInitial);
           return;
         }
 
@@ -720,18 +745,21 @@ export default function App() {
                (local.chapters?.length ?? 0) >= (n.chapters?.length ?? 0))
             );
             const chapters = useLocalChapters && local ? local.chapters : (n.chapters ?? []);
+            const savedTree = loadSavedTreeState(n.id);
+            const sourceChars = savedTree ? savedTree.characters : (n.characters ?? []);
+            const sourceRels = savedTree ? savedTree.relations : (n.relations ?? []);
 
             return {
               ...n,
               coverUrl: resolveSafeCoverUrl(n.coverUrl, n.title, n.authorName, n.category),
-              characters: (n.characters ?? []).map((ch) => ({
+              characters: sourceChars.map((ch) => ({
                 ...ch,
                 portraitUrl: resolveSafePortraitUrl(ch.portraitUrl, ch.attributes, 'frontal'),
                 profilePortraitUrl: ch.profilePortraitUrl
                   ? resolveSafePortraitUrl(ch.profilePortraitUrl, ch.attributes, 'perfil')
                   : ch.profilePortraitUrl,
               })),
-              relations: n.relations ?? [],
+              relations: sourceRels,
               chapters,
             };
           })
@@ -2415,6 +2443,10 @@ export default function App() {
       characters: [...targetNovel.characters, char],
       relations: relation ? [...targetNovel.relations, relation] : targetNovel.relations,
     };
+    saveTreeStateToStorage(novelId, {
+      characters: updatedNovel.characters,
+      relations: updatedNovel.relations,
+    });
     setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
     setReaderTarget((prev) =>
       prev && prev.novel.id === novelId ? { ...prev, novel: updatedNovel } : prev,
@@ -2452,6 +2484,10 @@ export default function App() {
         if (n.id !== novelId) return n;
         const updatedNovel: Novel = { ...n, relations: [...n.relations, rel] };
         syncedNovel = updatedNovel;
+        saveTreeStateToStorage(novelId, {
+          characters: updatedNovel.characters,
+          relations: updatedNovel.relations,
+        });
         saveDocToFirestore(
           COLLECTIONS.NOVELS,
           novelId,
@@ -2500,6 +2536,10 @@ export default function App() {
           : c,
       ),
     };
+    saveTreeStateToStorage(novelId, {
+      characters: updatedNovel.characters,
+      relations: updatedNovel.relations,
+    });
     setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
     setReaderTarget((prev) =>
       prev && prev.novel.id === novelId ? { ...prev, novel: updatedNovel } : prev,
@@ -2614,6 +2654,18 @@ export default function App() {
                 },
               ];
 
+        const existingSavedTree = loadSavedTreeState(existing.id);
+        const resolvedChars = existingSavedTree
+          ? existingSavedTree.characters
+          : Array.isArray(writingProject.characters)
+            ? writingProject.characters
+            : existing.characters;
+        const resolvedRels = existingSavedTree
+          ? existingSavedTree.relations
+          : Array.isArray(writingProject.relations)
+            ? writingProject.relations
+            : existing.relations;
+
         const updatedNovel: Novel = {
           ...existing,
           category,
@@ -2628,16 +2680,14 @@ export default function App() {
           coAuthorEmail: extras?.coAuthorEmail ?? existing.coAuthorEmail,
           synopsis: cleanSynopsis || existing.synopsis,
           coverUrl: extras?.coverUrl || writingProject.coverUrl || existing.coverUrl,
-          characters:
-            (writingProject.characters?.length ?? 0) > 0
-              ? writingProject.characters!
-              : existing.characters,
-          relations:
-            (writingProject.relations?.length ?? 0) > 0
-              ? writingProject.relations!
-              : existing.relations,
+          characters: resolvedChars,
+          relations: resolvedRels,
           chapters: nextChapters,
         };
+        saveTreeStateToStorage(updatedNovel.id, {
+          characters: updatedNovel.characters,
+          relations: updatedNovel.relations,
+        });
         saveDocToFirestore(
           COLLECTIONS.NOVELS,
           updatedNovel.id,
@@ -2645,8 +2695,20 @@ export default function App() {
         ).catch(() => {});
         nextNovels = prev.map((n) => (n.id === existing.id ? updatedNovel : n));
       } else {
+        const createdNovelId = `novel_${Date.now()}`;
+        const draftSavedTree = loadSavedTreeState(writingProject.id);
+        const initialChars = (
+          draftSavedTree ? draftSavedTree.characters : (writingProject.characters ?? [])
+        ).map((c) => ({
+          ...c,
+          novelId: createdNovelId,
+        }));
+        const initialRels = draftSavedTree
+          ? draftSavedTree.relations
+          : (writingProject.relations ?? []);
+
         const createdNovel: Novel = {
-          id: `novel_${Date.now()}`,
+          id: createdNovelId,
           title: cleanNovelTitle,
           authorId: user.id,
           authorName: user.name,
@@ -2688,10 +2750,8 @@ export default function App() {
               comments: [],
             },
           ],
-          characters: (writingProject.characters ?? []).map((c) => ({
-            ...c,
-          })),
-          relations: writingProject.relations ?? [],
+          characters: initialChars,
+          relations: initialRels,
           glossary: writingProject.glossary.map((g) => ({
             id: g.id,
             term: g.term,
@@ -2699,6 +2759,11 @@ export default function App() {
             definition: g.description,
           })),
         };
+        saveTreeStateToStorage(createdNovel.id, {
+          characters: createdNovel.characters,
+          relations: createdNovel.relations,
+          ignoredNames: draftSavedTree?.ignoredNames,
+        });
         saveDocToFirestore(
           COLLECTIONS.NOVELS,
           createdNovel.id,
@@ -3261,6 +3326,7 @@ export default function App() {
         updatedAt: ch.publishedAt || new Date().toLocaleString('es-ES'),
       }));
 
+      const savedTree = loadSavedTreeState(novel.id);
       handleUpdateWritingProject({
         ...writingProject,
         id: `proj_novel_${novel.id}`,
@@ -3274,8 +3340,8 @@ export default function App() {
         coAuthorEmail: novel.coAuthorEmail,
         sceneDivider: novel.sceneDivider ?? 'luna',
         chapters: convertedChapters,
-        characters: novel.characters ?? [],
-        relations: novel.relations ?? [],
+        characters: savedTree ? savedTree.characters : (novel.characters ?? []),
+        relations: savedTree ? savedTree.relations : (novel.relations ?? []),
         glossary: (novel.glossary ?? []).map((g) => {
           const cat: 'Linaje' | 'Lugar' | 'Magia / Regla' | 'Objeto' =
             g.category === 'Linaje' ||
@@ -3345,6 +3411,7 @@ export default function App() {
         ? writingProject.privateIdeas ?? []
         : (writingProject.privateIdeas ?? []).filter((item) => item.id !== idea.id);
 
+      const savedTargetTree = loadSavedTreeState(targetNovel.id);
       handleUpdateWritingProject({
         ...writingProject,
         id: `proj_novel_${targetNovel.id}`,
@@ -3358,8 +3425,8 @@ export default function App() {
         coAuthorEmail: targetNovel.coAuthorEmail,
         sceneDivider: targetNovel.sceneDivider ?? 'luna',
         chapters: convertedChapters,
-        characters: targetNovel.characters ?? [],
-        relations: targetNovel.relations ?? [],
+        characters: savedTargetTree ? savedTargetTree.characters : (targetNovel.characters ?? []),
+        relations: savedTargetTree ? savedTargetTree.relations : (targetNovel.relations ?? []),
         privateIdeas: nextIdeas,
         glossary: (targetNovel.glossary ?? []).map((g) => {
           const cat: 'Linaje' | 'Lugar' | 'Magia / Regla' | 'Objeto' =
@@ -3414,6 +3481,10 @@ export default function App() {
             characters: syncedChars,
             relations: params.relations,
           };
+          saveTreeStateToStorage(updated.id, {
+            characters: updated.characters,
+            relations: updated.relations,
+          });
           saveDocToFirestore(
             COLLECTIONS.NOVELS,
             updated.id,

@@ -65,7 +65,10 @@ import { parseManuscriptFile } from '../utils/fileParser';
 import { moderateManuscriptLocally } from '../utils/publishModeration';
 import { resolveSafeCoverUrl } from '../utils/fallbackImages';
 import { countProseWords } from '../utils/chapterPagination';
-import { scanManuscriptForCharactersAndTree } from '../utils/characterTreeDetector';
+import {
+  loadSavedTreeState,
+  saveTreeStateToStorage,
+} from '../utils/treeStorage';
 import {
   computeNovelStatsSummary,
   computeWritingProjectStatsSummary,
@@ -323,11 +326,6 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [dragOverChapterIdx, setDragOverChapterIdx] = useState<number | null>(null);
   const [reorderFeedback, setReorderFeedback] = useState<string | null>(null);
   const [synopsisSavedMsg, setSynopsisSavedMsg] = useState<string | null>(null);
-  const [dismissedCharNames, setDismissedCharNames] = useState<string[]>([]);
-
-  useEffect(() => {
-    setDismissedCharNames([]);
-  }, [project.id]);
 
   useEffect(() => {
     if (project.chapters.length > 0 && !project.chapters.some((c) => c.id === activeChapterId)) {
@@ -358,26 +356,54 @@ export const WriteView: React.FC<WriteViewProps> = ({
     return myPublishedNovels.find((n) => n.title.trim().toLowerCase() === cleanTitle);
   }, [myPublishedNovels, project.title]);
 
-  const projectCharacters = useMemo(
-    () =>
-      (project.characters?.length ?? 0) > 0
-        ? project.characters!
-        : (matchedPublishedNovel?.characters ?? []),
-    [matchedPublishedNovel?.characters, project.characters],
-  );
+  const treeNovelId = matchedPublishedNovel?.id ?? project.id;
 
-  const projectRelations = useMemo(
-    () =>
-      (project.relations?.length ?? 0) > 0
-        ? project.relations!
-        : (matchedPublishedNovel?.relations ?? []),
-    [matchedPublishedNovel?.relations, project.relations],
-  );
+  const [ignoredNames, setIgnoredNames] = useState<string[]>(() => {
+    const saved =
+      loadSavedTreeState(treeNovelId) ??
+      (matchedPublishedNovel ? loadSavedTreeState(project.id) : null);
+    return saved?.ignoredNames ?? [];
+  });
+
+  useEffect(() => {
+    const saved =
+      loadSavedTreeState(treeNovelId) ??
+      (matchedPublishedNovel ? loadSavedTreeState(project.id) : null);
+    setIgnoredNames(saved?.ignoredNames ?? []);
+  }, [treeNovelId, project.id, matchedPublishedNovel]);
+
+  const savedTreeForCurrentNovel =
+    loadSavedTreeState(treeNovelId) ??
+    (matchedPublishedNovel ? loadSavedTreeState(project.id) : null);
+
+  const projectCharacters = savedTreeForCurrentNovel
+    ? savedTreeForCurrentNovel.characters
+    : Array.isArray(project.characters)
+      ? project.characters
+      : (matchedPublishedNovel?.characters ?? []);
+
+  const projectRelations = savedTreeForCurrentNovel
+    ? savedTreeForCurrentNovel.relations
+    : Array.isArray(project.relations)
+      ? project.relations
+      : (matchedPublishedNovel?.relations ?? []);
 
   const handleUpdateProjectCharactersAndRelations = (
     nextChars: CharacterProfile[],
     nextRels: CharacterRelation[],
   ) => {
+    saveTreeStateToStorage(treeNovelId, {
+      characters: nextChars,
+      relations: nextRels,
+      ignoredNames,
+    });
+    if (matchedPublishedNovel && project.id !== treeNovelId) {
+      saveTreeStateToStorage(project.id, {
+        characters: nextChars,
+        relations: nextRels,
+        ignoredNames,
+      });
+    }
     onUpdateProject({
       ...project,
       characters: nextChars,
@@ -393,90 +419,21 @@ export const WriteView: React.FC<WriteViewProps> = ({
     }
   };
 
-  const computeAdditiveTreeScan = (baseProject: WritingProject) => {
-    const baseChars =
-      (baseProject.characters?.length ?? 0) > 0
-        ? baseProject.characters!
-        : (matchedPublishedNovel?.characters ?? []);
-    const baseRels =
-      (baseProject.relations?.length ?? 0) > 0
-        ? baseProject.relations!
-        : (matchedPublishedNovel?.relations ?? []);
-    const glossaryTerms = baseProject.glossary
-      .filter((g) => g.category === 'Linaje' || /^[A-ZÁÉÍÓÚÑ]/.test(g.term.trim()))
-      .map((g) => g.term);
-
-    return scanManuscriptForCharactersAndTree({
-      novelId: matchedPublishedNovel?.id ?? baseProject.id,
-      chapters: baseProject.chapters.map((c) => ({
-        id: c.id,
-        number: c.number,
-        title: c.title,
-        content: c.content,
-      })),
-      existingCharacters: baseChars,
-      existingRelations: baseRels,
-      glossaryCharacterTerms: glossaryTerms,
-      ignoredNames: dismissedCharNames,
-      rearrangePositions: false,
+  const handleUpdateIgnoredNames = (nextIgnored: string[]) => {
+    setIgnoredNames(nextIgnored);
+    saveTreeStateToStorage(treeNovelId, {
+      characters: projectCharacters,
+      relations: projectRelations,
+      ignoredNames: nextIgnored,
     });
-  };
-
-  const latestScanRef = useRef({
-    project,
-    projectCharacters,
-    projectRelations,
-    matchedPublishedNovel,
-    dismissedCharNames,
-  });
-  latestScanRef.current = {
-    project,
-    projectCharacters,
-    projectRelations,
-    matchedPublishedNovel,
-    dismissedCharNames,
-  };
-
-  useEffect(() => {
-    const content = activeChapter?.content ?? '';
-    if (content.trim().length < 24) return;
-    const timer = window.setTimeout(() => {
-      const snap = latestScanRef.current;
-      const glossaryTerms = snap.project.glossary
-        .filter((g) => g.category === 'Linaje' || /^[A-ZÁÉÍÓÚÑ]/.test(g.term.trim()))
-        .map((g) => g.term);
-      const res = scanManuscriptForCharactersAndTree({
-        novelId: snap.matchedPublishedNovel?.id ?? snap.project.id,
-        chapters: snap.project.chapters.map((c) => ({
-          id: c.id,
-          number: c.number,
-          title: c.title,
-          content: c.content,
-        })),
-        existingCharacters: snap.projectCharacters,
-        existingRelations: snap.projectRelations,
-        glossaryCharacterTerms: glossaryTerms,
-        ignoredNames: snap.dismissedCharNames,
-        rearrangePositions: false,
+    if (matchedPublishedNovel && project.id !== treeNovelId) {
+      saveTreeStateToStorage(project.id, {
+        characters: projectCharacters,
+        relations: projectRelations,
+        ignoredNames: nextIgnored,
       });
-      if (res.addedCharactersCount > 0 || res.addedRelationsCount > 0) {
-        onUpdateProject({
-          ...snap.project,
-          characters: res.characters,
-          relations: res.relations,
-        });
-        if (snap.matchedPublishedNovel) {
-          onSyncCharactersAndRelations?.({
-            novelId: snap.matchedPublishedNovel.id,
-            novelTitle: snap.project.title,
-            characters: res.characters,
-            relations: res.relations,
-          });
-        }
-      }
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, [activeChapter?.content, activeChapter?.id]);
+    }
+  };
 
   const currentSynopsis = (project.synopsis ?? matchedPublishedNovel?.synopsis ?? '').slice(
     0,
@@ -903,24 +860,10 @@ export const WriteView: React.FC<WriteViewProps> = ({
       excerpt: activeChapter.content.slice(0, 120) + '...',
       fullContent: activeChapter.content,
     };
-    const scanRes = computeAdditiveTreeScan(project);
     onUpdateProject({
       ...project,
       versions: [snap, ...project.versions],
-      characters: scanRes.characters,
-      relations: scanRes.relations,
     });
-    if (
-      matchedPublishedNovel &&
-      (scanRes.addedCharactersCount > 0 || scanRes.addedRelationsCount > 0)
-    ) {
-      onSyncCharactersAndRelations?.({
-        novelId: matchedPublishedNovel.id,
-        novelTitle: project.title,
-        characters: scanRes.characters,
-        relations: scanRes.relations,
-      });
-    }
   };
 
   const handleModerateAndPublish = (
@@ -972,11 +915,10 @@ export const WriteView: React.FC<WriteViewProps> = ({
         coverUrl: project.coverUrl,
         synopsis: currentSynopsis,
       });
-      const scanRes = computeAdditiveTreeScan(project);
       onUpdateProject({
         ...project,
-        characters: scanRes.characters,
-        relations: scanRes.relations,
+        characters: projectCharacters,
+        relations: projectRelations,
         chapters: project.chapters.map((c) =>
           c.id === activeChapter.id
             ? {
@@ -987,14 +929,6 @@ export const WriteView: React.FC<WriteViewProps> = ({
             : c,
         ),
       });
-      if (scanRes.characters.length > 0 || scanRes.relations.length > 0) {
-        onSyncCharactersAndRelations?.({
-          novelId: matchedPublishedNovel?.id,
-          novelTitle: project.title,
-          characters: scanRes.characters,
-          relations: scanRes.relations,
-        });
-      }
       const okMsg = wasAlreadyPublished
         ? `"${activeChapter.title}" actualizado y publicado en el catálogo de Inicio y en tu perfil.`
         : `"${activeChapter.title}" verificado y publicado al instante en el catálogo de Inicio y en tu perfil.`;
@@ -2222,20 +2156,16 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
       {subTab === 'personajes' && (
         <WriterCharacterTreeTab
-          novelId={matchedPublishedNovel?.id ?? project.id}
+          novelId={treeNovelId}
           novelTitle={project.title}
           isPublishedNovel={Boolean(matchedPublishedNovel)}
           chapters={project.chapters}
           glossary={project.glossary}
           characters={projectCharacters}
           relations={projectRelations}
+          ignoredNames={ignoredNames}
           onChangeCharactersAndRelations={handleUpdateProjectCharactersAndRelations}
-          onDismissCharacterName={(name) =>
-            setDismissedCharNames((prev) =>
-              prev.includes(name) ? prev : [...prev, name],
-            )
-          }
-          onClearDismissedNames={() => setDismissedCharNames([])}
+          onUpdateIgnoredNames={handleUpdateIgnoredNames}
           onOpenReaderTreePreview={
             matchedPublishedNovel && onOpenCharacterStudio
               ? () => onOpenCharacterStudio(matchedPublishedNovel.id)

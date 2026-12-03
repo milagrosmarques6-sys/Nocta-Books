@@ -33,6 +33,7 @@ import { getPhotorealisticBaseUrl } from '../utils/photorealisticPortrait';
 import {
   autoArrangeTreePositions,
   createDefaultAttributesForGender,
+  normalizeCharNameKey,
   scanManuscriptForCharactersAndTree,
 } from '../utils/characterTreeDetector';
 import { FaceCropModal } from './FaceCropModal';
@@ -45,12 +46,12 @@ interface WriterCharacterTreeTabProps {
   glossary: GlossaryNote[];
   characters: CharacterProfile[];
   relations: CharacterRelation[];
+  ignoredNames: string[];
   onChangeCharactersAndRelations: (
     nextCharacters: CharacterProfile[],
     nextRelations: CharacterRelation[],
   ) => void;
-  onDismissCharacterName?: (name: string) => void;
-  onClearDismissedNames?: () => void;
+  onUpdateIgnoredNames: (nextIgnored: string[]) => void;
   onOpenReaderTreePreview?: () => void;
 }
 
@@ -93,9 +94,9 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
   glossary,
   characters,
   relations,
+  ignoredNames,
   onChangeCharactersAndRelations,
-  onDismissCharacterName,
-  onClearDismissedNames,
+  onUpdateIgnoredNames,
   onOpenReaderTreePreview,
 }) => {
   const [selectedCharId, setSelectedCharId] = useState<string>(
@@ -138,17 +139,21 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
   const uploadTargetCharIdRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Confirmación de eliminación sin window.confirm
+  // Confirmaciones sin window.confirm
   const [pendingDeleteChar, setPendingDeleteChar] = useState<CharacterProfile | null>(null);
+  const [showClearTreeConfirm, setShowClearTreeConfirm] = useState(false);
 
-  // Arrastre suave de nodos en el SVG
-  const svgRef = useRef<SVGSVGElement | null>(null);
+  // Arrastre fluido con GPU (translate3d sin re-renderizar SVG ni la app en cada píxel)
+  const treeStageRef = useRef<HTMLDivElement | null>(null);
   const dragNodeRef = useRef<{
     charId: string;
+    el: HTMLDivElement;
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
+    currentDx: number;
+    currentDy: number;
     moved: boolean;
   } | null>(null);
 
@@ -190,7 +195,6 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
   };
 
   const handleManualDetect = () => {
-    onClearDismissedNames?.();
     const glossaryCharTerms = glossary
       .filter((g) => g.category === 'Linaje' || /^[A-ZÁÉÍÓÚÑ]/.test(g.term.trim()))
       .map((g) => g.term);
@@ -206,8 +210,8 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
       existingCharacters: characters,
       existingRelations: relations,
       glossaryCharacterTerms: glossaryCharTerms,
-      ignoredNames: [],
-      rearrangePositions: true,
+      ignoredNames,
+      rearrangePositions: characters.length === 0,
     });
 
     onChangeCharactersAndRelations(res.characters, res.relations);
@@ -218,16 +222,16 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     if (res.addedCharactersCount === 0 && res.addedRelationsCount === 0) {
       if (res.characters.length === 0) {
         showTempMessage(
-          'No encontramos nombres ni vínculos todavía. Probá escribir frases como «su hermano Mateo» o «Camila es hija de Roberto», o agregá un personaje manualmente.',
+          'No encontramos nombres ni vínculos nuevos. Probá escribir frases como «su hermano Mateo» o «Camila es hija de Roberto», o agregá un personaje manualmente.',
         );
       } else {
         showTempMessage(
-          `El árbol está actualizado: ${res.characters.length} personaje(s) y ${res.relations.length} vínculo(s) organizados.`,
+          `El árbol está actualizado: ${res.characters.length} personaje(s) y ${res.relations.length} vínculo(s).`,
         );
       }
     } else {
       showTempMessage(
-        `✨ Detectado automáticamente: +${res.addedCharactersCount} personaje(s) y +${res.addedRelationsCount} vínculo(s) conectados con líneas doradas.`,
+        `✨ Detectado del texto: +${res.addedCharactersCount} personaje(s) y +${res.addedRelationsCount} vínculo(s) conectados con líneas doradas.`,
       );
     }
   };
@@ -446,13 +450,31 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     if (!pendingDeleteChar) return;
     const target = pendingDeleteChar;
     setPendingDeleteChar(null);
-    onDismissCharacterName?.(target.name);
+
+    const targetKey = normalizeCharNameKey(target.name);
+    const alreadyIgnored = ignoredNames.some((n) => normalizeCharNameKey(n) === targetKey);
+    const nextIgnored =
+      targetKey && !alreadyIgnored ? [...ignoredNames, target.name.trim()] : ignoredNames;
+    if (nextIgnored !== ignoredNames) {
+      onUpdateIgnoredNames(nextIgnored);
+    }
+
     const nextChars = characters.filter((c) => c.id !== target.id);
     const nextRels = relations.filter(
       (r) => r.fromId !== target.id && r.toId !== target.id,
     );
     onChangeCharactersAndRelations(nextChars, nextRels);
-    showTempMessage(`«${target.name}» fue quitado del árbol.`);
+    showTempMessage(
+      `«${target.name}» fue quitado del árbol y no volverá a crearse al detectar texto.`,
+    );
+  };
+
+  const handleConfirmClearTree = () => {
+    setShowClearTreeConfirm(false);
+    setPendingDeleteChar(null);
+    setSelectedCharId('');
+    onChangeCharactersAndRelations([], []);
+    showTempMessage('Árbol vaciado por completo. Ya podés empezar limpio desde cero.');
   };
 
   const getCharRelationsSummary = (charId: string): string[] => {
@@ -469,53 +491,111 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     return badges;
   };
 
-  // Arrastre de nodos en el SVG
-  const clientToSvgCoords = (clientX: number, clientY: number) => {
-    const svg = svgRef.current;
-    if (!svg) return { x: 400, y: 225 };
-    const rect = svg.getBoundingClientRect();
-    const x = ((clientX - rect.left) / Math.max(1, rect.width)) * 800;
-    const y = ((clientY - rect.top) / Math.max(1, rect.height)) * 450;
-    return {
-      x: Math.max(68, Math.min(732, Math.round(x))),
-      y: Math.max(58, Math.min(378, Math.round(y))),
-    };
-  };
-
+  // Arrastre fluido en GPU con translate3d; guarda posición solo al soltar
   const handleNodePointerDown = (
-    e: React.PointerEvent<SVGGElement>,
+    e: React.PointerEvent<HTMLDivElement>,
     char: CharacterProfile,
   ) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.stopPropagation();
-    setSelectedCharId(char.id);
+    const el = e.currentTarget;
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignorar si pointer capture no está disponible
+    }
+    el.style.zIndex = '30';
     dragNodeRef.current = {
       charId: char.id,
+      el,
       startClientX: e.clientX,
       startClientY: e.clientY,
       origX: char.position.x,
       origY: char.position.y,
+      currentDx: 0,
+      currentDy: 0,
       moved: false,
     };
   };
 
-  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+  const handleNodePointerMove = (
+    e: React.PointerEvent<HTMLDivElement>,
+    charId: string,
+  ) => {
     const drag = dragNodeRef.current;
-    if (!drag) return;
-    const dx = Math.abs(e.clientX - drag.startClientX);
-    const dy = Math.abs(e.clientY - drag.startClientY);
-    if (dx > 4 || dy > 4) {
+    if (!drag || drag.charId !== charId) return;
+
+    const rawDx = e.clientX - drag.startClientX;
+    const rawDy = e.clientY - drag.startClientY;
+
+    const stage = treeStageRef.current;
+    let dx = rawDx;
+    let dy = rawDy;
+    if (stage) {
+      const rect = stage.getBoundingClientRect();
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+      const minDx = ((68 - drag.origX) / 800) * w;
+      const maxDx = ((732 - drag.origX) / 800) * w;
+      const minDy = ((58 - drag.origY) / 450) * h;
+      const maxDy = ((382 - drag.origY) / 450) * h;
+      dx = Math.max(minDx, Math.min(maxDx, rawDx));
+      dy = Math.max(minDy, Math.min(maxDy, rawDy));
+    }
+
+    if (!drag.moved && Math.hypot(dx, dy) > 5) {
       drag.moved = true;
     }
     if (!drag.moved) return;
-    const coords = clientToSvgCoords(e.clientX, e.clientY);
-    const nextChars = characters.map((c) =>
-      c.id === drag.charId ? { ...c, position: coords } : c,
-    );
-    onChangeCharactersAndRelations(nextChars, relations);
+
+    drag.currentDx = dx;
+    drag.currentDy = dy;
+    drag.el.style.transform = `translate3d(calc(-50% + ${dx}px), calc(-50% + ${dy}px), 0)`;
   };
 
-  const handleSvgPointerUp = () => {
+  const handleNodePointerEnd = (
+    e: React.PointerEvent<HTMLDivElement>,
+    charId: string,
+  ) => {
+    const drag = dragNodeRef.current;
+    if (!drag || drag.charId !== charId) return;
     dragNodeRef.current = null;
+
+    try {
+      if (drag.el.hasPointerCapture(e.pointerId)) {
+        drag.el.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignorar
+    }
+
+    drag.el.style.zIndex = '';
+    drag.el.style.transform = 'translate3d(-50%, -50%, 0)';
+
+    if (!drag.moved) {
+      setSelectedCharId(charId);
+      return;
+    }
+
+    const stage = treeStageRef.current;
+    const rect = stage?.getBoundingClientRect();
+    const w = Math.max(1, rect?.width ?? 800);
+    const h = Math.max(1, rect?.height ?? 450);
+
+    const finalX = Math.max(
+      68,
+      Math.min(732, Math.round(drag.origX + (drag.currentDx / w) * 800)),
+    );
+    const finalY = Math.max(
+      58,
+      Math.min(382, Math.round(drag.origY + (drag.currentDy / h) * 450)),
+    );
+
+    const nextChars = characters.map((c) =>
+      c.id === drag.charId ? { ...c, position: { x: finalX, y: finalY } } : c,
+    );
+    setSelectedCharId(charId);
+    onChangeCharactersAndRelations(nextChars, relations);
   };
 
   return (
@@ -546,7 +626,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
             Elenco y Lazos de «{novelTitle || 'Tu novela'}»
           </h3>
           <p className="text-xs text-[#C9BFAF] leading-relaxed">
-            Detectamos nombres y parentescos de tus capítulos (ej. «su hermano Mateo», «su padre Dante», «prometida de Julián») y los conectamos con líneas doradas. Vos solo subís la foto de cada cara.
+            Tocá <strong className="text-[#D4AF37]">✨ Detectar del texto</strong> cuando quieras leer tus capítulos buscando nombres propios y parentescos. Todos tus cambios, fotos y posiciones se guardan al instante.
           </p>
         </div>
 
@@ -557,7 +637,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
             className="inline-flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors shadow-sm"
           >
             <Sparkles className="w-4 h-4" />
-            <span>Detectar personajes y vínculos del texto</span>
+            <span>✨ Detectar del texto</span>
           </button>
 
           <button
@@ -590,6 +670,18 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
             <Link2 className="w-3.5 h-3.5" />
             <span>+ Vincular personaje</span>
           </button>
+
+          {(characters.length > 0 || relations.length > 0) && (
+            <button
+              type="button"
+              onClick={() => setShowClearTreeConfirm(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-red-500/50 bg-[#3B0C16] px-3.5 py-2.5 text-xs font-semibold text-red-200 hover:bg-red-900/70 transition-colors"
+              title="Vaciar todo el árbol y empezar limpio desde cero"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-red-300" />
+              <span>Vaciar árbol</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -599,19 +691,34 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
           <CheckCircle2 className="w-4 h-4 text-[#D4AF37] shrink-0" />
           <span>
             {isPublishedNovel
-              ? 'Sincronizado en vivo con el botón «🌳 Árbol» que ven tus lectoras en Inicio, Perfil y Lector (respetando los candados por capítulo).'
-              : 'Se guarda automáticamente en tu borrador y se conectará al «🌳 Árbol» público en cuanto publiques el primer capítulo.'}
+              ? 'Guardado localmente y sincronizado con el «🌳 Árbol» público de tu novela (sin escaneos automáticos inesperados).'
+              : 'Guardado automáticamente en tu dispositivo y se conectará al «🌳 Árbol» público al publicar.'}
           </span>
         </div>
-        {isPublishedNovel && onOpenReaderTreePreview && (
-          <button
-            type="button"
-            onClick={onOpenReaderTreePreview}
-            className="text-xs font-semibold text-[#D4AF37] hover:underline whitespace-nowrap"
-          >
-            Ver cómo lo ven las lectoras →
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          {ignoredNames.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateIgnoredNames([]);
+                showTempMessage('Lista de nombres ignorados limpiada.');
+              }}
+              className="text-[11px] text-[#C9BFAF] hover:text-[#D4AF37] underline whitespace-nowrap"
+              title={`Nombres excluidos de esta novela: ${ignoredNames.join(', ')}`}
+            >
+              Restablecer ignorados ({ignoredNames.length})
+            </button>
+          )}
+          {isPublishedNovel && onOpenReaderTreePreview && (
+            <button
+              type="button"
+              onClick={onOpenReaderTreePreview}
+              className="text-xs font-semibold text-[#D4AF37] hover:underline whitespace-nowrap"
+            >
+              Ver cómo lo ven las lectoras →
+            </button>
+          )}
+        </div>
       </div>
 
       {scanMessage && (
@@ -693,8 +800,8 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
             </h4>
             <p className="text-xs text-[#C9BFAF] leading-relaxed">
               Escribí tu capítulo usando frases naturales como «su hermano Mateo», «su padre Dante» o «prometida de Julián», y tocá{' '}
-              <strong className="text-[#D4AF37]">✨ Detectar personajes y vínculos del texto</strong>{' '}
-              para armar el árbol solo. También podés empezar agregando un personaje a mano.
+              <strong className="text-[#D4AF37]">✨ Detectar del texto</strong>{' '}
+              cuando quieras armar el árbol. También podés agregar personajes manualmente desde cero.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
@@ -704,7 +811,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
               className="inline-flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
             >
               <Sparkles className="w-4 h-4" />
-              <span>Detectar desde los capítulos</span>
+              <span>✨ Detectar del texto</span>
             </button>
             <button
               type="button"
@@ -731,89 +838,86 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
               </div>
 
               <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] relative overflow-x-auto">
-                <svg
-                  ref={svgRef}
-                  viewBox="0 0 800 450"
-                  onPointerMove={handleSvgPointerMove}
-                  onPointerUp={handleSvgPointerUp}
-                  onPointerLeave={handleSvgPointerUp}
-                  className="w-full min-w-[580px] h-[400px] select-none touch-none"
+                <div
+                  ref={treeStageRef}
+                  className="relative w-full min-w-[580px] h-[420px] select-none overflow-hidden"
                 >
-                  <defs>
-                    <radialGradient id="writerNodeGlow" cx="50%" cy="50%" r="50%">
-                      <stop offset="0%" stopColor="#5C1624" stopOpacity="0.68" />
-                      <stop offset="100%" stopColor="#0B090A" stopOpacity="0" />
-                    </radialGradient>
-                    <linearGradient id="goldLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stopColor="#B88E1E" />
-                      <stop offset="50%" stopColor="#F0CE62" />
-                      <stop offset="100%" stopColor="#D4AF37" />
-                    </linearGradient>
-                  </defs>
+                  <svg
+                    viewBox="0 0 800 450"
+                    preserveAspectRatio="none"
+                    className="absolute inset-0 w-full h-full"
+                  >
+                    <defs>
+                      <linearGradient id="goldLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                        <stop offset="0%" stopColor="#B88E1E" />
+                        <stop offset="50%" stopColor="#F0CE62" />
+                        <stop offset="100%" stopColor="#D4AF37" />
+                      </linearGradient>
+                    </defs>
 
-                  {/* Líneas doradas de conexión interactivas */}
-                  {relations.map((rel, idx) => {
-                    const from = characters.find((c) => c.id === rel.fromId);
-                    const to = characters.find((c) => c.id === rel.toId);
-                    if (!from || !to) return null;
+                    {/* Líneas doradas de conexión interactivas */}
+                    {relations.map((rel, idx) => {
+                      const from = characters.find((c) => c.id === rel.fromId);
+                      const to = characters.find((c) => c.id === rel.toId);
+                      if (!from || !to) return null;
 
-                    const mx = (from.position.x + to.position.x) / 2;
-                    const curveLift = idx % 2 === 0 ? -24 : 20;
-                    const my = (from.position.y + to.position.y) / 2 + curveLift;
-                    const badgeLabel = (rel.label || rel.type).slice(0, 22);
-                    const badgeWidth = Math.max(80, badgeLabel.length * 6.5 + 22);
-                    const pathD = `M ${from.position.x} ${from.position.y} Q ${mx} ${my} ${to.position.x} ${to.position.y}`;
-                    const isEditingThis = relationModal?.relId === rel.id;
+                      const mx = (from.position.x + to.position.x) / 2;
+                      const curveLift = idx % 2 === 0 ? -24 : 20;
+                      const my = (from.position.y + to.position.y) / 2 + curveLift;
+                      const badgeLabel = (rel.label || rel.type).slice(0, 22);
+                      const badgeWidth = Math.max(80, badgeLabel.length * 6.5 + 22);
+                      const pathD = `M ${from.position.x} ${from.position.y} Q ${mx} ${my} ${to.position.x} ${to.position.y}`;
+                      const isEditingThis = relationModal?.relId === rel.id;
 
-                    return (
-                      <g
-                        key={rel.id}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditRelationModal(rel);
-                        }}
-                        className="cursor-pointer group"
-                      >
-                        {/* Área amplia invisible para facilitar el toque en la línea */}
-                        <path
-                          d={pathD}
-                          fill="none"
-                          stroke="transparent"
-                          strokeWidth="18"
-                        />
-                        <path
-                          d={pathD}
-                          fill="none"
-                          stroke={isEditingThis ? '#FFF2B2' : 'url(#goldLineGrad)'}
-                          strokeWidth={isEditingThis ? '3.4' : '2.4'}
-                          strokeDasharray={rel.type === 'Rivales' ? '6 4' : undefined}
-                          opacity="0.92"
-                        />
-                        <rect
-                          x={mx - badgeWidth / 2}
-                          y={my - 10}
-                          width={badgeWidth}
-                          height="20"
-                          rx="6"
-                          fill={isEditingThis ? '#5C1624' : '#140F11'}
-                          stroke="#D4AF37"
-                          strokeOpacity={isEditingThis ? '1' : '0.8'}
-                        />
-                        <text
-                          x={mx}
-                          y={my + 3.5}
-                          textAnchor="middle"
-                          fill="#F5E199"
-                          fontSize="10"
-                          fontWeight="600"
+                      return (
+                        <g
+                          key={rel.id}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditRelationModal(rel);
+                          }}
+                          className="cursor-pointer group"
                         >
-                          {badgeLabel} ✎
-                        </text>
-                      </g>
-                    );
-                  })}
+                          <path
+                            d={pathD}
+                            fill="none"
+                            stroke="transparent"
+                            strokeWidth="18"
+                          />
+                          <path
+                            d={pathD}
+                            fill="none"
+                            stroke={isEditingThis ? '#FFF2B2' : 'url(#goldLineGrad)'}
+                            strokeWidth={isEditingThis ? '3.4' : '2.4'}
+                            strokeDasharray={rel.type === 'Rivales' ? '6 4' : undefined}
+                            opacity="0.92"
+                          />
+                          <rect
+                            x={mx - badgeWidth / 2}
+                            y={my - 10}
+                            width={badgeWidth}
+                            height="20"
+                            rx="6"
+                            fill={isEditingThis ? '#5C1624' : '#140F11'}
+                            stroke="#D4AF37"
+                            strokeOpacity={isEditingThis ? '1' : '0.8'}
+                          />
+                          <text
+                            x={mx}
+                            y={my + 3.5}
+                            textAnchor="middle"
+                            fill="#F5E199"
+                            fontSize="10"
+                            fontWeight="600"
+                          >
+                            {badgeLabel} ✎
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
 
-                  {/* Nodos circulares de cada personaje */}
+                  {/* Tarjetas HTML ligeras con arrastre por GPU (translate3d) */}
                   {characters.map((char) => {
                     const isSelected = selectedChar?.id === char.id;
                     const safeUrl = resolveSafePortraitUrl(
@@ -821,63 +925,64 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                       char.attributes,
                       'frontal',
                     );
+                    const leftPct = (char.position.x / 800) * 100;
+                    const topPct = (char.position.y / 450) * 100;
+
                     return (
-                      <g
+                      <div
                         key={char.id}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedCharId(char.id);
+                          }
+                        }}
                         onPointerDown={(e) => handleNodePointerDown(e, char)}
-                        onClick={() => setSelectedCharId(char.id)}
-                        className="cursor-pointer"
+                        onPointerMove={(e) => handleNodePointerMove(e, char.id)}
+                        onPointerUp={(e) => handleNodePointerEnd(e, char.id)}
+                        onPointerCancel={(e) => handleNodePointerEnd(e, char.id)}
+                        style={{
+                          left: `${leftPct}%`,
+                          top: `${topPct}%`,
+                          transform: 'translate3d(-50%, -50%, 0)',
+                          willChange: 'transform',
+                        }}
+                        className="absolute w-[74px] h-[74px] cursor-grab active:cursor-grabbing touch-none select-none focus:outline-none z-10"
                       >
-                        <circle
-                          cx={char.position.x}
-                          cy={char.position.y}
-                          r="54"
-                          fill="url(#writerNodeGlow)"
-                        />
-                        <clipPath id={`writer-clip-${char.id}`}>
-                          <circle cx={char.position.x} cy={char.position.y} r="35" />
-                        </clipPath>
-                        <circle
-                          cx={char.position.x}
-                          cy={char.position.y}
-                          r="38"
-                          fill="#0B090A"
-                          stroke={isSelected ? '#F0CE62' : '#D4AF37'}
-                          strokeWidth={isSelected ? '3.2' : '1.8'}
-                        />
-                        <image
-                          href={safeUrl}
-                          x={char.position.x - 35}
-                          y={char.position.y - 35}
-                          width="70"
-                          height="70"
-                          preserveAspectRatio="xMidYMid slice"
-                          clipPath={`url(#writer-clip-${char.id})`}
-                        />
-                        <rect
-                          x={char.position.x - 68}
-                          y={char.position.y + 42}
-                          width="136"
-                          height="23"
-                          rx="6"
-                          fill="#0B090A"
-                          stroke={isSelected ? '#D4AF37' : '#5C1624'}
-                          strokeWidth={isSelected ? '1.5' : '1'}
-                        />
-                        <text
-                          x={char.position.x}
-                          y={char.position.y + 57}
-                          textAnchor="middle"
-                          fill="#F5EFE6"
-                          fontSize="11"
-                          fontWeight="600"
+                        <div
+                          className={`w-full h-full rounded-full overflow-hidden bg-[#0B090A] transition-shadow ${
+                            isSelected
+                              ? 'border-[3px] border-[#F0CE62] shadow-[0_0_22px_rgba(212,175,55,0.45)]'
+                              : 'border-2 border-[#D4AF37] shadow-[0_0_16px_rgba(92,22,36,0.75)]'
+                          }`}
                         >
-                          {char.name.length > 18 ? `${char.name.slice(0, 17)}…` : char.name}
-                        </text>
-                      </g>
+                          <img
+                            src={safeUrl}
+                            alt={char.name}
+                            draggable={false}
+                            onError={(e) =>
+                              handleImgFallback(
+                                e,
+                                getLocalPortraitFallback(char.attributes?.gender),
+                              )
+                            }
+                            className="w-full h-full object-cover object-top pointer-events-none select-none"
+                          />
+                        </div>
+
+                        <div
+                          className={`absolute top-full mt-1 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-md bg-[#0B090A]/95 text-[11px] font-semibold text-[#F5EFE6] whitespace-nowrap max-w-[132px] truncate pointer-events-none border ${
+                            isSelected ? 'border-[#D4AF37]' : 'border-[#5C1624]'
+                          }`}
+                        >
+                          {char.name}
+                        </div>
+                      </div>
                     );
                   })}
-                </svg>
+                </div>
               </div>
             </div>
 
@@ -1573,7 +1678,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                 ¿Eliminar a {pendingDeleteChar.name}?
               </h4>
               <p className="text-xs text-[#C9BFAF] leading-relaxed">
-                Se borrará su ficha y sus conexiones en el árbol. Si luego querés volver a detectarlo desde tus capítulos, solo tocá «Detectar personajes y vínculos del texto».
+                Se borrará su ficha y sus conexiones del árbol, y quedará guardado como nombre ignorado en esta novela para que «✨ Detectar del texto» no vuelva a recrearlo.
               </p>
             </div>
             <div className="flex items-center justify-end gap-2">
@@ -1590,6 +1695,45 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                 className="rounded-lg border border-red-500/40 bg-[#701B2D] px-4 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#8E2438]"
               >
                 Sí, quitar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmación para vaciar todo el árbol */}
+      {showClearTreeConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[86] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-red-500/45 bg-[#140F11] p-6 shadow-2xl space-y-4">
+            <div className="space-y-1">
+              <p className="text-[11px] uppercase tracking-widest text-red-300 font-semibold">
+                Vaciar árbol genealógico
+              </p>
+              <h4 className="font-display text-2xl font-semibold text-[#F5EFE6]">
+                ¿Empezar limpio desde cero?
+              </h4>
+              <p className="text-xs text-[#C9BFAF] leading-relaxed">
+                Se eliminarán los {characters.length} personaje(s) y {relations.length} vínculo(s) actuales del árbol de esta novela. Tus capítulos escritos no se tocarán.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowClearTreeConfirm(false)}
+                className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-4 py-2 text-xs font-medium text-[#C9BFAF]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmClearTree}
+                className="rounded-lg border border-red-500/50 bg-[#8E1C2E] px-4 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-red-800"
+              >
+                Sí, vaciar árbol
               </button>
             </div>
           </div>
