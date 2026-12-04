@@ -273,6 +273,8 @@ export interface CharacterRelation {
   toId: string;
   type: RelationType;
   label?: string;
+  isSecret?: boolean;
+  secretUnlocked?: boolean;
 }
 
 export interface Novel {

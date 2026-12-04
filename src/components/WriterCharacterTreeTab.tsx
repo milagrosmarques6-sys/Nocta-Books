@@ -126,6 +126,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     toId: string;
     type: RelationType;
     label: string;
+    isSecret: boolean;
   } | null>(null);
 
   // Secretos con candado por capítulo
@@ -333,6 +334,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
       toId: defaultTo,
       type: 'Aliados',
       label: 'Mejor amigo/a',
+      isSecret: false,
     });
   };
 
@@ -344,6 +346,7 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
       toId: rel.toId,
       type: rel.type,
       label: rel.label || rel.type,
+      isSecret: Boolean(rel.isSecret),
     });
   };
 
@@ -364,6 +367,8 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
               toId: relationModal.toId,
               type: relationModal.type,
               label: cleanLabel,
+              isSecret: relationModal.isSecret,
+              secretUnlocked: relationModal.isSecret ? r.secretUnlocked : undefined,
             }
           : r,
       );
@@ -375,6 +380,8 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
         toId: relationModal.toId,
         type: relationModal.type,
         label: cleanLabel,
+        isSecret: relationModal.isSecret,
+        secretUnlocked: false,
       };
       nextRels = [...relations, newRel];
       showTempMessage(`Vínculo «${cleanLabel}» conectado en el árbol ✓`);
@@ -1117,42 +1124,89 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                 </div>
 
                 {relations.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
+                  <div className="space-y-2 pt-1">
                     <p className="text-[11px] text-[#9C8D80]">
-                      Tocá cualquier vínculo para cambiar su parentesco o corregirlo:
+                      Listado de vínculos y control de secretos anti-spoiler para lectoras:
                     </p>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-col gap-2">
                       {relations.map((rel) => {
                         const from = characters.find((c) => c.id === rel.fromId);
                         const to = characters.find((c) => c.id === rel.toId);
                         if (!from || !to) return null;
+                        const isSecret = Boolean(rel.isSecret);
+                        const isUnlocked = Boolean(rel.secretUnlocked);
+
                         return (
-                          <span
+                          <div
                             key={rel.id}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/35 bg-[#0B090A] pl-2.5 pr-1.5 py-1 text-[11px] text-[#E3D8CA] hover:border-[#D4AF37]"
+                            className="rounded-xl border border-[#3B161E] bg-[#0B090A] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
                           >
-                            <button
-                              type="button"
-                              onClick={() => openEditRelationModal(rel)}
-                              className="inline-flex items-center gap-1.5 text-left"
-                              title="Editar o corregir este vínculo"
-                            >
-                              <span>
-                                <strong className="text-[#F5EFE6]">{from.name}</strong>{' '}
-                                <span className="text-[#D4AF37]">({rel.label || rel.type})</span>{' '}
-                                <strong className="text-[#F5EFE6]">{to.name}</strong>
-                              </span>
-                              <Pencil className="w-3 h-3 text-[#D4AF37]" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveRelation(rel.id)}
-                              className="p-0.5 text-[#9C8D80] hover:text-red-300"
-                              aria-label={`Quitar vínculo entre ${from.name} y ${to.name}`}
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </span>
+                            <div className="flex items-center gap-2 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => openEditRelationModal(rel)}
+                                className="inline-flex items-center gap-1.5 text-left truncate"
+                                title="Editar este vínculo"
+                              >
+                                <span className="truncate">
+                                  <strong className="text-[#F5EFE6]">{from.name}</strong>{' '}
+                                  <span className="text-[#D4AF37]">({rel.label || rel.type})</span>{' '}
+                                  <strong className="text-[#F5EFE6]">{to.name}</strong>
+                                </span>
+                                <Pencil className="w-3 h-3 text-[#D4AF37] shrink-0" />
+                              </button>
+
+                              {isSecret && (
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
+                                    isUnlocked
+                                      ? 'border border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                                      : 'border border-amber-500/40 bg-amber-950/40 text-amber-300'
+                                  }`}
+                                >
+                                  <Lock className="w-3 h-3" />
+                                  <span>{isUnlocked ? '🔓 Revelado' : '🔒 Secreto oculto'}</span>
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {isSecret && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextRels = relations.map((r) =>
+                                      r.id === rel.id
+                                        ? { ...r, secretUnlocked: !r.secretUnlocked }
+                                        : r,
+                                    );
+                                    onChangeCharactersAndRelations(characters, nextRels);
+                                    showTempMessage(
+                                      !isUnlocked
+                                        ? `Vínculo entre ${from.name} y ${to.name} revelado para las lectoras ✓`
+                                        : `Vínculo entre ${from.name} y ${to.name} vuelto a ocultar con candado.`,
+                                    );
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                    isUnlocked
+                                      ? 'border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:text-[#F5EFE6]'
+                                      : 'border border-[#D4AF37]/60 bg-[#5C1624] text-[#FAF3E0] hover:bg-[#701B2D]'
+                                  }`}
+                                >
+                                  {isUnlocked ? <span>Volver a ocultar</span> : <span>🔓 Revelar ahora</span>}
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveRelation(rel.id)}
+                                className="p-1 text-[#9C8D80] hover:text-red-300"
+                                aria-label={`Quitar vínculo entre ${from.name} y ${to.name}`}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
@@ -1646,6 +1700,30 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5">
+              <label className="flex items-center justify-between gap-3 cursor-pointer">
+                <div className="space-y-0.5">
+                  <span className="text-xs font-semibold text-[#D4AF37] inline-flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>🔒 Vínculo / Identidad Secreta</span>
+                  </span>
+                  <p className="text-[11px] text-[#C9BFAF] leading-relaxed">
+                    Oculto para lectoras en el árbol público hasta que lo desbloquees en tu panel.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={relationModal.isSecret}
+                  onChange={(e) =>
+                    setRelationModal((prev) =>
+                      prev ? { ...prev, isSecret: e.target.checked } : prev,
+                    )
+                  }
+                  className="w-4 h-4 rounded border-[#3B161E] bg-[#140F11] text-[#D4AF37] focus:ring-[#D4AF37]"
+                />
+              </label>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
