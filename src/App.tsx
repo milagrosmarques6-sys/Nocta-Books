@@ -4607,6 +4607,14 @@ export default function App() {
             onAddCharacter={handleAddCharacter}
             onAddRelation={handleAddRelation}
             onUpdateCharacterPortraits={handleUpdateCharacterPortraits}
+            currentUser={user}
+            isAuthorOrCreator={
+              user.isFounder ||
+              Boolean(user.isCreator) ||
+              user.id === studioNovel.authorId ||
+              user.name.toLowerCase() === studioNovel.authorName.toLowerCase() ||
+              Boolean(studioNovel.coAuthorEmail && user.email === studioNovel.coAuthorEmail)
+            }
           />
         )}
 
@@ -5216,6 +5224,14 @@ export default function App() {
           onAddCharacter={handleAddCharacter}
           onAddRelation={handleAddRelation}
           onUpdateCharacterPortraits={handleUpdateCharacterPortraits}
+          currentUser={user}
+          isAuthorOrCreator={
+            user.isFounder ||
+            Boolean(user.isCreator) ||
+            user.id === studioNovel.authorId ||
+            user.name.toLowerCase() === studioNovel.authorName.toLowerCase() ||
+            Boolean(studioNovel.coAuthorEmail && user.email === studioNovel.coAuthorEmail)
+          }
         />
       )}
 

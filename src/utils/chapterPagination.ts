@@ -41,7 +41,12 @@ export const DEFAULT_FIRST_PAGE_MAX_LINES = 16;
 export const DEFAULT_NEXT_PAGE_MAX_LINES = 20;
 
 export function isManualPageBreakLine(line: string): boolean {
-  return line.trim().toUpperCase() === MANUAL_PAGE_BREAK_TOKEN;
+  const trimmed = line.trim();
+  return (
+    trimmed.toUpperCase() === MANUAL_PAGE_BREAK_TOKEN ||
+    /^---[ \t]*p[aá]gina[ \t]*---$/i.test(trimmed) ||
+    /^===[ \t]*p[aá]gina[ \t]*===$/i.test(trimmed)
+  );
 }
 
 export function countProseWords(text: string): number {

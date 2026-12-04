@@ -326,6 +326,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [dragOverChapterIdx, setDragOverChapterIdx] = useState<number | null>(null);
   const [reorderFeedback, setReorderFeedback] = useState<string | null>(null);
   const [synopsisSavedMsg, setSynopsisSavedMsg] = useState<string | null>(null);
+  const [showConfirmClearSynopsis, setShowConfirmClearSynopsis] = useState(false);
 
   useEffect(() => {
     if (project.chapters.length > 0 && !project.chapters.some((c) => c.id === activeChapterId)) {
@@ -437,11 +438,67 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
   const currentSynopsis = (project.synopsis ?? matchedPublishedNovel?.synopsis ?? '').slice(
     0,
-    MAX_SYNOPSIS_CHARS,
+    8000,
   );
 
+  const synopsisPages = useMemo(() => {
+    if (!currentSynopsis || !currentSynopsis.trim()) return [''];
+    const parts = currentSynopsis.split(/(?:\r?\n){1,2}(?:---|===)[ \t]*p[aá]gina[ \t]*(?:---|===)(?:\r?\n){1,2}/i);
+    return parts.length > 0 ? parts : [''];
+  }, [currentSynopsis]);
+
+  const handleUpdateSynopsisPage = (pageIdx: number, newText: string) => {
+    const nextPages = [...synopsisPages];
+    nextPages[pageIdx] = newText.slice(0, MAX_SYNOPSIS_CHARS);
+    const combined = nextPages.join('\n\n---página---\n\n');
+    onUpdateProject({
+      ...project,
+      synopsis: combined,
+    });
+  };
+
+  const handleAddSynopsisPage = () => {
+    const nextPages = [...synopsisPages, ''];
+    const combined = nextPages.join('\n\n---página---\n\n');
+    onUpdateProject({
+      ...project,
+      synopsis: combined,
+    });
+  };
+
+  const handleDeleteSynopsisPage = (pageIdx: number) => {
+    if (synopsisPages.length <= 1) {
+      onUpdateProject({ ...project, synopsis: '' });
+      return;
+    }
+    const nextPages = synopsisPages.filter((_, idx) => idx !== pageIdx);
+    const combined = nextPages.join('\n\n---página---\n\n');
+    onUpdateProject({
+      ...project,
+      synopsis: combined,
+    });
+  };
+
+  const handleClearEntireSynopsis = () => {
+    setShowConfirmClearSynopsis(false);
+    onUpdateProject({
+      ...project,
+      synopsis: '',
+    });
+    onUpdateNovelSynopsis?.({
+      novelId: matchedPublishedNovel?.id,
+      novelTitle: project.title,
+      synopsis: '',
+      category: project.category,
+    });
+    setSynopsisSavedMsg('Sinopsis vaciada por completo.');
+    window.setTimeout(() => {
+      setSynopsisSavedMsg(null);
+    }, 4500);
+  };
+
   const handleSaveSynopsis = () => {
-    const clamped = currentSynopsis.slice(0, MAX_SYNOPSIS_CHARS);
+    const clamped = currentSynopsis.slice(0, 8000);
     onUpdateProject({
       ...project,
       synopsis: clamped,
@@ -1766,47 +1823,107 @@ export const WriteView: React.FC<WriteViewProps> = ({
                 </div>
               </div>
 
-              {/* Cuadro amplio Sinopsis de la historia */}
-              <div className="md:col-span-7 space-y-2.5">
+              {/* Cuadro amplio Sinopsis de la historia con soporte para múltiples páginas */}
+              <div className="md:col-span-7 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="write-story-synopsis"
-                    className="text-sm font-semibold text-[#D4AF37]"
-                  >
-                    Sinopsis de la historia
-                  </label>
+                  <div className="space-y-0.5">
+                    <label className="text-sm font-semibold text-[#D4AF37]">
+                      Sinopsis de la historia
+                    </label>
+                    <span className="block text-[11px] text-[#9C8D80]">
+                      {synopsisPages.length} {synopsisPages.length === 1 ? 'página' : 'páginas'} de presentación
+                    </span>
+                  </div>
                   <span
                     className={`font-mono-tabular text-xs font-medium ${
-                      currentSynopsis.length >= MAX_SYNOPSIS_CHARS
+                      currentSynopsis.length >= 7000
                         ? 'text-red-400'
-                        : currentSynopsis.length >= 1350
+                        : currentSynopsis.length >= 5000
                           ? 'text-amber-300'
                           : 'text-[#C9BFAF]'
                     }`}
                   >
-                    {currentSynopsis.length.toLocaleString('es-AR')} / 1.500 caracteres
+                    {currentSynopsis.length.toLocaleString('es-AR')} caracteres en total
                   </span>
                 </div>
 
-                <textarea
-                  id="write-story-synopsis"
-                  rows={7}
-                  maxLength={MAX_SYNOPSIS_CHARS}
-                  value={currentSynopsis}
-                  onChange={(e) =>
-                    onUpdateProject({
-                      ...project,
-                      synopsis: e.target.value.slice(0, MAX_SYNOPSIS_CHARS),
-                    })
-                  }
-                  placeholder="Contá de qué trata tu novela, el conflicto central, el tono y qué atrapará a tus lectoras desde la primera página..."
-                  className="w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 text-sm leading-relaxed text-[#F5EFE6] placeholder-[#7B6E65] focus:border-[#D4AF37] focus:outline-none resize-y min-h-[175px]"
-                />
+                {/* Páginas individuales de la sinopsis */}
+                <div className="space-y-3">
+                  {synopsisPages.map((pageText, pIdx) => (
+                    <div
+                      key={pIdx}
+                      className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 space-y-2 focus-within:border-[#D4AF37]/60 transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-white/5 pb-1.5">
+                        <span className="text-xs font-semibold text-[#D4AF37]">
+                          Página {pIdx + 1}{' '}
+                          <span className="text-[11px] font-normal text-[#C9BFAF]">
+                            {pIdx === 0
+                              ? '(Sinopsis principal)'
+                              : pIdx === 1
+                                ? '(Advertencias / Tropes)'
+                                : '(Nota adicional)'}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono-tabular text-[11px] text-[#9C8D80]">
+                            {pageText.length.toLocaleString('es-AR')} / {MAX_SYNOPSIS_CHARS}
+                          </span>
+                          {synopsisPages.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSynopsisPage(pIdx)}
+                              className="p-1 rounded text-[#9C8D80] hover:text-red-300 hover:bg-[#3B0C16] transition-colors"
+                              title={`Eliminar página ${pIdx + 1}`}
+                              aria-label={`Eliminar página ${pIdx + 1}`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <p className="text-[11px] text-[#9C8D80]">
-                    Se actualiza al instante en Inicio, Mi Biblioteca y Perfil.
-                  </p>
+                      <textarea
+                        rows={5}
+                        maxLength={MAX_SYNOPSIS_CHARS}
+                        value={pageText}
+                        onChange={(e) => handleUpdateSynopsisPage(pIdx, e.target.value)}
+                        placeholder={
+                          pIdx === 0
+                            ? 'Contá de qué trata tu novela, el conflicto central, el tono y qué atrapará a tus lectoras desde la primera página...'
+                            : 'Escribí aquí advertencias de contenido (TW), notas para lectoras o presentación adicional...'
+                        }
+                        className="w-full bg-transparent text-sm leading-relaxed text-[#F5EFE6] placeholder-[#7B6E65] focus:outline-none resize-y min-h-[120px]"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Botones de acción de la sinopsis */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAddSynopsisPage}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#1E0F14] px-3 py-1.5 text-xs font-medium text-[#D4AF37] hover:bg-[#2A141C] transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>+ Agregar página a la sinopsis</span>
+                    </button>
+
+                    {currentSynopsis.trim().length > 0 && !showConfirmClearSynopsis && (
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmClearSynopsis(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-[#2D0D14] px-2.5 py-1.5 text-xs font-medium text-red-300 hover:bg-[#3D111B] transition-colors"
+                        title="Vaciar la sinopsis de esta novela"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Borrar sinopsis</span>
+                      </button>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={handleSaveSynopsis}
@@ -1816,6 +1933,34 @@ export const WriteView: React.FC<WriteViewProps> = ({
                     <span>Guardar sinopsis</span>
                   </button>
                 </div>
+
+                {/* Cartel de confirmación para borrar sinopsis completa */}
+                {showConfirmClearSynopsis && (
+                  <div className="rounded-xl border border-red-500/50 bg-[#220B10] p-3.5 space-y-2">
+                    <p className="text-xs font-semibold text-red-200">
+                      ¿Seguro que querés vaciar la sinopsis de esta novela?
+                    </p>
+                    <p className="text-[11px] text-[#C9BFAF] leading-relaxed">
+                      Se borrarán todas las páginas y el texto de la sinopsis para que puedas escribirla desde cero.
+                    </p>
+                    <div className="flex items-center justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmClearSynopsis(false)}
+                        className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-3 py-1 text-xs text-[#C9BFAF] hover:text-[#F5EFE6]"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearEntireSynopsis}
+                        className="rounded-lg bg-red-700 px-3 py-1 text-xs font-semibold text-white hover:bg-red-800 transition-colors"
+                      >
+                        Sí, vaciar sinopsis
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {synopsisSavedMsg && (
                   <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-200">

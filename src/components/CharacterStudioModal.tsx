@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -28,6 +28,7 @@ import type {
   CharacterRelation,
   Novel,
   RelationType,
+  UserAccount,
 } from '../types';
 import {
   buildCompositePortraitDataUrl,
@@ -42,7 +43,7 @@ import {
   handleImgFallback,
   resolveSafePortraitUrl,
 } from '../utils/fallbackImages';
-import { loadSavedTreeState } from '../utils/treeStorage';
+import { loadSavedTreeState, saveTreeStateToStorage } from '../utils/treeStorage';
 
 interface CharacterSaveResult {
   ok: boolean;
@@ -65,6 +66,8 @@ interface CharacterStudioModalProps {
     frontalUrl?: string,
     profileUrl?: string,
   ) => Promise<CharacterSaveResult> | void;
+  currentUser?: UserAccount | null;
+  isAuthorOrCreator?: boolean;
 }
 
 const AI_PORTRAIT_GALLERY: Array<{ id: string; label: string; tag: string; url: string }> = [
@@ -327,16 +330,169 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   onAddCharacter,
   onAddRelation,
   onUpdateCharacterPortraits,
+  currentUser,
+  isAuthorOrCreator,
 }) => {
-  const savedTree = loadSavedTreeState(novel.id);
-  const displayCharacters = savedTree ? savedTree.characters : novel.characters;
-  const displayRelations = savedTree ? savedTree.relations : novel.relations;
+  const isAuthor = Boolean(
+    isAuthorOrCreator ??
+      (currentUser &&
+        (currentUser.isFounder ||
+          Boolean(currentUser.isCreator) ||
+          currentUser.id === novel.authorId ||
+          currentUser.name.toLowerCase() === novel.authorName.toLowerCase() ||
+          Boolean(novel.coAuthorEmail && currentUser.email === novel.coAuthorEmail)))
+  );
+
+  const [treeCharacters, setTreeCharacters] = useState<CharacterProfile[]>(() => {
+    const saved = loadSavedTreeState(novel.id);
+    return saved ? saved.characters : novel.characters ?? [];
+  });
+  const [treeRelations, setTreeRelations] = useState<CharacterRelation[]>(() => {
+    const saved = loadSavedTreeState(novel.id);
+    return saved ? saved.relations : novel.relations ?? [];
+  });
+
+  const displayCharacters = useMemo(() => {
+    if (isAuthor) return treeCharacters;
+    return treeCharacters.filter((c) => !c.isSecret || c.secretUnlocked);
+  }, [treeCharacters, isAuthor]);
+
+  const displayRelations = useMemo(() => {
+    if (isAuthor) return treeRelations;
+    return treeRelations.filter((r) => !r.isSecret || r.secretUnlocked);
+  }, [treeRelations, isAuthor]);
+
+  const handleToggleRelationSecret = (relId: string) => {
+    const nextRels = treeRelations.map((r) => {
+      if (r.id === relId) {
+        const nextSecret = !r.isSecret;
+        return {
+          ...r,
+          isSecret: nextSecret,
+          secretUnlocked: nextSecret ? false : undefined,
+        };
+      }
+      return r;
+    });
+    setTreeRelations(nextRels);
+    saveTreeStateToStorage(novel.id, {
+      characters: treeCharacters,
+      relations: nextRels,
+    });
+  };
+
+  const handleToggleCharacterSecret = (charId: string) => {
+    const nextChars = treeCharacters.map((c) => {
+      if (c.id === charId) {
+        const nextSecret = !c.isSecret;
+        return {
+          ...c,
+          isSecret: nextSecret,
+          secretUnlocked: nextSecret ? false : undefined,
+        };
+      }
+      return c;
+    });
+    setTreeCharacters(nextChars);
+    saveTreeStateToStorage(novel.id, {
+      characters: nextChars,
+      relations: treeRelations,
+    });
+  };
+
+  const handleDeleteRelation = (relId: string) => {
+    const nextRels = treeRelations.filter((r) => r.id !== relId);
+    setTreeRelations(nextRels);
+    saveTreeStateToStorage(novel.id, {
+      characters: treeCharacters,
+      relations: nextRels,
+    });
+  };
 
   const [studioTab, setStudioTab] = useState<'tree' | 'creator'>('tree');
   const [selectedCharId, setSelectedCharId] = useState<string>(displayCharacters[0]?.id ?? '');
   const [portraitView, setPortraitView] = useState<'frontal' | 'perfil'>('frontal');
   const [zoomLevel, setZoomLevel] = useState(1);
   const [revealedSpoilerIds, setRevealedSpoilerIds] = useState<string[]>([]);
+
+  // Interactive Tree Dragging & Layout saving state (Author-only)
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [draggingCharId, setDraggingCharId] = useState<string | null>(null);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [layoutSavedMsg, setLayoutSavedMsg] = useState<string | null>(null);
+
+  const getSvgPoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const svgPoint = pt.matrixTransform(ctm.inverse());
+    return {
+      x: Math.round(svgPoint.x),
+      y: Math.round(svgPoint.y),
+    };
+  };
+
+  const handleNodePointerDown = (charId: string, e: React.PointerEvent) => {
+    if (!isAuthor) return;
+    const char = treeCharacters.find((c) => c.id === charId);
+    if (!char) return;
+    const pt = getSvgPoint(e.clientX, e.clientY);
+    if (pt) {
+      setDragOffset({
+        x: pt.x - char.position.x,
+        y: pt.y - char.position.y,
+      });
+    }
+    setDraggingCharId(charId);
+    setSelectedCharId(charId);
+    try {
+      (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSvgPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!isAuthor || !draggingCharId) return;
+    const pt = getSvgPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    const targetX = Math.max(55, Math.min(745, pt.x - dragOffset.x));
+    const targetY = Math.max(55, Math.min(395, pt.y - dragOffset.y));
+    setTreeCharacters((prev) =>
+      prev.map((c) =>
+        c.id === draggingCharId ? { ...c, position: { x: targetX, y: targetY } } : c,
+      ),
+    );
+  };
+
+  const handleNodePointerUp = (e: React.PointerEvent) => {
+    if (!isAuthor || !draggingCharId) return;
+    try {
+      (e.currentTarget as Element).releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    setDraggingCharId(null);
+    saveTreeStateToStorage(novel.id, {
+      characters: treeCharacters,
+      relations: treeRelations,
+    });
+    setLayoutSavedMsg('✓ Posiciones y fotos guardadas');
+    setTimeout(() => setLayoutSavedMsg(null), 3000);
+  };
+
+  const handleSaveTreeLayout = () => {
+    saveTreeStateToStorage(novel.id, {
+      characters: treeCharacters,
+      relations: treeRelations,
+    });
+    setLayoutSavedMsg('✓ Posiciones y fotos guardadas');
+    setTimeout(() => setLayoutSavedMsg(null), 3000);
+  };
 
   // Existing character photo edit controls & Profile Image Selector
   const treeFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -365,6 +521,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   const [relTo, setRelTo] = useState(displayCharacters[1]?.id ?? '');
   const [relType, setRelType] = useState<RelationType>('Aliados');
   const [relLabel, setRelLabel] = useState('');
+  const [relIsSecret, setRelIsSecret] = useState(false);
 
   // 7-step Creator state + Smart Trait Search + Custom Upload/Camera/AI
   const creatorFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -995,26 +1152,33 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="flex rounded-xl border border-[#3B161E] bg-[#0B090A] p-1">
-              <button
-                onClick={() => setStudioTab('tree')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  studioTab === 'tree' ? 'bg-[#5C1624] text-[#F5EFE6]' : 'text-[#C9BFAF]'
-                }`}
-              >
-                <GitFork className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>Árbol Genealógico</span>
-              </button>
-              <button
-                onClick={() => setStudioTab('creator')}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  studioTab === 'creator' ? 'bg-[#5C1624] text-[#F5EFE6]' : 'text-[#C9BFAF]'
-                }`}
-              >
-                <UserPlus className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>Creador 7 Pasos</span>
-              </button>
-            </div>
+            {isAuthor ? (
+              <div className="flex rounded-xl border border-[#3B161E] bg-[#0B090A] p-1">
+                <button
+                  onClick={() => setStudioTab('tree')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    studioTab === 'tree' ? 'bg-[#5C1624] text-[#F5EFE6]' : 'text-[#C9BFAF]'
+                  }`}
+                >
+                  <GitFork className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>Árbol Genealógico</span>
+                </button>
+                <button
+                  onClick={() => setStudioTab('creator')}
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    studioTab === 'creator' ? 'bg-[#5C1624] text-[#F5EFE6]' : 'text-[#C9BFAF]'
+                  }`}
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span>Creador 7 Pasos</span>
+                </button>
+              </div>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#3B161E] bg-[#0B090A] px-3 py-1.5 text-xs font-semibold text-[#D4AF37]">
+                <GitFork className="w-3.5 h-3.5" />
+                <span>Árbol Genealógico · Modo Lectura</span>
+              </span>
+            )}
 
             <button
               onClick={onClose}
@@ -1044,13 +1208,46 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       </span>
                     ))}
                   </div>
-                  <span className="text-xs text-[#D4AF37] font-mono-tabular">
-                    Progreso actual: Cap. {currentReadingChapter}
-                  </span>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {isAuthor && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleSaveTreeLayout}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/50 bg-[#140F11] px-2.5 py-1 text-xs text-[#D4AF37] hover:bg-[#5C1624] transition-colors"
+                          title="Guardar las posiciones exactas de las tarjetas en el lienzo"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                          <span>Guardar acomodo</span>
+                        </button>
+                        {layoutSavedMsg && (
+                          <span className="text-[11px] font-semibold text-emerald-400 bg-emerald-950/70 border border-emerald-500/40 px-2 py-0.5 rounded-lg animate-fade-in">
+                            {layoutSavedMsg}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    <span className="text-xs text-[#D4AF37] font-mono-tabular">
+                      Progreso actual: Cap. {currentReadingChapter}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] relative overflow-x-auto">
-                  <svg viewBox="0 0 800 450" className="w-full min-w-[600px] h-[400px]">
+                <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] relative overflow-x-auto select-none">
+                  {isAuthor && (
+                    <div className="absolute top-2.5 right-3 z-10 pointer-events-none">
+                      <span className="text-[10px] text-[#D4AF37]/80 bg-[#0B090A]/85 px-2 py-0.5 rounded border border-[#3B161E]">
+                        Arrastrá los personajes para acomodarlos
+                      </span>
+                    </div>
+                  )}
+                  <svg
+                    ref={svgRef}
+                    viewBox="0 0 800 450"
+                    className="w-full min-w-[600px] h-[400px] touch-none"
+                    onPointerMove={handleSvgPointerMove}
+                  >
                     <defs>
                       <radialGradient id="nodeGlow" cx="50%" cy="50%" r="50%">
                         <stop offset="0%" stopColor="#5C1624" stopOpacity="0.6" />
@@ -1068,16 +1265,17 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       const my = (from.position.y + to.position.y) / 2 + curveLift;
                       const color = RELATION_COLORS[rel.type];
                       const badgeText = (rel.label || rel.type).slice(0, 20);
-                      const badgeW = Math.max(72, badgeText.length * 6.5 + 16);
+                      const isSecretLocked = Boolean(rel.isSecret && !rel.secretUnlocked);
+                      const badgeW = Math.max(72, badgeText.length * 6.5 + (isSecretLocked ? 32 : 16));
                       return (
                         <g key={rel.id}>
                           <path
                             d={`M ${from.position.x} ${from.position.y} Q ${mx} ${my} ${to.position.x} ${to.position.y}`}
                             fill="none"
-                            stroke={color}
+                            stroke={isSecretLocked ? '#D97706' : color}
                             strokeWidth="2"
-                            strokeDasharray={rel.type === 'Rivales' ? '5 4' : undefined}
-                            opacity="0.78"
+                            strokeDasharray={rel.type === 'Rivales' || isSecretLocked ? '5 4' : undefined}
+                            opacity={isSecretLocked ? '0.65' : '0.78'}
                           />
                           <rect
                             x={mx - badgeW / 2}
@@ -1086,18 +1284,18 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             height="18"
                             rx="4"
                             fill="#0B090A"
-                            stroke={color}
-                            strokeOpacity="0.5"
+                            stroke={isSecretLocked ? '#D97706' : color}
+                            strokeOpacity={isSecretLocked ? '0.9' : '0.5'}
                           />
                           <text
                             x={mx}
                             y={my + 3}
                             textAnchor="middle"
-                            fill={color}
+                            fill={isSecretLocked ? '#FBBF24' : color}
                             fontSize="10"
                             fontWeight="600"
                           >
-                            {badgeText}
+                            {isSecretLocked ? `🔒 ${badgeText}` : badgeText}
                           </text>
                         </g>
                       );
@@ -1106,14 +1304,17 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     {/* Character Nodes */}
                     {displayCharacters.map((char) => {
                       const isSel = selectedChar?.id === char.id;
+                      const isCharSecret = Boolean(char.isSecret && !char.secretUnlocked);
                       return (
                         <g
                           key={char.id}
+                          onPointerDown={(e) => handleNodePointerDown(char.id, e)}
+                          onPointerUp={handleNodePointerUp}
                           onClick={() => {
                             setSelectedCharId(char.id);
                             setZoomLevel(1);
                           }}
-                          className="cursor-pointer"
+                          className={isAuthor ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'}
                         >
                           <circle
                             cx={char.position.x}
@@ -1129,7 +1330,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             cy={char.position.y}
                             r="37"
                             fill="#0B090A"
-                            stroke={isSel ? '#D4AF37' : '#5C1624'}
+                            stroke={isSel ? '#D4AF37' : isCharSecret ? '#D97706' : '#5C1624'}
                             strokeWidth={isSel ? '3' : '2'}
                           />
                           <image
@@ -1141,6 +1342,12 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             preserveAspectRatio="xMidYMid slice"
                             clipPath={`url(#clip-${char.id})`}
                           />
+                          {isCharSecret && (
+                            <g transform={`translate(${char.position.x + 18}, ${char.position.y - 32})`}>
+                              <circle cx="8" cy="8" r="9" fill="#0B090A" stroke="#D4AF37" strokeWidth="1.5" />
+                              <text x="8" y="11" textAnchor="middle" fontSize="9">🔒</text>
+                            </g>
+                          )}
                           <rect
                             x={char.position.x - 68}
                             y={char.position.y + 42}
@@ -1166,64 +1373,205 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                   </svg>
                 </div>
 
-                {/* Add Relationship Connector */}
-                {displayCharacters.length >= 2 && (
-                  <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-4">
-                    <p className="text-xs font-medium text-[#D4AF37] mb-2.5">
-                      Conectar relación en el árbol
-                    </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      <select
-                        value={relFrom}
-                        onChange={(e) => setRelFrom(e.target.value)}
-                        className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
-                      >
-                        {displayCharacters.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={relType}
-                        onChange={(e) => setRelType(e.target.value as RelationType)}
-                        className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
-                      >
-                        {(Object.keys(RELATION_COLORS) as RelationType[]).map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={relTo}
-                        onChange={(e) => setRelTo(e.target.value)}
-                        className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
-                      >
-                        {displayCharacters.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!relFrom || !relTo || relFrom === relTo) return;
-                          onAddRelation(novel.id, {
-                            id: `rel_${Date.now()}`,
-                            fromId: relFrom,
-                            toId: relTo,
-                            type: relType,
-                            label: relLabel || relType,
-                          });
-                          setRelLabel('');
-                        }}
-                        className="rounded-lg bg-[#5C1624] border border-[#D4AF37]/40 px-3 py-2 text-xs font-medium text-[#F5EFE6] hover:bg-[#701B2D]"
-                      >
-                        Conectar
-                      </button>
+                {/* Add Relationship Connector & Relaciones creadas list (SOLO Autora / Creadora) */}
+                {isAuthor && treeCharacters.length >= 2 && (
+                  <div className="space-y-4">
+                    <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-semibold text-[#D4AF37] uppercase tracking-wider">
+                          Conectar relación en el árbol
+                        </p>
+                        <span className="text-[11px] text-[#9C8D80]">
+                          Solo la autora puede crear y desbloquear vínculos
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-[#C9BFAF] mb-1">Personaje 1</label>
+                          <select
+                            value={relFrom}
+                            onChange={(e) => setRelFrom(e.target.value)}
+                            className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                          >
+                            {treeCharacters.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[#C9BFAF] mb-1">Tipo de vínculo</label>
+                          <select
+                            value={relType}
+                            onChange={(e) => setRelType(e.target.value as RelationType)}
+                            className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                          >
+                            {(Object.keys(RELATION_COLORS) as RelationType[]).map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-[#C9BFAF] mb-1">Personaje 2</label>
+                          <select
+                            value={relTo}
+                            onChange={(e) => setRelTo(e.target.value)}
+                            className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6]"
+                          >
+                            {treeCharacters.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        <div>
+                          <label className="block text-[10px] text-[#C9BFAF] mb-1">Parentesco / Etiqueta personalizada</label>
+                          <input
+                            type="text"
+                            value={relLabel}
+                            onChange={(e) => setRelLabel(e.target.value)}
+                            placeholder="Ej. Hermano/a, Madre, Hija, Rival, Esposo"
+                            className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6] placeholder-[#6E625B]"
+                          />
+                        </div>
+                        <div className="flex flex-col justify-end">
+                          <label className="flex items-center gap-2 cursor-pointer rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-2 text-xs text-[#F5EFE6] hover:border-[#D4AF37]/50">
+                            <input
+                              type="checkbox"
+                              checked={relIsSecret}
+                              onChange={(e) => setRelIsSecret(e.target.checked)}
+                              className="accent-[#D4AF37] w-3.5 h-3.5"
+                            />
+                            <span className="flex items-center gap-1 text-[11px] text-[#FAF3E0]">
+                              <Lock className="w-3.5 h-3.5 text-amber-400" />
+                              <span>🔒 Vínculo secreto (Ocultar a lectores)</span>
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!relFrom || !relTo || relFrom === relTo) return;
+                            const newRel: CharacterRelation = {
+                              id: `rel_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+                              fromId: relFrom,
+                              toId: relTo,
+                              type: relType,
+                              label: relLabel.trim() || relType,
+                              isSecret: relIsSecret,
+                              secretUnlocked: false,
+                            };
+                            const nextRels = [...treeRelations, newRel];
+                            setTreeRelations(nextRels);
+                            saveTreeStateToStorage(novel.id, {
+                              characters: treeCharacters,
+                              relations: nextRels,
+                            });
+                            onAddRelation(novel.id, newRel);
+                            setRelLabel('');
+                            setRelIsSecret(false);
+                            setLayoutSavedMsg('✓ Vínculo creado y guardado');
+                            setTimeout(() => setLayoutSavedMsg(null), 3000);
+                          }}
+                          className="rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 px-4 py-2 text-xs font-semibold text-[#F5EFE6] hover:bg-[#701B2D] transition-colors"
+                        >
+                          Conectar relación
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Lista de Relaciones Creadas (Control de privacidad y borrado) */}
+                    {treeRelations.length > 0 && (
+                      <div className="rounded-xl border border-[#3B161E] bg-[#140F11] p-4 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <p className="text-xs font-semibold text-[#D4AF37] uppercase tracking-wider">
+                            Relaciones creadas ({treeRelations.length})
+                          </p>
+                          <span className="text-[11px] text-[#9C8D80]">
+                            Control de privacidad y candados anti-spoiler
+                          </span>
+                        </div>
+
+                        <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                          {treeRelations.map((rel) => {
+                            const from = treeCharacters.find((c) => c.id === rel.fromId);
+                            const to = treeCharacters.find((c) => c.id === rel.toId);
+                            if (!from || !to) return null;
+                            const isLockedSecret = Boolean(rel.isSecret && !rel.secretUnlocked);
+
+                            return (
+                              <div
+                                key={rel.id}
+                                className="rounded-lg border border-[#3B161E] bg-[#0B090A] p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-[#F5EFE6] font-medium truncate">
+                                    <strong>{from.name}</strong> ↔ <strong>{to.name}</strong>:{' '}
+                                    <span className="text-[#D4AF37]">{rel.label || rel.type}</span>
+                                  </span>
+                                  {isLockedSecret ? (
+                                    <span className="inline-flex items-center gap-1 rounded bg-amber-950/70 border border-amber-500/40 px-2 py-0.5 text-[10px] text-amber-300 font-semibold shrink-0">
+                                      <Lock className="w-3 h-3" />
+                                      <span>Oculto para lectores</span>
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 rounded bg-emerald-950/70 border border-emerald-500/40 px-2 py-0.5 text-[10px] text-emerald-300 font-semibold shrink-0">
+                                      <Unlock className="w-3 h-3" />
+                                      <span>Público</span>
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleRelationSecret(rel.id)}
+                                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                      isLockedSecret
+                                        ? 'border border-[#D4AF37] bg-[#5C1624] text-[#FAF3E0] hover:bg-[#701B2D]'
+                                        : 'border border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:text-[#F5EFE6]'
+                                    }`}
+                                    title="Alternar si este vínculo está oculto o visible para las lectoras"
+                                  >
+                                    {isLockedSecret ? (
+                                      <>
+                                        <Lock className="w-3 h-3 text-[#D4AF37]" />
+                                        <span>🔒 Bloqueado (Secreto)</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Unlock className="w-3 h-3 text-emerald-400" />
+                                        <span>🔓 Desbloqueado (Público)</span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRelation(rel.id)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/30 bg-[#2D0D14] p-1.5 text-xs text-red-300 hover:bg-[#4D1422] transition-colors"
+                                    title="Eliminar este vínculo de la novela"
+                                    aria-label="Eliminar relación"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1261,6 +1609,44 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {/* Control de Privacidad / Secreto del Personaje (Solo Autora) */}
+                    {isAuthor && (
+                      <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleCharacterSecret(selectedChar.id)}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            selectedChar.isSecret && !selectedChar.secretUnlocked
+                              ? 'border border-[#D4AF37] bg-[#5C1624] text-[#FAF3E0] hover:bg-[#701B2D]'
+                              : 'border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:text-[#F5EFE6]'
+                          }`}
+                          title="Alternar si este personaje está oculto o visible para lectores"
+                        >
+                          {selectedChar.isSecret && !selectedChar.secretUnlocked ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5 text-[#D4AF37]" />
+                              <span>🔒 Oculto para lectores</span>
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>🔓 Visible para lectores</span>
+                            </>
+                          )}
+                        </button>
+                        {selectedChar.isSecret && !selectedChar.secretUnlocked && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCharacterSecret(selectedChar.id)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-2.5 py-1 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            <span>🔓 Revelar ahora</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {/* Interactive Zoom Portrait Frame (shows staged preview if pending save) */}
                     {(() => {
@@ -1329,33 +1715,36 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                                 </button>
                               </div>
 
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={generatingImg}
-                                  onClick={() =>
-                                    handleApplyInternalPhotorealisticPortrait(
-                                      portraitView,
-                                      selectedChar,
-                                      true,
-                                    )
-                                  }
-                                  className="flex items-center gap-1.5 rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-60"
-                                  title="Generar retrato fotorrealista editorial 100 % interno según los rasgos del personaje"
-                                >
-                                  {generatingImg ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
-                                  ) : (
-                                    <Wand2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                                  )}
-                                  <span>Estudio Real</span>
-                                </button>
-                              </div>
+                              {isAuthor && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={generatingImg}
+                                    onClick={() =>
+                                      handleApplyInternalPhotorealisticPortrait(
+                                        portraitView,
+                                        selectedChar,
+                                        true,
+                                      )
+                                    }
+                                    className="flex items-center gap-1.5 rounded-lg bg-[#5C1624] border border-[#D4AF37]/60 px-2.5 py-1.5 text-[11px] font-medium text-[#F5EFE6] hover:bg-[#701B2D] disabled:opacity-60"
+                                    title="Generar retrato fotorrealista editorial 100 % interno según los rasgos del personaje"
+                                  >
+                                    {generatingImg ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D4AF37]" />
+                                    ) : (
+                                      <Wand2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                    )}
+                                    <span>Estudio Real</span>
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           </div>
 
-                          {/* Selector de Imagen de Perfil (Galería Editorial · Cámara · Archivo/URL) + Guardado en Firestore */}
-                          <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-3">
+                          {/* Selector de Imagen de Perfil (Galería Editorial · Cámara · Archivo/URL) + Guardado en Firestore (Solo Autora) */}
+                          {isAuthor && (
+                            <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-3">
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                               <p className="text-[11px] font-semibold uppercase tracking-wider text-[#D4AF37]">
                                 Selector de imagen ({portraitView === 'frontal' ? 'Frontal' : 'Perfil'})
@@ -1617,6 +2006,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                               </p>
                             )}
                           </div>
+                        )}
                         </>
                       );
                     })()}

@@ -2728,6 +2728,37 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </div>
               )}
 
+              {chapter.id.startsWith('synopsis_intro_') && totalChapterPages > 1 && (
+                <div className="mt-3.5 flex items-center justify-between rounded-xl border border-[#D4AF37]/45 bg-[#5C1624]/20 px-3.5 py-2">
+                  <span className="text-xs text-[#D4AF37] font-semibold">
+                    Sinopsis de la obra · Página {safeChapterPageIndex + 1} de {totalChapterPages}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeChapterPageIndex === 0}
+                      onClick={handlePrevReader}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-xs text-[#F5EFE6] hover:border-[#D4AF37] disabled:opacity-30"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Anterior</span>
+                    </button>
+                    <span className="font-mono-tabular text-xs font-semibold text-[#D4AF37]">
+                      {safeChapterPageIndex + 1} / {totalChapterPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeChapterPageIndex >= totalChapterPages - 1}
+                      onClick={handleAdvanceReader}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-xs text-[#F5EFE6] hover:border-[#D4AF37] disabled:opacity-30"
+                    >
+                      <span>Siguiente</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {!immersiveMode && (
                 <p className={`text-xs mt-2 ${isLightPaper ? 'text-stone-600' : 'text-[#A89A8E]'}`}>
                   Tocá cualquier párrafo para abrir comentarios{novel.glossary && novel.glossary.length > 0 ? ', o tocá las palabras subrayadas para abrir el glosario flotante' : ''}.
@@ -2742,13 +2773,37 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <span className="truncate text-[#D4AF37] uppercase tracking-wider font-medium">
                 {chapter.title}
               </span>
-              <span
-                className={`font-mono-tabular shrink-0 ${
-                  isLightPaper ? 'text-stone-600' : 'text-[#A89A8E]'
-                }`}
-              >
-                Página {safeChapterPageIndex + 1} de {totalChapterPages}
-              </span>
+              <div className="flex items-center gap-2">
+                {totalChapterPages > 1 && (
+                  <button
+                    type="button"
+                    disabled={safeChapterPageIndex === 0}
+                    onClick={handlePrevReader}
+                    className="p-1 rounded border border-[#3B161E] bg-[#0B090A] text-[#F5EFE6] hover:border-[#D4AF37] disabled:opacity-30"
+                    title="Página anterior"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  </button>
+                )}
+                <span
+                  className={`font-mono-tabular shrink-0 ${
+                    isLightPaper ? 'text-stone-600' : 'text-[#A89A8E]'
+                  }`}
+                >
+                  Página {safeChapterPageIndex + 1} de {totalChapterPages}
+                </span>
+                {totalChapterPages > 1 && (
+                  <button
+                    type="button"
+                    disabled={safeChapterPageIndex >= totalChapterPages - 1}
+                    onClick={handleAdvanceReader}
+                    className="p-1 rounded border border-[#3B161E] bg-[#0B090A] text-[#F5EFE6] hover:border-[#D4AF37] disabled:opacity-30"
+                    title="Siguiente página"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  </button>
+                )}
+              </div>
             </div>
             )}
 
