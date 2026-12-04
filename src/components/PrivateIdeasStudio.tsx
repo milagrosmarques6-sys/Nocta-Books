@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightCircle,
   BookPlus,
@@ -15,6 +15,20 @@ import {
 } from 'lucide-react';
 import type { Novel, PrivateIdeaNote, PrivateIdeaTag } from '../types';
 import { countProseWords } from '../utils/chapterPagination';
+import {
+  EDITOR_FONT_OPTIONS,
+  loadEditorAestheticPrefs,
+  saveEditorAestheticPrefs,
+  stripEditorialMarkupToPlainText,
+  type EditorAestheticPrefs,
+} from '../utils/richEditorial';
+import {
+  DEFAULT_ACTIVE_FORMAT,
+  RichEditableSurface,
+  type ActiveFormattingState,
+  type RichEditableSurfaceHandle,
+} from './RichEditableSurface';
+import { RichEditorialToolbar } from './RichEditorialToolbar';
 
 export const PRIVATE_IDEA_TAGS: PrivateIdeaTag[] = [
   'Idea de historia',
@@ -37,6 +51,8 @@ interface PrivateIdeasStudioProps {
   currentProjectTitle: string;
   myPublishedNovels: Novel[];
   paperMode: 'blanca' | 'nocturna';
+  editorPrefs?: EditorAestheticPrefs;
+  onUpdateEditorPrefs?: (patch: Partial<EditorAestheticPrefs>) => void;
   onChangePaperMode: (mode: 'blanca' | 'nocturna') => void;
   onUpdateIdeas: (nextIdeas: PrivateIdeaNote[]) => void;
   onConvertToChapter: (params: {
@@ -53,6 +69,8 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
   currentProjectTitle,
   myPublishedNovels,
   paperMode,
+  editorPrefs: controlledPrefs,
+  onUpdateEditorPrefs,
   onChangePaperMode,
   onUpdateIdeas,
   onConvertToChapter,
@@ -68,8 +86,32 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
   const [keepIdeaCopy, setKeepIdeaCopy] = useState(true);
   const [convertError, setConvertError] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [activeFormat, setActiveFormat] = useState<ActiveFormattingState>(DEFAULT_ACTIVE_FORMAT);
 
-  const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [localPrefs, setLocalPrefs] = useState<EditorAestheticPrefs>(() =>
+    loadEditorAestheticPrefs(paperMode),
+  );
+  const prefs = controlledPrefs ?? localPrefs;
+
+  const updatePrefs = useCallback(
+    (patch: Partial<EditorAestheticPrefs>) => {
+      if (onUpdateEditorPrefs) {
+        onUpdateEditorPrefs(patch);
+      } else {
+        setLocalPrefs((prev) => {
+          const next = { ...prev, ...patch };
+          saveEditorAestheticPrefs(next);
+          return next;
+        });
+        if (patch.paper === 'blanca' || patch.paper === 'nocturna') {
+          onChangePaperMode(patch.paper);
+        }
+      }
+    },
+    [onChangePaperMode, onUpdateEditorPrefs],
+  );
+
+  const surfaceRef = useRef<RichEditableSurfaceHandle | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -92,7 +134,8 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
         return false;
       }
       if (!q) return true;
-      const haystack = `${idea.title} ${idea.tag} ${idea.content}`
+      const plainContent = stripEditorialMarkupToPlainText(idea.content);
+      const haystack = `${idea.title} ${idea.tag} ${plainContent}`
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase();
@@ -108,32 +151,6 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
       null
     );
   }, [activeIdeaId, filteredIdeas, ideas]);
-
-  // Crecimiento suave de la hoja sin colapsar height a 'auto' para evitar saltos de cursor o scroll
-  useLayoutEffect(() => {
-    const el = editorTextareaRef.current;
-    if (!el || !activeIdea) return;
-    const minH = 420;
-    const savedScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
-    const currentH = parseFloat(el.style.height || '0') || minH;
-
-    if (el.scrollHeight > currentH + 2) {
-      el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
-    } else {
-      const lineCount = Math.max(1, activeIdea.content.split('\n').length);
-      const estimatedH = Math.max(minH, lineCount * 31 + 48);
-      if (estimatedH < currentH - 40) {
-        el.style.height = `${estimatedH}px`;
-        if (el.scrollHeight > estimatedH + 2) {
-          el.style.height = `${Math.max(minH, el.scrollHeight)}px`;
-        }
-      }
-    }
-
-    if (typeof window !== 'undefined' && Math.abs(window.scrollY - savedScrollY) > 2) {
-      window.scrollTo(window.scrollX, savedScrollY);
-    }
-  }, [activeIdea?.id, activeIdea?.content]);
 
   const handleCreateIdea = (overrideTag?: PrivateIdeaTag) => {
     const tagToUse =
@@ -241,7 +258,16 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
     return myPublishedNovels.filter((n) => n.title.trim().toLowerCase() !== cleanCurrent);
   }, [currentProjectTitle, myPublishedNovels]);
 
-  const isBlanca = paperMode === 'blanca';
+  const fontOption =
+    EDITOR_FONT_OPTIONS.find((f) => f.id === prefs.font) ?? EDITOR_FONT_OPTIONS[0];
+  const isLightPaper = prefs.paper === 'blanca' || prefs.paper === 'crema';
+
+  const paperSheetClass =
+    prefs.paper === 'blanca'
+      ? 'write-paper-sheet-white border-[#E5DED3] bg-[#FFFFFF] text-[#1A1A1A] shadow-[0_14px_40px_rgba(0,0,0,0.45)]'
+      : prefs.paper === 'crema'
+        ? 'write-paper-sheet-cream border-[#DFD2B8] bg-[#F8F3E6] text-[#241C16] shadow-[0_14px_40px_rgba(0,0,0,0.4)]'
+        : 'write-paper-sheet-burgundy border-[#5C1624] bg-[#17090D] text-[#F5EFE6] shadow-xl';
 
   return (
     <div className="space-y-5">
@@ -258,7 +284,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
               <span>Borradores e Ideas</span>
             </h3>
             <p className="text-xs text-[#C9BFAF]">
-              Guardá escenas sueltas, diálogos, giros de trama o fichas de personajes con autoguardado real y convertilos en capítulo cuando estén listos.
+              Guardá escenas sueltas, diálogos, checklists de escenas o cartas con resaltado en colores suaves y autoguardado real.
             </p>
           </div>
 
@@ -342,7 +368,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
         )}
       </section>
 
-      {/* Cuaderno de 2 columnas: Tarjetas a la izquierda + Hoja limpia de escritura a la derecha */}
+      {/* Cuaderno de 2 columnas: Tarjetas a la izquierda + Hoja aesthetic de escritura a la derecha */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Lista de Tarjetas / Notas Privadas */}
         <aside className="lg:col-span-4 rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 space-y-3">
@@ -400,6 +426,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
               {filteredIdeas.map((idea) => {
                 const isSelected = Boolean(activeIdea && activeIdea.id === idea.id);
                 const words = countProseWords(idea.content);
+                const plainPreview = stripEditorialMarkupToPlainText(idea.content).trim();
                 return (
                   <article
                     key={idea.id}
@@ -428,7 +455,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                         {idea.title || 'Sin título'}
                       </h4>
                       <p className="text-xs text-[#C9BFAF] line-clamp-2 leading-relaxed">
-                        {idea.content.trim() || 'Nota vacía — tocá para empezar a escribir...'}
+                        {plainPreview || 'Nota vacía — tocá para empezar a escribir...'}
                       </p>
                     </div>
 
@@ -463,7 +490,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
           )}
         </aside>
 
-        {/* Área de escritura amplia (Hoja Blanca o Hoja Nocturna sin saltos de cursor) */}
+        {/* Área de escritura amplia con barra editorial completa + Checklist interactivo */}
         <div className="lg:col-span-8">
           {activeIdea ? (
             <div className="space-y-3">
@@ -478,35 +505,45 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {/* Selector Hoja Blanca / Hoja Nocturna */}
                     <div
                       role="group"
-                      aria-label="Modo de hoja del cuaderno de ideas"
+                      aria-label="Modo rápido de hoja"
                       className="inline-flex items-center rounded-lg border border-[#3B161E] bg-[#0B090A] p-0.5"
                     >
                       <button
                         type="button"
-                        onClick={() => onChangePaperMode('blanca')}
+                        onClick={() => updatePrefs({ paper: 'blanca' })}
                         className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          isBlanca
+                          prefs.paper === 'blanca'
                             ? 'bg-[#FFFFFF] text-[#1A1A1A] font-semibold shadow-sm'
                             : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                         }`}
                       >
                         <FileText className="w-3 h-3" />
-                        <span>Hoja Blanca</span>
+                        <span>Blanca</span>
                       </button>
                       <button
                         type="button"
-                        onClick={() => onChangePaperMode('nocturna')}
+                        onClick={() => updatePrefs({ paper: 'crema' })}
                         className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
-                          !isBlanca
+                          prefs.paper === 'crema'
+                            ? 'bg-[#F8F3E6] text-[#241C16] font-semibold shadow-sm'
+                            : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                        }`}
+                      >
+                        <span>Crema</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => updatePrefs({ paper: 'nocturna' })}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          prefs.paper === 'nocturna'
                             ? 'bg-[#5C1624] text-[#FAF3E0] font-semibold'
                             : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                         }`}
                       >
                         <Moon className="w-3 h-3 text-[#D4AF37]" />
-                        <span>Hoja Nocturna</span>
+                        <span>Nocturna</span>
                       </button>
                     </div>
 
@@ -554,17 +591,29 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                 </div>
               </div>
 
+              {/* Barra editorial completa con Checklist para Borradores e Ideas */}
+              <div className="sticky top-2 z-30">
+                <RichEditorialToolbar
+                  prefs={prefs}
+                  activeFormat={activeFormat}
+                  showChecklistButton={true}
+                  onUpdatePrefs={updatePrefs}
+                  onToggleFormat={(cmd) => surfaceRef.current?.toggleFormat(cmd)}
+                  onApplyHighlight={(colorId) => surfaceRef.current?.applyHighlight(colorId)}
+                  onRemoveHighlight={() => surfaceRef.current?.removeHighlight()}
+                  onApplyTextColor={(hex) => surfaceRef.current?.applyTextColor(hex)}
+                  onSetAlignment={(align) => surfaceRef.current?.setAlignment(align)}
+                  onInsertDivider={(sym) => surfaceRef.current?.insertOrnamentalDivider(sym)}
+                  onInsertBox={(box) => surfaceRef.current?.insertBox(box)}
+                  onInsertChecklist={() => surfaceRef.current?.insertChecklist()}
+                />
+              </div>
+
               {/* Hoja limpia tipo documento */}
-              <div
-                className={`rounded-2xl border transition-colors ${
-                  isBlanca
-                    ? 'border-[#E5DED3] bg-[#FFFFFF] text-[#1A1A1A] shadow-[0_14px_40px_rgba(0,0,0,0.45)]'
-                    : 'border-[#3B161E] bg-[#140F11] text-[#F5EFE6] shadow-none'
-                }`}
-              >
+              <div className={`rounded-2xl border transition-colors ${paperSheetClass}`}>
                 <div
                   className={`px-6 sm:px-14 pt-8 pb-4 border-b ${
-                    isBlanca ? 'border-[#EFEAE2]' : 'border-[#2B141A]'
+                    isLightPaper ? 'border-[#E6DFD3]' : 'border-[#34141D]'
                   }`}
                 >
                   <input
@@ -578,28 +627,29 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                     placeholder="Título de tu idea, escena o diálogo..."
                     aria-label="Título de la idea o borrador"
                     className={`w-full font-display text-2xl sm:text-3xl font-semibold bg-transparent focus:outline-none ${
-                      isBlanca
-                        ? 'text-[#1A1A1A] placeholder-[#9B9489]'
-                        : 'text-[#F5EFE6] placeholder-[#6E625B]'
+                      isLightPaper
+                        ? 'text-[#1F1915] placeholder-[#9B9489]'
+                        : 'text-[#F5EFE6] placeholder-[#7D6A6B]'
                     }`}
                   />
                 </div>
 
                 <div className="px-6 sm:px-14 py-6">
-                  <textarea
-                    ref={editorTextareaRef}
-                    key={`idea_body_${activeIdea.id}`}
+                  <RichEditableSurface
+                    ref={surfaceRef}
+                    docKey={`idea_${activeIdea.id}`}
                     value={activeIdea.content}
-                    onChange={(e) =>
-                      handleUpdateActiveIdea(activeIdea.id, { content: e.target.value })
+                    placeholder="Escribí libremente tu escena suelta, diálogo, checklist o giro de trama... Seleccioná texto para subrayar con colores suaves o aplicar formato."
+                    isLightPaper={isLightPaper}
+                    fontClass={fontOption.className}
+                    fontSize={prefs.fontSize}
+                    ruledLines={prefs.ruledLines}
+                    minHeightPx={420}
+                    ariaLabel="Contenido de la idea o borrador"
+                    onActiveFormatChange={setActiveFormat}
+                    onChange={(nextContent) =>
+                      handleUpdateActiveIdea(activeIdea.id, { content: nextContent })
                     }
-                    placeholder="Escribí libremente tu escena suelta, diálogo, giro de trama o idea privada..."
-                    aria-label="Contenido de la idea o borrador"
-                    className={`w-full min-h-[420px] resize-none overflow-hidden bg-transparent font-serif text-[17px] sm:text-[18px] leading-[1.82] focus:outline-none ${
-                      isBlanca
-                        ? 'text-[#1A1A1A] placeholder-[#9B9489] caret-[#5C1624] selection:bg-[#5C1624]/15'
-                        : 'text-[#F5EFE6] placeholder-[#6E625B] caret-[#D4AF37] selection:bg-[#D4AF37]/25'
-                    }`}
                   />
                 </div>
               </div>
@@ -612,7 +662,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                   Tu espacio privado para ideas y escenas sueltas
                 </h4>
                 <p className="text-xs text-[#C9BFAF] leading-relaxed">
-                  Anotá frases que se te ocurren de madrugada, diálogos sueltos o giros inesperados sin mezclarlos con los capítulos publicados de tus obras.
+                  Anotá frases que se te ocurren de madrugada, diálogos sueltos, listas de escenas o giros inesperados sin mezclarlos con los capítulos publicados de tus obras.
                 </p>
               </div>
               <button
@@ -671,7 +721,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                 {ideaToConvert.title || 'Sin título'}
               </p>
               <p className="text-[11px] text-[#9C8D80] font-mono-tabular">
-                {countProseWords(ideaToConvert.content)} palabras · Se agregará como borrador privado hasta que decidas publicarlo.
+                {countProseWords(ideaToConvert.content)} palabras · Se agregará como borrador privado conservando todo tu formato.
               </p>
             </div>
 

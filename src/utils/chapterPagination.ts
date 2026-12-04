@@ -1,3 +1,5 @@
+import { stripEditorialMarkupToPlainText } from './richEditorial';
+
 export const MANUAL_PAGE_BREAK_TOKEN = '===PAGINA===';
 
 export interface ManualBreakRange {
@@ -51,7 +53,7 @@ export function isManualPageBreakLine(line: string): boolean {
 
 export function countProseWords(text: string): number {
   if (!text) return 0;
-  return text
+  return stripEditorialMarkupToPlainText(text)
     .replace(/===\s*PAGINA\s*===/gi, ' ')
     .trim()
     .split(/\s+/)
@@ -262,7 +264,8 @@ export function paginateChapterText(
       };
     }
 
-    const visualLines = buildVisualLinesForSlice(secText, sec.start, config.charsPerLine);
+    const plainSecText = stripEditorialMarkupToPlainText(secText);
+    const visualLines = buildVisualLinesForSlice(plainSecText, sec.start, config.charsPerLine);
     return {
       index: idx,
       start: sec.start,
@@ -467,8 +470,9 @@ export function paginateReaderParagraphs(paragraphs: string[]): ReaderPage[] {
 
     for (let j = 0; j < secItems.length; j += 1) {
       const item = secItems[j];
-      const words = item.text.trim().split(/\s+/).filter(Boolean).length;
-      const lineUnits = Math.max(1, Math.ceil(item.text.length / 60)) + 1;
+      const plainItemText = stripEditorialMarkupToPlainText(item.text);
+      const words = plainItemText.trim().split(/\s+/).filter(Boolean).length;
+      const lineUnits = Math.max(1, Math.ceil(plainItemText.length / 60)) + 1;
 
       const wouldOverflow =
         bucket.length > 0 &&

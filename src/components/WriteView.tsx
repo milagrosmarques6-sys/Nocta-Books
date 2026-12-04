@@ -79,6 +79,13 @@ import {
   applySpellSuggestionsBatch,
   type SpellSuggestion,
 } from '../utils/spanishSpellcheck';
+import {
+  applySpellReplacementsPreservingMarkup,
+  loadEditorAestheticPrefs,
+  saveEditorAestheticPrefs,
+  stripEditorialMarkupToPlainText,
+  type EditorAestheticPrefs,
+} from '../utils/richEditorial';
 import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CoverEditorModal } from './CoverEditorModal';
 import { PaginatedChapterEditor } from './PaginatedChapterEditor';
@@ -278,6 +285,19 @@ export const WriteView: React.FC<WriteViewProps> = ({
       return 'blanca';
     }
   });
+  const [editorPrefs, setEditorPrefs] = useState<EditorAestheticPrefs>(() =>
+    loadEditorAestheticPrefs(paperMode),
+  );
+  const handleUpdateEditorPrefs = (patch: Partial<EditorAestheticPrefs>) => {
+    setEditorPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveEditorAestheticPrefs(next);
+      return next;
+    });
+    if (patch.paper === 'blanca' || patch.paper === 'nocturna') {
+      setPaperMode(patch.paper);
+    }
+  };
   const [showCoverEditor, setShowCoverEditor] = useState(false);
   const [showStudioTools, setShowStudioTools] = useState(false);
   const [showMobileChapters, setShowMobileChapters] = useState(false);
@@ -604,8 +624,10 @@ export const WriteView: React.FC<WriteViewProps> = ({
     `${chapterId}:${s.category}:${s.original.toLowerCase()}@${s.paragraphIndex}`;
 
   const spellSuggestions = useMemo(() => {
-    if (!activeChapter || !activeChapter.content.trim()) return [];
-    const raw = analyzeSpanishText(activeChapter.content, {
+    if (!activeChapter) return [];
+    const plainText = stripEditorialMarkupToPlainText(activeChapter.content);
+    if (!plainText.trim()) return [];
+    const raw = analyzeSpanishText(plainText, {
       protectedTerms: protectedGlossaryTerms,
     });
     return raw.filter((item) => !ignoredSpellKeys[makeSpellIgnoreKey(activeChapter.id, item)]);
@@ -676,6 +698,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
     labelPrefix = 'Respaldo previo a corrección',
   ): VersionSnapshot => {
     const words = countProseWords(chapter.content);
+    const plainExcerpt = stripEditorialMarkupToPlainText(chapter.content).trim();
     return {
       id: `ver_spell_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       chapterId: chapter.id,
@@ -684,8 +707,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
       timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
       authorshipHash: `AUTO-${Date.now().toString(16).toUpperCase().slice(-8)}`,
       excerpt:
-        chapter.content.trim().slice(0, 120) +
-        (chapter.content.trim().length > 120 ? '...' : ''),
+        plainExcerpt.slice(0, 120) +
+        (plainExcerpt.length > 120 ? '...' : ''),
       fullContent: chapter.content,
     };
   };
@@ -721,8 +744,21 @@ export const WriteView: React.FC<WriteViewProps> = ({
     feedbackLabel: string,
   ) => {
     if (!activeChapter || itemsToApply.length === 0) return;
-    const nextText = applySpellSuggestionsBatch(activeChapter.content, itemsToApply);
-    if (nextText === activeChapter.content) return;
+    const itemIdSet = new Set(itemsToApply.map((s) => s.id));
+    const { nextRichContent } = applySpellReplacementsPreservingMarkup(
+      activeChapter.content,
+      (plain) => analyzeSpanishText(plain, { protectedTerms: protectedGlossaryTerms }),
+      applySpellSuggestionsBatch,
+      (item) =>
+        itemIdSet.has(item.id) ||
+        itemsToApply.some(
+          (t) =>
+            t.original === item.original &&
+            t.replacement === item.replacement &&
+            t.category === item.category,
+        ),
+    );
+    if (nextRichContent === activeChapter.content) return;
 
     setPreCorrectionBackup({
       chapterId: activeChapter.id,
@@ -738,7 +774,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
       ? undefined
       : buildSpellBackupSnapshot(activeChapter);
 
-    handleEditorChange(nextText, snap);
+    handleEditorChange(nextRichContent, snap);
     setQuickPublishFeedback({ type: 'ok', text: feedbackLabel });
     window.setTimeout(() => {
       setQuickPublishFeedback((prev) => (prev?.text === feedbackLabel ? null : prev));
@@ -751,11 +787,30 @@ export const WriteView: React.FC<WriteViewProps> = ({
   ) => {
     if (!activeChapter) return;
     const chapterId = activeChapter.id;
-    const { text: nextText, totalApplied } = applyAllSpellSuggestionsIteratively(
-      activeChapter.content,
-      { protectedTerms: protectedGlossaryTerms },
-      (item) => !ignoredSpellKeys[makeSpellIgnoreKey(chapterId, item)] && predicate(item),
-    );
+    const hasMarkup = activeChapter.content.includes('<');
+
+    let nextText = activeChapter.content;
+    let totalApplied = 0;
+
+    if (!hasMarkup) {
+      const res = applyAllSpellSuggestionsIteratively(
+        activeChapter.content,
+        { protectedTerms: protectedGlossaryTerms },
+        (item) => !ignoredSpellKeys[makeSpellIgnoreKey(chapterId, item)] && predicate(item),
+      );
+      nextText = res.text;
+      totalApplied = res.totalApplied;
+    } else {
+      const res = applySpellReplacementsPreservingMarkup(
+        activeChapter.content,
+        (plain) => analyzeSpanishText(plain, { protectedTerms: protectedGlossaryTerms }),
+        applySpellSuggestionsBatch,
+        (item) => !ignoredSpellKeys[makeSpellIgnoreKey(chapterId, item)] && predicate(item),
+      );
+      nextText = res.nextRichContent;
+      totalApplied = res.appliedCount;
+    }
+
     if (totalApplied === 0 || nextText === activeChapter.content) return;
 
     setPreCorrectionBackup({
@@ -811,7 +866,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
               const soundtrackLine = ch.soundtrack?.trim()
                 ? `\n[Banda sonora sugerida: ${ch.soundtrack.trim()}]\n`
                 : '';
-              const formattedBody = (ch.content || '(Capítulo sin texto)').replace(
+              const plainChapterBody = stripEditorialMarkupToPlainText(ch.content || '');
+              const formattedBody = (plainChapterBody || '(Capítulo sin texto)').replace(
                 /^[ \t]*===\s*PAGINA\s*===[ \t]*$/gim,
                 '--- [Salto de página] ---',
               );
@@ -914,7 +970,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
       wordCount: currentWordCount,
       timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
       authorshipHash: hashHex,
-      excerpt: activeChapter.content.slice(0, 120) + '...',
+      excerpt: stripEditorialMarkupToPlainText(activeChapter.content).slice(0, 120) + '...',
       fullContent: activeChapter.content,
     };
     onUpdateProject({
@@ -942,7 +998,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
     const check = moderateManuscriptLocally({
       title: `${project.title} — ${activeChapter.title}`,
-      text: activeChapter.content,
+      text: stripEditorialMarkupToPlainText(activeChapter.content),
       declaredOriginality: true,
     });
 
@@ -1401,7 +1457,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {/* Botón discreto para alternar Hoja Blanca / Hoja Nocturna */}
+                      {/* Botón discreto para alternar Hoja Blanca / Crema / Hoja Nocturna */}
                       <div
                         role="group"
                         aria-label="Modo de hoja del editor"
@@ -1409,29 +1465,41 @@ export const WriteView: React.FC<WriteViewProps> = ({
                       >
                         <button
                           type="button"
-                          onClick={() => setPaperMode('blanca')}
+                          onClick={() => handleUpdateEditorPrefs({ paper: 'blanca' })}
                           className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
-                            paperMode === 'blanca'
+                            editorPrefs.paper === 'blanca'
                               ? 'bg-[#FFFFFF] text-[#1A1A1A] font-semibold shadow-sm'
                               : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                           }`}
                           title="Escribir sobre hoja blanca limpia estilo documento"
                         >
                           <FileText className="w-3 h-3" />
-                          <span>Hoja Blanca</span>
+                          <span>Blanca</span>
                         </button>
                         <button
                           type="button"
-                          onClick={() => setPaperMode('nocturna')}
+                          onClick={() => handleUpdateEditorPrefs({ paper: 'crema' })}
                           className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
-                            paperMode === 'nocturna'
+                            editorPrefs.paper === 'crema'
+                              ? 'bg-[#F8F3E6] text-[#241C16] font-semibold shadow-sm'
+                              : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
+                          }`}
+                          title="Escribir sobre papel crema estilo libro antiguo"
+                        >
+                          <span>Crema</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateEditorPrefs({ paper: 'nocturna' })}
+                          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-sans text-[11px] font-medium transition-colors whitespace-nowrap ${
+                            editorPrefs.paper === 'nocturna'
                               ? 'bg-[#5C1624] text-[#FAF3E0] font-semibold'
                               : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                           }`}
-                          title="Escribir en modo nocturno oscuro"
+                          title="Escribir en hoja nocturna borgoña"
                         >
                           <Moon className="w-3 h-3 text-[#D4AF37]" />
-                          <span>Hoja Nocturna</span>
+                          <span>Nocturna</span>
                         </button>
                       </div>
 
@@ -1657,12 +1725,14 @@ export const WriteView: React.FC<WriteViewProps> = ({
                   )}
                 </div>
 
-                {/* Hojas paginadas estilo documento (Hoja Blanca por defecto / Hoja Nocturna) */}
+                {/* Hojas paginadas estilo documento con barra editorial completa */}
                 <PaginatedChapterEditor
                   chapterId={activeChapter.id}
                   chapterTitle={activeChapter.title}
                   content={activeChapter.content}
                   paperMode={paperMode}
+                  editorPrefs={editorPrefs}
+                  onUpdateEditorPrefs={handleUpdateEditorPrefs}
                   distractionFree={distractionFree}
                   autoCorrectTyping={autoCorrectTyping}
                   protectedGlossaryTerms={protectedGlossaryTerms}
@@ -2184,7 +2254,9 @@ export const WriteView: React.FC<WriteViewProps> = ({
           currentProjectTitle={project.title}
           myPublishedNovels={myPublishedNovels}
           paperMode={paperMode}
-          onChangePaperMode={setPaperMode}
+          editorPrefs={editorPrefs}
+          onUpdateEditorPrefs={handleUpdateEditorPrefs}
+          onChangePaperMode={(mode) => handleUpdateEditorPrefs({ paper: mode })}
           onUpdateIdeas={(nextIdeas) =>
             onUpdateProject({
               ...project,

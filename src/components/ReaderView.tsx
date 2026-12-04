@@ -68,6 +68,10 @@ import {
 import { ThemeAccessibilitySelector } from './ThemeAccessibilitySelector';
 import { APP_THEME_OPTIONS, type AppThemeId } from '../utils/appTheme';
 import { isManualPageBreakLine, paginateReaderParagraphs } from '../utils/chapterPagination';
+import {
+  parseStoredParagraphBlock,
+  stripEditorialMarkupToPlainText,
+} from '../utils/richEditorial';
 
 interface ReaderViewProps {
   novel: Novel;
@@ -228,6 +232,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const [fontChoice, setFontChoice] = useState<FontChoice>('lora');
   const [fontSize, setFontSize] = useState(18);
   const [lineHeight, setLineHeight] = useState(1.85);
+  const [decorativeDropCap, setDecorativeDropCap] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('noctabooks_reader_drop_cap') === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   // Ambient Sound state
   const [showAmbientMenu, setShowAmbientMenu] = useState(false);
@@ -381,10 +393,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const snapshotParagraphs =
       !marathonMode && activePageSnapshot
         ? activePageSnapshot.items
-            .map((it) => it.text)
-            .filter((p) => !isDividerParagraph(p))
+            .map((it) => stripEditorialMarkupToPlainText(it.text))
+            .filter((p) => p && !isDividerParagraph(p))
             .slice(0, 4)
-        : current.paragraphs.filter((p) => !isDividerParagraph(p)).slice(0, 4);
+        : current.paragraphs
+            .map((p) => stripEditorialMarkupToPlainText(p))
+            .filter((p) => p && !isDividerParagraph(p))
+            .slice(0, 4);
 
     setOutgoingPage({
       id: `turn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -526,6 +541,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       // ignore storage errors
     }
   }, [pageTurnEffect]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('noctabooks_reader_drop_cap', String(decorativeDropCap));
+    } catch {
+      // ignore storage errors
+    }
+  }, [decorativeDropCap]);
 
   const isDividerParagraph = (text: string) => {
     const trimmed = text.trim();
@@ -921,7 +944,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const splitParagraphIntoSentences = (paragraph: string): string[] => {
-    const cleaned = paragraph
+    const cleaned = stripEditorialMarkupToPlainText(paragraph)
       .replace(/[\u200B-\u200D\uFEFF]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
@@ -1381,7 +1404,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           fallbackChapter.paragraphs.findIndex((p) => !isDividerParagraph(p)),
         )
       : 0;
-    const fallbackText = fallbackChapter?.paragraphs[fallbackIdx] ?? '';
+    const fallbackText = stripEditorialMarkupToPlainText(
+      fallbackChapter?.paragraphs[fallbackIdx] ?? '',
+    );
 
     const container = readingMainRef.current;
     if (!container) {
@@ -1420,10 +1445,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const pIdx = Number(chosen.getAttribute('data-paragraph-index') ?? '0');
     const cId = chosen.getAttribute('data-chapter-id') ?? fallbackChapter?.id ?? '';
     const ch = effectiveChapters.find((c) => c.id === cId) ?? fallbackChapter;
+    const chosenPlain = stripEditorialMarkupToPlainText(ch?.paragraphs[pIdx] ?? '');
     return {
       chapterId: cId,
       paragraphIndex: pIdx,
-      text: ch?.paragraphs[pIdx] ?? fallbackText,
+      text: chosenPlain || fallbackText,
     };
   };
 
@@ -1671,11 +1697,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     });
   };
 
-  const renderParagraphWithHighlights = (chapter: Chapter, text: string, pIdx: number) => {
+  const renderTextLeafWithHighlights = (
+    chapter: Chapter,
+    text: string,
+    pIdx: number,
+    keyPrefix: string,
+  ): React.ReactNode => {
     const matching = highlights.filter(
       (h) => h.novelId === novel.id && h.chapterId === chapter.id && h.paragraphIndex === pIdx,
     );
-    if (matching.length === 0) return renderGlossaryTokens(text, `p_${pIdx}`);
+    if (matching.length === 0) return renderGlossaryTokens(text, keyPrefix);
 
     let parts: Array<{ content: string; color?: HighlightColor }> = [{ content: text }];
     for (const hl of matching) {
@@ -1701,12 +1732,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     return parts.map((p, i) => {
       if (!p.color) {
-        return <React.Fragment key={i}>{renderGlossaryTokens(p.content, `p_${pIdx}_s_${i}`)}</React.Fragment>;
+        return (
+          <React.Fragment key={`${keyPrefix}_t_${i}`}>
+            {renderGlossaryTokens(p.content, `${keyPrefix}_s_${i}`)}
+          </React.Fragment>
+        );
       }
       const swatch = HIGHLIGHT_SWATCHES.find((s) => s.color === p.color);
       return (
         <mark
-          key={i}
+          key={`${keyPrefix}_hl_${i}`}
           onClick={(e) => {
             e.stopPropagation();
             const markRect = e.currentTarget.getBoundingClientRect();
@@ -1725,6 +1760,65 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </mark>
       );
     });
+  };
+
+  const renderInlineHtmlWithHighlights = (
+    chapter: Chapter,
+    innerHtml: string,
+    pIdx: number,
+  ): React.ReactNode => {
+    if (!innerHtml) return null;
+    if (typeof document === 'undefined' || !innerHtml.includes('<')) {
+      return renderTextLeafWithHighlights(chapter, innerHtml, pIdx, `p_${pIdx}`);
+    }
+
+    const tpl = document.createElement('template');
+    tpl.innerHTML = innerHtml;
+
+    const renderDomNode = (node: Node, nodeKey: string): React.ReactNode => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const txt = node.textContent ?? '';
+        if (!txt) return null;
+        return renderTextLeafWithHighlights(chapter, txt, pIdx, nodeKey);
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return null;
+
+      const el = node as HTMLElement;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'BR') return <br key={nodeKey} />;
+
+      const children = Array.from(el.childNodes).map((child, idx) =>
+        renderDomNode(child, `${nodeKey}_${idx}`),
+      );
+
+      if (tag === 'STRONG' || tag === 'B') return <strong key={nodeKey}>{children}</strong>;
+      if (tag === 'EM' || tag === 'I') return <em key={nodeKey}>{children}</em>;
+      if (tag === 'U') return <u key={nodeKey}>{children}</u>;
+      if (tag === 'S' || tag === 'DEL' || tag === 'STRIKE') {
+        return <s key={nodeKey}>{children}</s>;
+      }
+      if (tag === 'MARK') {
+        const hl = el.getAttribute('data-nb-hl') || 'dorado';
+        return (
+          <mark key={nodeKey} data-nb-hl={hl}>
+            {children}
+          </mark>
+        );
+      }
+      if (tag === 'SPAN') {
+        const color = el.style?.color;
+        return (
+          <span key={nodeKey} style={color ? { color } : undefined}>
+            {children}
+          </span>
+        );
+      }
+      return <React.Fragment key={nodeKey}>{children}</React.Fragment>;
+    };
+
+    return Array.from(tpl.content.childNodes).map((child, idx) =>
+      renderDomNode(child, `p_${pIdx}_n_${idx}`),
+    );
   };
 
   const themeClass =
@@ -2072,6 +2166,31 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         ))}
                       </div>
                     </div>
+                  </div>
+
+                  {/* Interruptor discreto: Letra capital decorativa (desactivada por defecto) */}
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-[#2A1318] bg-[#0B090A] px-3.5 py-2.5">
+                    <span className="text-xs text-[#E3D8CA]">
+                      Letra capital decorativa (primera letra grande)
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={decorativeDropCap}
+                      aria-label="Letra capital decorativa (primera letra grande)"
+                      onClick={() => setDecorativeDropCap((prev) => !prev)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        decorativeDropCap ? 'bg-[#D4AF37]' : 'bg-[#2B141A] border border-[#3B161E]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                          decorativeDropCap
+                            ? 'translate-x-4.5 bg-[#0B090A]'
+                            : 'translate-x-1 bg-[#9C8D80]'
+                        }`}
+                      />
+                    </button>
                   </div>
 
                   {/* Selector: Efecto al pasar de página / capítulo */}
@@ -2424,8 +2543,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       (h) => h.novelId === novel.id && (!activeChapter || h.chapterId === activeChapter.id),
                     );
                     const selectableParas = (activeChapter?.paragraphs ?? [])
-                      .map((text, idx) => ({ text, idx }))
-                      .filter((item) => !isDividerParagraph(item.text));
+                      .map((text, idx) => ({
+                        text: stripEditorialMarkupToPlainText(text),
+                        idx,
+                      }))
+                      .filter((item) => item.text && !isDividerParagraph(item.text));
                     const activeQuickValue =
                       quickQuoteText ||
                       selectedQuote?.text ||
@@ -2456,7 +2578,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                                   onChange={(e) => {
                                     const nextIdx = Number(e.target.value);
                                     setQuickQuoteParaIdx(nextIdx);
-                                    const nextPara = activeChapter?.paragraphs[nextIdx] ?? '';
+                                    const nextPara = stripEditorialMarkupToPlainText(
+                                      activeChapter?.paragraphs[nextIdx] ?? '',
+                                    );
                                     setQuickQuoteText(
                                       nextPara.length > 220 ? nextPara.slice(0, 210).trim() : nextPara,
                                     );
@@ -2474,7 +2598,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const full = activeChapter?.paragraphs[quickQuoteParaIdx] ?? '';
+                                  const full = stripEditorialMarkupToPlainText(
+                                    activeChapter?.paragraphs[quickQuoteParaIdx] ?? '',
+                                  );
                                   setQuickQuoteText(full.slice(0, 750));
                                 }}
                                 className="text-[11px] text-[#D4AF37] hover:underline"
@@ -2597,7 +2723,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       <main
         ref={readingMainRef}
         className={`relative max-w-2xl mx-auto px-5 sm:px-8 ${
-          isLightPaper ? 'reader-prose-light' : 'reader-prose-dark'
+          isLightPaper ? 'reader-prose-light nb-paper-light' : 'reader-prose-dark nb-paper-dark'
         } ${
           immersiveMode ? 'pt-20 sm:pt-24 pb-24' : 'pt-10'
         } space-y-14 transition-opacity duration-200 ${
@@ -2846,12 +2972,41 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   );
                 }
 
+                const parsedBlock = parseStoredParagraphBlock(para);
+
+                if (parsedBlock.kind === 'divider') {
+                  return (
+                    <div
+                      key={pIdx}
+                      data-paragraph-index={pIdx}
+                      data-chapter-id={chapter.id}
+                      className="py-3 text-center select-none font-display font-semibold tracking-[0.14em] text-[#D4AF37]"
+                      aria-label="Separador ornamental"
+                    >
+                      {parsedBlock.dividerText || '─── ✦ ───'}
+                    </div>
+                  );
+                }
+
                 const visibleComments = noSpoilersMode
                   ? chapter.comments.filter((c) => c.paragraphIndex === pIdx && !c.isSpoilerOrReread)
                   : chapter.comments.filter((c) => c.paragraphIndex === pIdx);
                 const paraCommentCount = visibleComments.length;
                 const isBeingReadAloud =
                   audioPlaying && activeChapter?.id === chapter.id && audioParagraphIdx === pIdx;
+
+                const alignClass =
+                  parsedBlock.align === 'center'
+                    ? 'text-center'
+                    : parsedBlock.align === 'justify'
+                      ? 'text-justify'
+                      : '';
+                const useDropCap =
+                  decorativeDropCap &&
+                  pIdx === 0 &&
+                  parsedBlock.kind === 'paragraph' &&
+                  parsedBlock.align === 'left';
+
                 return (
                   <div
                     key={pIdx}
@@ -2861,15 +3016,37 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       isBeingReadAloud ? 'bg-[#D4AF37]/10 px-3 py-1.5 -mx-3 border-l-2 border-[#D4AF37]' : ''
                     }`}
                   >
-                    <p
-                      className={
-                        pIdx === 0
-                          ? 'first-letter:text-5xl first-letter:font-display first-letter:font-semibold first-letter:float-left first-letter:mr-3 first-letter:leading-none first-letter:text-[#D4AF37]'
-                          : ''
-                      }
-                    >
-                      {renderParagraphWithHighlights(chapter, para, pIdx)}
-                    </p>
+                    {parsedBlock.kind === 'box' ? (
+                      <blockquote data-nb-box={parsedBlock.boxType}>
+                        {renderInlineHtmlWithHighlights(chapter, parsedBlock.innerHtml, pIdx)}
+                      </blockquote>
+                    ) : parsedBlock.kind === 'checklist' ? (
+                      <div
+                        data-nb-check={parsedBlock.checked ? '1' : '0'}
+                        className="flex items-start gap-2.5"
+                      >
+                        <span
+                          data-nb-check-toggle="1"
+                          aria-hidden="true"
+                          className="pointer-events-none"
+                        >
+                          {parsedBlock.checked ? '✓' : ''}
+                        </span>
+                        <span data-nb-check-text="1">
+                          {renderInlineHtmlWithHighlights(chapter, parsedBlock.innerHtml, pIdx)}
+                        </span>
+                      </div>
+                    ) : (
+                      <p
+                        className={`${alignClass} ${
+                          useDropCap
+                            ? 'first-letter:text-5xl first-letter:font-display first-letter:font-semibold first-letter:float-left first-letter:mr-3 first-letter:leading-none first-letter:text-[#D4AF37]'
+                            : ''
+                        }`.trim()}
+                      >
+                        {renderInlineHtmlWithHighlights(chapter, parsedBlock.innerHtml, pIdx)}
+                      </p>
+                    )}
                     <button
                       onClick={() =>
                         setActiveCommentTarget({
