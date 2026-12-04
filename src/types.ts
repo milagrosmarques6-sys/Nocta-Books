@@ -284,6 +284,7 @@ export interface Novel {
   title: string;
   authorId: string;
   authorName: string;
+  authorEmail?: string;
   authorIsFounder: boolean;
   coAuthorName?: string;
   coAuthorEmail?: string;

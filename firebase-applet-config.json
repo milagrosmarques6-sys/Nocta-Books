@@ -3,6 +3,7 @@
   "appId": "1:226427599192:web:e1f76c87e0ec8fc29c0d2d",
   "apiKey": "AIzaSyAM_OTAnc19SrZjFCQyeikPEkUEofKno_g",
   "authDomain": "gen-lang-client-0974524338.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-remixnoctabooks-5c405dd7-d34c-4b3d-893f-b0f42fa6e4b3",
   "storageBucket": "gen-lang-client-0974524338.firebasestorage.app",
   "messagingSenderId": "226427599192",
   "measurementId": "",

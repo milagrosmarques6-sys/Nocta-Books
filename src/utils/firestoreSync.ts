@@ -109,7 +109,7 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     if (msg.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore operando en modo local/offline:', msg);
     }
     return { ok: false, error: msg };
   }

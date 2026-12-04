@@ -1049,7 +1049,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
               <FileText className="w-3 h-3 text-[#D4AF37]" />
               <span>
                 {currentSynopsis.trim()
-                  ? `Editar sinopsis (${currentSynopsis.length}/1.500)`
+                  ? `Editar sinopsis (${currentSynopsis.length}/8.000)`
                   : 'Agregar sinopsis y datos'}
               </span>
             </button>

@@ -1,0 +1,515 @@
+{
+  "entities": {
+    "PlatformConfigDoc": {
+      "title": "PlatformConfigDoc",
+      "description": "Global platform configuration, laws, maintenance state, and primary creator email.",
+      "type": "object",
+      "properties": {
+        "config": {
+          "type": "object",
+          "description": "Platform rules and registration settings."
+        },
+        "creatorEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 320,
+          "description": "Primary creator email address."
+        },
+        "launchCleaned": {
+          "type": "boolean",
+          "description": "Whether launch cleanup has been executed."
+        }
+      },
+      "required": ["config", "creatorEmail"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Registered Noctabooks reader/writer profile and account preferences.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 320 },
+        "dob": { "type": "string", "maxLength": 32 },
+        "acceptedLaws": { "type": "boolean" },
+        "isFounder": { "type": "boolean" },
+        "isCreator": { "type": "boolean" },
+        "hasAdminDelegation": { "type": "boolean" },
+        "hasPlus": { "type": "boolean" },
+        "suspended": { "type": "boolean" },
+        "acceptedCopyrightDeclaration": { "type": "boolean" },
+        "bio": { "type": "string", "maxLength": 2000 },
+        "role": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "themePreference": { "type": "string", "maxLength": 40 },
+        "notificationPreferences": { "type": "object" },
+        "readingGoal": { "type": "object" },
+        "plusWaitlistJoined": { "type": "boolean" },
+        "referralCode": { "type": "string", "maxLength": 64 },
+        "referredByCode": { "type": "string", "maxLength": 64 },
+        "referredEmails": { "type": "array" },
+        "passwordHash": { "type": "string", "maxLength": 256 },
+        "legalFirstName": { "type": "string", "maxLength": 120 },
+        "legalLastName": { "type": "string", "maxLength": 120 },
+        "gmailVerified": { "type": "boolean" },
+        "securityQuestion": { "type": "string", "maxLength": 256 },
+        "securityAnswerHash": { "type": "string", "maxLength": 256 },
+        "recoveryCodeHash": { "type": "string", "maxLength": 256 }
+      },
+      "required": ["id", "name", "email"]
+    },
+    "Novel": {
+      "title": "Novel",
+      "description": "Published novel including chapters, characters, family tree relations, and glossary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "authorIsFounder": { "type": "boolean" },
+        "coAuthorName": { "type": "string", "maxLength": 160 },
+        "coAuthorEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "isFeatured": { "type": "boolean" },
+        "category": { "type": "string", "maxLength": 64 },
+        "secondaryCategories": { "type": "array" },
+        "isAdult": { "type": "boolean" },
+        "isPublicDomain": { "type": "boolean" },
+        "publisherLabel": { "type": "string", "maxLength": 160 },
+        "tropes": { "type": "array" },
+        "triggerWarnings": { "type": "array" },
+        "sceneDivider": { "type": "string", "maxLength": 32 },
+        "synopsis": { "type": "string", "maxLength": 20000 },
+        "coverUrl": { "type": "string", "maxLength": 500000 },
+        "seriesName": { "type": "string", "maxLength": 180 },
+        "rating": { "type": "number" },
+        "readsCount": { "type": "number" },
+        "chapters": { "type": "array" },
+        "characters": { "type": "array" },
+        "relations": { "type": "array" },
+        "glossary": { "type": "array" },
+        "copyrightHidden": { "type": "boolean" },
+        "copyrightReportReason": { "type": "string", "maxLength": 1000 },
+        "originalityDeclared": { "type": "boolean" },
+        "publishedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "authorName", "chapters"]
+    },
+    "LiveRoom": {
+      "title": "LiveRoom",
+      "description": "Live video/audio room hosted by an author or community member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "bookTitle": { "type": "string", "maxLength": 240 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "hostEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "hostIsFounder": { "type": "boolean" },
+        "mode": { "type": "string", "enum": ["Video", "Audio"] },
+        "privacy": { "type": "string", "enum": ["Pública", "Club de Fans"] },
+        "status": { "type": "string", "enum": ["En Vivo", "Programada", "Finalizada"] },
+        "scheduledTime": { "type": "string", "maxLength": 120 },
+        "viewersCount": { "type": "number" },
+        "topic": { "type": "string", "maxLength": 1000 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "title", "hostName", "mode", "privacy", "status"]
+    },
+    "LiveMessage": {
+      "title": "LiveMessage",
+      "description": "Chat message or question inside a live room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "roomId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorBadge": { "type": "string", "maxLength": 80 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isQuestion": { "type": "boolean" },
+        "isHighlighted": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "roomId", "authorName", "text"]
+    },
+    "LiveViewer": {
+      "title": "LiveViewer",
+      "description": "Active viewer presence entry inside a live room.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "joinedAt": { "type": "number" }
+      },
+      "required": ["name", "joinedAt"]
+    },
+    "LiveSignaling": {
+      "title": "LiveSignaling",
+      "description": "WebRTC signaling session between host and viewer.",
+      "type": "object",
+      "properties": {
+        "viewerName": { "type": "string", "maxLength": 160 },
+        "viewerDocId": { "type": "string", "maxLength": 256 },
+        "status": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" }
+      },
+      "required": ["status"]
+    },
+    "IceCandidateDoc": {
+      "title": "IceCandidateDoc",
+      "description": "WebRTC ICE candidate payload.",
+      "type": "object",
+      "properties": {
+        "candidate": { "type": "string", "maxLength": 4096 },
+        "sdpMid": { "type": "string", "maxLength": 128 },
+        "sdpMLineIndex": { "type": "number" },
+        "usernameFragment": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["candidate"]
+    },
+    "BookReview": {
+      "title": "BookReview",
+      "description": "Reader review and rating for a novel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "novelId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 4000 },
+        "vibes": { "type": "array" },
+        "containsSpoilers": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "novelId", "authorName", "rating", "comment"]
+    },
+    "FounderAuthor": {
+      "title": "FounderAuthor",
+      "description": "Verified founder author directory profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "specialty": { "type": "string", "maxLength": 240 },
+        "bio": { "type": "string", "maxLength": 2000 },
+        "followers": { "type": "number" },
+        "novelsCount": { "type": "number" },
+        "isFollowing": { "type": "boolean" }
+      },
+      "required": ["id", "name"]
+    },
+    "ReadingList": {
+      "title": "ReadingList",
+      "description": "Curated public or private reading list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "curatorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "novelIds": { "type": "array" },
+        "shareSlug": { "type": "string", "maxLength": 160 },
+        "isPublic": { "type": "boolean" },
+        "likesCount": { "type": "number" },
+        "likedByMe": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "curatorName", "novelIds"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Moderation and copyright report submitted by a reader.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "targetType": { "type": "string", "enum": ["chapter", "profile", "comment"] },
+        "targetId": { "type": "string", "maxLength": 256 },
+        "targetTitle": { "type": "string", "maxLength": 300 },
+        "reporterEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "reason": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "maxLength": 64 },
+        "actionNote": { "type": "string", "maxLength": 1000 }
+      },
+      "required": ["id", "targetType", "targetId", "reason", "status"]
+    },
+    "FounderCode": {
+      "title": "FounderCode",
+      "description": "Invitation code for redeeming Founder Author status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "code": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "redeemedByName": { "type": "string", "maxLength": 160 },
+        "redeemedByEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "redeemedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "code", "createdAt"]
+    },
+    "FanClubPost": {
+      "title": "FanClubPost",
+      "description": "Community Fan Club post, poll, trivia, or live proposal.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "type": { "type": "string", "maxLength": 40 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "body": { "type": "string", "maxLength": 10000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "number" },
+        "repliesCount": { "type": "number" },
+        "replies": { "type": "array" },
+        "bookTitle": { "type": "string", "maxLength": 240 },
+        "chapterLabel": { "type": "string", "maxLength": 160 },
+        "isSpoiler": { "type": "boolean" },
+        "likesCount": { "type": "number" },
+        "likedByNames": { "type": "array" },
+        "scheduledDate": { "type": "string", "maxLength": 120 },
+        "liveFormat": { "type": "string", "maxLength": 32 },
+        "remindedByNames": { "type": "array" },
+        "playlistLabel": { "type": "string", "maxLength": 240 },
+        "triviaOptions": { "type": "array" },
+        "triviaExplanation": { "type": "string", "maxLength": 2000 },
+        "pollOptions": { "type": "array" },
+        "votedOptionId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "type", "authorName", "title", "body"]
+    },
+    "AwardCategory": {
+      "title": "AwardCategory",
+      "description": "Noctabooks monthly/annual awards voting category.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "period": { "type": "string", "enum": ["mensual", "anual"] },
+        "genre": { "type": "string", "maxLength": 64 },
+        "awardType": { "type": "string", "enum": ["novela", "escritora"] },
+        "title": { "type": "string", "maxLength": 240 },
+        "nominees": { "type": "array" },
+        "votedNomineeId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "period", "genre", "awardType", "title", "nominees"]
+    },
+    "ScheduledRelease": {
+      "title": "ScheduledRelease",
+      "description": "Scheduled upcoming chapter release.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "novelTitle": { "type": "string", "maxLength": 240 },
+        "chapterTitle": { "type": "string", "maxLength": 240 },
+        "scheduledFor": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Programado", "Publicado"] }
+      },
+      "required": ["id", "novelTitle", "chapterTitle", "scheduledFor", "status"]
+    },
+    "ChapterReactionDoc": {
+      "title": "ChapterReactionDoc",
+      "description": "Aggregated reader reactions per chapter.",
+      "type": "object",
+      "properties": {
+        "chapterId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "counts": { "type": "object" }
+      },
+      "required": ["chapterId", "counts"]
+    },
+    "UserNotificationsDoc": {
+      "title": "UserNotificationsDoc",
+      "description": "Per-user inbox notifications list.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 320 },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["email", "items"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Creator notification item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "type": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 240 },
+        "detail": { "type": "string", "maxLength": 2000 },
+        "timeAgo": { "type": "string", "maxLength": 64 },
+        "read": { "type": "boolean" },
+        "gmailForwarded": { "type": "boolean" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "type", "title", "detail"]
+    },
+    "UserWorkspaceDoc": {
+      "title": "UserWorkspaceDoc",
+      "description": "Synced personal library, streaks, bookmarks, notes, highlights, and writing project.",
+      "type": "object",
+      "properties": {
+        "library": { "type": "array" },
+        "readingStreak": { "type": "object" },
+        "bookmarks": { "type": "object" },
+        "privateNotes": { "type": "object" },
+        "highlights": { "type": "array" },
+        "readingProgress": { "type": "object" },
+        "writingProject": { "type": "object" },
+        "followingFounderIds": { "type": "array" },
+        "savedCards": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["library", "readingStreak", "writingProject", "updatedAt"]
+    },
+    "ReadingStateRecord": {
+      "title": "ReadingStateRecord",
+      "description": "Synced reading progress record per user and novel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "novelId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "novelTitle": { "type": "string", "maxLength": 240 },
+        "authorName": { "type": "string", "maxLength": 160 },
+        "coverUrl": { "type": "string", "maxLength": 500000 },
+        "chapterIndex": { "type": "number" },
+        "chapterNumber": { "type": "number" },
+        "chapterTitle": { "type": "string", "maxLength": 240 },
+        "totalChapters": { "type": "number" },
+        "paragraphIndex": { "type": "number" },
+        "progressPercent": { "type": "number" },
+        "lastReadAt": { "type": "string", "maxLength": 64 },
+        "lastReadAtMs": { "type": "number" }
+      },
+      "required": ["id", "userEmail", "novelId", "novelTitle"]
+    },
+    "HelpInboxMessage": {
+      "title": "HelpInboxMessage",
+      "description": "Help, feedback, or bug report sent to the Noctabooks creator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "category": { "type": "string", "enum": ["mensaje", "funcion", "error", "colaboracion"] },
+        "subject": { "type": "string", "maxLength": 240 },
+        "message": { "type": "string", "maxLength": 5000 },
+        "senderName": { "type": "string", "maxLength": 160 },
+        "senderEmail": { "type": "string", "format": "email", "maxLength": 320 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdAtMs": { "type": "number" },
+        "status": { "type": "string", "enum": ["Pendiente", "Respondido"] },
+        "creatorReply": { "type": "string", "maxLength": 5000 },
+        "repliedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "category", "subject", "message", "senderName", "status"]
+    },
+    "TestConnectionDoc": {
+      "title": "TestConnectionDoc",
+      "description": "Connection health check probe document.",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "/platform/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformConfigDoc" },
+      "description": "Platform-wide configuration document."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Registered user accounts keyed by emailToDocId."
+    },
+    "/novels/{novelId}": {
+      "schema": { "$ref": "#/entities/Novel" },
+      "description": "Published novels, chapters, characters, and family trees."
+    },
+    "/liveRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/LiveRoom" },
+      "description": "Live broadcast rooms."
+    },
+    "/liveRooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/LiveMessage" },
+      "description": "Live room chat messages and Q&A."
+    },
+    "/liveRooms/{roomId}/viewers/{viewerId}": {
+      "schema": { "$ref": "#/entities/LiveViewer" },
+      "description": "Active spectators in a live room."
+    },
+    "/liveRooms/{roomId}/signaling/{sessionId}": {
+      "schema": { "$ref": "#/entities/LiveSignaling" },
+      "description": "WebRTC offer/answer signaling docs for live broadcasts."
+    },
+    "/liveRooms/{roomId}/signaling/{sessionId}/hostCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateDoc" },
+      "description": "WebRTC ICE candidates generated by the host."
+    },
+    "/liveRooms/{roomId}/signaling/{sessionId}/viewerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidateDoc" },
+      "description": "WebRTC ICE candidates generated by the spectator."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/BookReview" },
+      "description": "Book reviews and ratings."
+    },
+    "/founders/{founderId}": {
+      "schema": { "$ref": "#/entities/FounderAuthor" },
+      "description": "Verified founder authors."
+    },
+    "/readingLists/{listId}": {
+      "schema": { "$ref": "#/entities/ReadingList" },
+      "description": "Curated reading lists."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Moderation and copyright reports."
+    },
+    "/founderCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/FounderCode" },
+      "description": "Founder invitation codes."
+    },
+    "/fanClubPosts/{postId}": {
+      "schema": { "$ref": "#/entities/FanClubPost" },
+      "description": "Fan club posts, polls, trivia, and live proposals."
+    },
+    "/awards/{awardId}": {
+      "schema": { "$ref": "#/entities/AwardCategory" },
+      "description": "Community awards voting categories."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduledRelease" },
+      "description": "Scheduled chapter releases."
+    },
+    "/chapterReactions/{chapterId}": {
+      "schema": { "$ref": "#/entities/ChapterReactionDoc" },
+      "description": "Reader reaction counters per chapter."
+    },
+    "/userNotifications/{userId}": {
+      "schema": { "$ref": "#/entities/UserNotificationsDoc" },
+      "description": "Per-user notification lists."
+    },
+    "/creatorNotifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Creator alert feed."
+    },
+    "/userWorkspaces/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceDoc" },
+      "description": "Per-user synced library, streaks, bookmarks, highlights, and writing drafts."
+    },
+    "/readingStates/{stateId}": {
+      "schema": { "$ref": "#/entities/ReadingStateRecord" },
+      "description": "Per-user reading progress records queried by userEmail."
+    },
+    "/helpMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/HelpInboxMessage" },
+      "description": "Help inbox messages from readers and authors."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/TestConnectionDoc" },
+      "description": "Firestore connectivity check document."
+    }
+  }
+}

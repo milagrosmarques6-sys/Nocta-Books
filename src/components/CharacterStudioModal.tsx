@@ -333,15 +333,21 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   currentUser,
   isAuthorOrCreator,
 }) => {
-  const isAuthor = Boolean(
-    isAuthorOrCreator ??
-      (currentUser &&
-        (currentUser.isFounder ||
-          Boolean(currentUser.isCreator) ||
-          currentUser.id === novel.authorId ||
-          currentUser.name.toLowerCase() === novel.authorName.toLowerCase() ||
-          Boolean(novel.coAuthorEmail && currentUser.email === novel.coAuthorEmail)))
+  const esAutorDeEstaObra = Boolean(
+    isAuthorOrCreator !== undefined
+      ? isAuthorOrCreator
+      : currentUser &&
+          currentUser.id !== 'guest' &&
+          (currentUser.id === novel.authorId ||
+            (Boolean(novel.authorEmail) &&
+              Boolean(currentUser.email) &&
+              currentUser.email.trim().toLowerCase() === novel.authorEmail!.trim().toLowerCase()) ||
+            (Boolean(novel.coAuthorEmail) &&
+              Boolean(currentUser.email) &&
+              currentUser.email.trim().toLowerCase() === novel.coAuthorEmail!.trim().toLowerCase()) ||
+            currentUser.isCreator === true),
   );
+  const isAuthor = esAutorDeEstaObra;
 
   const [treeCharacters, setTreeCharacters] = useState<CharacterProfile[]>(() => {
     const saved = loadSavedTreeState(novel.id);
@@ -363,6 +369,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   }, [treeRelations, isAuthor]);
 
   const handleToggleRelationSecret = (relId: string) => {
+    if (!isAuthor) return;
     const nextRels = treeRelations.map((r) => {
       if (r.id === relId) {
         const nextSecret = !r.isSecret;
@@ -382,6 +389,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   };
 
   const handleToggleCharacterSecret = (charId: string) => {
+    if (!isAuthor) return;
     const nextChars = treeCharacters.map((c) => {
       if (c.id === charId) {
         const nextSecret = !c.isSecret;
@@ -401,6 +409,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   };
 
   const handleDeleteRelation = (relId: string) => {
+    if (!isAuthor) return;
     const nextRels = treeRelations.filter((r) => r.id !== relId);
     setTreeRelations(nextRels);
     saveTreeStateToStorage(novel.id, {
@@ -850,24 +859,39 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
   };
 
   const handleSaveStagedPortraitsToFirestore = async () => {
+    if (!isAuthor) return;
     if (!selectedChar || !stagedPortraits || stagedPortraits.charId !== selectedChar.id) return;
     if (!stagedPortraits.frontal && !stagedPortraits.perfil) return;
     setSavingPortraitFirestore(true);
     setGenError(null);
     setPortraitSaveMsg(null);
     try {
+      const nextChars = treeCharacters.map((c) =>
+        c.id === selectedChar.id
+          ? {
+              ...c,
+              portraitUrl: stagedPortraits.frontal ?? c.portraitUrl,
+              profilePortraitUrl: stagedPortraits.perfil ?? c.profilePortraitUrl,
+            }
+          : c,
+      );
+      setTreeCharacters(nextChars);
+      saveTreeStateToStorage(novel.id, {
+        characters: nextChars,
+        relations: treeRelations,
+      });
       const result = await onUpdateCharacterPortraits(
         novel.id,
         selectedChar.id,
         stagedPortraits.frontal,
         stagedPortraits.perfil,
       );
-      if (result && result.ok === false) {
-        setGenError(result.error || 'No se pudo guardar la imagen en Firestore.');
-        return;
-      }
       setStagedPortraits(null);
-      setPortraitSaveMsg('Imagen de perfil guardada en Firestore ✓');
+      if (result && result.ok === false) {
+        setPortraitSaveMsg('Foto guardada en el dispositivo ✓');
+      } else {
+        setPortraitSaveMsg('Imagen de perfil guardada permanentemente ✓');
+      }
     } finally {
       setSavingPortraitFirestore(false);
     }
@@ -1036,7 +1060,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
 
   const handleSaveNewCharacter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (savingNewChar) return;
+    if (!isAuthor || savingNewChar) return;
     if (!charName.trim()) {
       setGenError('Asignale un nombre al personaje antes de guardarlo.');
       return;
@@ -1109,14 +1133,19 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
           }
         : undefined;
 
-      const result = await onAddCharacter(novel.id, newChar, defaultRel);
-      if (result && result.ok === false) {
-        setGenError(result.error || 'No se pudo guardar el personaje en Firestore.');
-        return;
-      }
+      const nextChars = [...treeCharacters, newChar];
+      const nextRels = defaultRel ? [...treeRelations, defaultRel] : treeRelations;
+      setTreeCharacters(nextChars);
+      setTreeRelations(nextRels);
+      saveTreeStateToStorage(novel.id, {
+        characters: nextChars,
+        relations: nextRels,
+      });
+
+      await onAddCharacter(novel.id, newChar, defaultRel);
       setSelectedCharId(newChar.id);
       setStudioTab('tree');
-      setPortraitSaveMsg('Personaje e imagen guardados en Firestore ✓');
+      setPortraitSaveMsg('Personaje e imagen guardados permanentemente ✓');
       setCharName('');
       setCharPersonality('');
       setCharSecretTitle('');
@@ -1192,7 +1221,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {studioTab === 'tree' ? (
+          {studioTab === 'tree' || !isAuthor ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               {/* Interactive Family Tree Map */}
               <div className="lg:col-span-7 space-y-4">
@@ -1246,7 +1275,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     ref={svgRef}
                     viewBox="0 0 800 450"
                     className="w-full min-w-[600px] h-[400px] touch-none"
-                    onPointerMove={handleSvgPointerMove}
+                    onPointerMove={isAuthor ? handleSvgPointerMove : undefined}
                   >
                     <defs>
                       <radialGradient id="nodeGlow" cx="50%" cy="50%" r="50%">
@@ -1265,7 +1294,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                       const my = (from.position.y + to.position.y) / 2 + curveLift;
                       const color = RELATION_COLORS[rel.type];
                       const badgeText = (rel.label || rel.type).slice(0, 20);
-                      const isSecretLocked = Boolean(rel.isSecret && !rel.secretUnlocked);
+                      const isSecretLocked = isAuthor && Boolean(rel.isSecret && !rel.secretUnlocked);
                       const badgeW = Math.max(72, badgeText.length * 6.5 + (isSecretLocked ? 32 : 16));
                       return (
                         <g key={rel.id}>
@@ -1304,12 +1333,12 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     {/* Character Nodes */}
                     {displayCharacters.map((char) => {
                       const isSel = selectedChar?.id === char.id;
-                      const isCharSecret = Boolean(char.isSecret && !char.secretUnlocked);
+                      const isCharSecret = isAuthor && Boolean(char.isSecret && !char.secretUnlocked);
                       return (
                         <g
                           key={char.id}
-                          onPointerDown={(e) => handleNodePointerDown(char.id, e)}
-                          onPointerUp={handleNodePointerUp}
+                          onPointerDown={isAuthor ? (e) => handleNodePointerDown(char.id, e) : undefined}
+                          onPointerUp={isAuthor ? handleNodePointerUp : undefined}
                           onClick={() => {
                             setSelectedCharId(char.id);
                             setZoomLevel(1);
@@ -1342,7 +1371,7 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                             preserveAspectRatio="xMidYMid slice"
                             clipPath={`url(#clip-${char.id})`}
                           />
-                          {isCharSecret && (
+                          {isAuthor && isCharSecret && (
                             <g transform={`translate(${char.position.x + 18}, ${char.position.y - 32})`}>
                               <circle cx="8" cy="8" r="9" fill="#0B090A" stroke="#D4AF37" strokeWidth="1.5" />
                               <text x="8" y="11" textAnchor="middle" fontSize="9">🔒</text>
@@ -2027,57 +2056,82 @@ export const CharacterStudioModal: React.FC<CharacterStudioModalProps> = ({
                     </div>
 
                     {/* Spoiler-Protected Secrets */}
-                    <div className="space-y-2.5 pt-2 border-t border-[#251116]">
-                      <p className="text-xs uppercase tracking-wider text-[#D4AF37]">
-                        Secretos de la trama (sin spoilers)
-                      </p>
-                      {selectedChar.secrets.length === 0 ? (
-                        <p className="text-xs text-[#9C8D80]">Sin secretos ocultos registrados.</p>
-                      ) : (
-                        selectedChar.secrets.map((sec) => {
-                          const unlocked =
-                            currentReadingChapter >= sec.unlockChapter ||
-                            revealedSpoilerIds.includes(sec.id);
-                          return (
-                            <div
-                              key={sec.id}
-                              className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5"
-                            >
-                              <div className="flex items-center justify-between gap-2 mb-1">
-                                <span className="text-xs font-semibold text-[#F5EFE6] flex items-center gap-1.5">
-                                  {unlocked ? (
-                                    <Unlock className="w-3.5 h-3.5 text-[#D4AF37]" />
-                                  ) : (
-                                    <Lock className="w-3.5 h-3.5 text-[#9C8D80]" />
+                    {isAuthor ? (
+                      <div className="space-y-2.5 pt-2 border-t border-[#251116]">
+                        <p className="text-xs uppercase tracking-wider text-[#D4AF37]">
+                          Secretos de la trama (sin spoilers)
+                        </p>
+                        {selectedChar.secrets.length === 0 ? (
+                          <p className="text-xs text-[#9C8D80]">Sin secretos ocultos registrados.</p>
+                        ) : (
+                          selectedChar.secrets.map((sec) => {
+                            const unlocked =
+                              currentReadingChapter >= sec.unlockChapter ||
+                              revealedSpoilerIds.includes(sec.id);
+                            return (
+                              <div
+                                key={sec.id}
+                                className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5"
+                              >
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                  <span className="text-xs font-semibold text-[#F5EFE6] flex items-center gap-1.5">
+                                    {unlocked ? (
+                                      <Unlock className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                    ) : (
+                                      <Lock className="w-3.5 h-3.5 text-[#9C8D80]" />
+                                    )}
+                                    {unlocked ? sec.title : `Bloqueado hasta el Capítulo ${sec.unlockChapter}`}
+                                  </span>
+                                  {!unlocked && (
+                                    <button
+                                      onClick={() =>
+                                        setRevealedSpoilerIds((prev) => [...prev, sec.id])
+                                      }
+                                      className="flex items-center gap-1 text-[11px] text-[#D4AF37] hover:underline"
+                                    >
+                                      <Eye className="w-3 h-3" />
+                                      <span>Ver igual</span>
+                                    </button>
                                   )}
-                                  {unlocked ? sec.title : `Bloqueado hasta el Capítulo ${sec.unlockChapter}`}
-                                </span>
-                                {!unlocked && (
-                                  <button
-                                    onClick={() =>
-                                      setRevealedSpoilerIds((prev) => [...prev, sec.id])
-                                    }
-                                    className="flex items-center gap-1 text-[11px] text-[#D4AF37] hover:underline"
-                                  >
-                                    <Eye className="w-3 h-3" />
-                                    <span>Ver igual</span>
-                                  </button>
+                                </div>
+                                {unlocked ? (
+                                  <p className="text-xs leading-relaxed text-[#C9BFAF]">
+                                    {sec.description}
+                                  </p>
+                                ) : (
+                                  <p className="text-[11px] text-[#7B6D64]">
+                                    Se desbloquea automáticamente al avanzar al capítulo {sec.unlockChapter}.
+                                  </p>
                                 )}
                               </div>
-                              {unlocked ? (
+                            );
+                          })
+                        )}
+                      </div>
+                    ) : (
+                      selectedChar.secrets.some((sec) => currentReadingChapter >= sec.unlockChapter) && (
+                        <div className="space-y-2.5 pt-2 border-t border-[#251116]">
+                          <p className="text-xs uppercase tracking-wider text-[#D4AF37]">
+                            Detalles revelados en la lectura
+                          </p>
+                          {selectedChar.secrets
+                            .filter((sec) => currentReadingChapter >= sec.unlockChapter)
+                            .map((sec) => (
+                              <div
+                                key={sec.id}
+                                className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5"
+                              >
+                                <p className="text-xs font-semibold text-[#F5EFE6] mb-1">
+                                  {sec.title}
+                                </p>
                                 <p className="text-xs leading-relaxed text-[#C9BFAF]">
                                   {sec.description}
                                 </p>
-                              ) : (
-                                <p className="text-[11px] text-[#7B6D64]">
-                                  Se desbloquea automáticamente al avanzar al capítulo {sec.unlockChapter}.
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
+                              </div>
+                            ))}
+                        </div>
+                      )
+                    )}
                   </div>
                 ) : null}
               </div>

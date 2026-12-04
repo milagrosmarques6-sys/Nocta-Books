@@ -164,6 +164,9 @@ const CACHED_USER_KEY = 'noctabooks_cached_session_user_v1';
 const ACTIVE_NAV_KEY = 'noctabooks_active_nav_v1';
 const OPEN_READER_KEY = 'noctabooks_open_reader_v1';
 const NOVELS_CACHE_KEY = 'noctabooks_novels_cache_v1';
+const DELETED_NOVELS_KEY = 'noctabooks_deleted_novels_v1';
+const DELETED_CHAPTERS_KEY = 'noctabooks_deleted_chapters_v1';
+const LOCAL_NOVEL_TS_KEY = 'noctabooks_novels_local_ts_v1';
 const WRITING_DRAFT_KEY_PREFIX = 'noctabooks_live_writing_project_v1_';
 const MY_REACTIONS_STORAGE_KEY = 'noctabooks_my_chapter_reactions_v1';
 
@@ -295,24 +298,226 @@ function hydrateNovelSavedTree(n: Novel): Novel {
   };
 }
 
+function readDeletedNovelIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(DELETED_NOVELS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((id): id is string => typeof id === 'string' && Boolean(id)))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function markNovelDeletedLocally(novelId: string, deleted: boolean): void {
+  if (typeof window === 'undefined' || !novelId) return;
+  try {
+    const set = readDeletedNovelIds();
+    if (deleted) set.add(novelId);
+    else set.delete(novelId);
+    window.localStorage.setItem(DELETED_NOVELS_KEY, JSON.stringify(Array.from(set)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readDeletedChapterMap(): Record<string, string[]> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DELETED_CHAPTERS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string[]>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function markChapterDeletedLocally(novelId: string, chapterId: string, deleted: boolean): void {
+  if (typeof window === 'undefined' || !novelId || !chapterId) return;
+  try {
+    const map = readDeletedChapterMap();
+    const current = new Set(Array.isArray(map[novelId]) ? map[novelId] : []);
+    if (deleted) current.add(chapterId);
+    else current.delete(chapterId);
+    map[novelId] = Array.from(current);
+    window.localStorage.setItem(DELETED_CHAPTERS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readLocalNovelTimestamps(): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_NOVEL_TS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function touchLocalNovelTimestamp(novelId: string): void {
+  if (typeof window === 'undefined' || !novelId) return;
+  try {
+    const map = readLocalNovelTimestamps();
+    map[novelId] = Date.now();
+    window.localStorage.setItem(LOCAL_NOVEL_TS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readCachedNovelsFromStorage(): Novel[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(NOVELS_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Novel[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((n): n is Novel => Boolean(n && n.id && Array.isArray(n.chapters)));
+  } catch {
+    return [];
+  }
+}
+
+function saveNovelsCacheToStorage(novelsList: Novel[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(novelsList));
+  } catch {
+    // ignore localStorage quota errors
+  }
+}
+
+function mergeNovelVersions(
+  remote: Novel | undefined,
+  local: Novel | undefined,
+  deletedChapterIds: Set<string>,
+  hasLocalEditTs: boolean,
+): Novel | undefined {
+  if (!remote && !local) return undefined;
+  if (!remote) {
+    return local
+      ? {
+          ...local,
+          chapters: local.chapters
+            .filter((ch) => !deletedChapterIds.has(ch.id))
+            .map((ch, idx) => ({ ...ch, number: idx + 1 })),
+        }
+      : undefined;
+  }
+  if (!local) {
+    return {
+      ...remote,
+      chapters: (remote.chapters ?? [])
+        .filter((ch) => !deletedChapterIds.has(ch.id))
+        .map((ch, idx) => ({ ...ch, number: idx + 1 })),
+    };
+  }
+
+  const base = hasLocalEditTs ? { ...remote, ...local } : { ...local, ...remote };
+  const seedMatch = INITIAL_NOVELS.find((s) => s.id === base.id);
+
+  // Merge chapters without losing newly published chapters from either side
+  const orderedChapters: Chapter[] = [];
+  const seenIds = new Set<string>();
+  const seenTitles = new Map<string, number>();
+
+  const primaryList = hasLocalEditTs ? (local.chapters ?? []) : (remote.chapters ?? []);
+  const secondaryList = hasLocalEditTs ? (remote.chapters ?? []) : (local.chapters ?? []);
+
+  const addOrMergeChapter = (ch: Chapter, isFromPrimary: boolean) => {
+    if (!ch || deletedChapterIds.has(ch.id)) return;
+    const normTitle = (ch.title || '').trim().toLowerCase();
+    if (seenIds.has(ch.id)) {
+      const idx = orderedChapters.findIndex((c) => c.id === ch.id);
+      if (idx >= 0) {
+        const existing = orderedChapters[idx];
+        const existingHasText = (existing.paragraphs?.length ?? 0) > 0;
+        const incomingHasText = (ch.paragraphs?.length ?? 0) > 0;
+        orderedChapters[idx] = {
+          ...existing,
+          paragraphs: !existingHasText && incomingHasText ? ch.paragraphs : existing.paragraphs,
+          reads: Math.max(existing.reads ?? 0, ch.reads ?? 0),
+          likesCount: Math.max(existing.likesCount ?? 0, ch.likesCount ?? 0),
+          highlightsCount: Math.max(existing.highlightsCount ?? 0, ch.highlightsCount ?? 0),
+          quotesSharedCount: Math.max(existing.quotesSharedCount ?? 0, ch.quotesSharedCount ?? 0),
+          comments:
+            (ch.comments?.length ?? 0) > (existing.comments?.length ?? 0)
+              ? ch.comments
+              : existing.comments,
+        };
+      }
+      return;
+    }
+
+    if (normTitle && seenTitles.has(normTitle) && !isFromPrimary) {
+      const idx = seenTitles.get(normTitle)!;
+      const existing = orderedChapters[idx];
+      if ((existing.paragraphs?.length ?? 0) === 0 && (ch.paragraphs?.length ?? 0) > 0) {
+        orderedChapters[idx] = { ...existing, paragraphs: ch.paragraphs };
+      }
+      return;
+    }
+
+    const seedChapter =
+      (ch.paragraphs?.length ?? 0) === 0 && seedMatch
+        ? seedMatch.chapters.find((sc) => sc.id === ch.id || sc.number === ch.number)
+        : undefined;
+
+    seenIds.add(ch.id);
+    if (normTitle) seenTitles.set(normTitle, orderedChapters.length);
+    orderedChapters.push({
+      ...ch,
+      paragraphs:
+        (ch.paragraphs?.length ?? 0) > 0
+          ? ch.paragraphs
+          : (seedChapter?.paragraphs ?? ch.paragraphs ?? []),
+    });
+  };
+
+  primaryList.forEach((ch) => addOrMergeChapter(ch, true));
+  secondaryList.forEach((ch) => addOrMergeChapter(ch, false));
+
+  const renumbered = orderedChapters.map((ch, idx) => ({ ...ch, number: idx + 1 }));
+  return {
+    ...base,
+    authorEmail: local.authorEmail || remote.authorEmail,
+    synopsis: hasLocalEditTs ? (local.synopsis ?? remote.synopsis) : (remote.synopsis || local.synopsis),
+    coverUrl: hasLocalEditTs ? (local.coverUrl || remote.coverUrl) : (remote.coverUrl || local.coverUrl),
+    chapters: renumbered,
+  };
+}
+
 function readInitialNovels(): Novel[] {
   if (typeof window === 'undefined') return INITIAL_NOVELS;
   try {
-    const raw = window.localStorage.getItem(NOVELS_CACHE_KEY);
-    if (!raw) return INITIAL_NOVELS.map(hydrateNovelSavedTree);
-    const parsed = JSON.parse(raw) as Novel[];
-    if (!Array.isArray(parsed) || parsed.length === 0) {
-      return INITIAL_NOVELS.map(hydrateNovelSavedTree);
-    }
-    const merged = [...parsed];
-    INITIAL_NOVELS.forEach((local) => {
-      if (!merged.some((m) => m && m.id === local.id)) {
-        merged.push(local);
+    const deletedNovels = readDeletedNovelIds();
+    const deletedChaptersMap = readDeletedChapterMap();
+    const cached = readCachedNovelsFromStorage();
+    const mergedMap = new Map<string, Novel>();
+
+    INITIAL_NOVELS.forEach((seed) => {
+      if (!deletedNovels.has(seed.id)) {
+        mergedMap.set(seed.id, seed);
       }
     });
-    return merged
-      .filter((n): n is Novel => Boolean(n && n.id && Array.isArray(n.chapters)))
-      .map(hydrateNovelSavedTree);
+
+    cached.forEach((c) => {
+      if (deletedNovels.has(c.id)) return;
+      const deletedChs = new Set(deletedChaptersMap[c.id] ?? []);
+      const combined = mergeNovelVersions(mergedMap.get(c.id), c, deletedChs, true);
+      if (combined) mergedMap.set(c.id, combined);
+    });
+
+    const list = Array.from(mergedMap.values()).map(hydrateNovelSavedTree);
+    return list.length > 0 ? list : INITIAL_NOVELS.filter((n) => !deletedNovels.has(n.id)).map(hydrateNovelSavedTree);
   } catch {
     return INITIAL_NOVELS.map(hydrateNovelSavedTree);
   }
@@ -456,6 +661,13 @@ export default function App() {
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
 
   const [novels, setNovels] = useState<Novel[]>(() => initialNovelsRef.current);
+  const novelsRef = React.useRef<Novel[]>(novels);
+  useEffect(() => {
+    novelsRef.current = novels;
+    if (novels.length > 0) {
+      saveNovelsCacheToStorage(novels);
+    }
+  }, [novels]);
   const [founders, setFounders] = useState<FounderAuthor[]>(FOUNDER_AUTHORS);
   const [library, setLibrary] = useState<LibraryEntry[]>(INITIAL_LIBRARY);
   const [writingProject, setWritingProject] = useState<WritingProject>(() => {
@@ -613,7 +825,13 @@ export default function App() {
     let active = true;
     testFirestoreConnection().then((res) => {
       if (!active) return;
-      if (!res.ok && res.error && !res.error.includes('Missing or insufficient permissions')) {
+      if (
+        !res.ok &&
+        res.error &&
+        !res.error.includes('Missing or insufficient permissions') &&
+        !res.error.includes('the client is offline') &&
+        !res.error.includes('Could not reach Cloud Firestore backend')
+      ) {
         setFirestoreError(res.error);
       }
     });
@@ -674,42 +892,6 @@ export default function App() {
     const unsubNovels = subscribeToCollection<Novel>(
       COLLECTIONS.NOVELS,
       (items, empty) => {
-        if (empty && !launchCleanedRef.current && !seededInitialNovelsRef.current) {
-          seededInitialNovelsRef.current = true;
-          seededPublicDomainRef.current = true;
-          const hydratedInitial = INITIAL_NOVELS.map(hydrateNovelSavedTree);
-          hydratedInitial.forEach((n) => {
-            saveDocToFirestore(COLLECTIONS.NOVELS, n.id, n as unknown as Record<string, unknown>).catch(
-              () => {},
-            );
-          });
-          setNovels(hydratedInitial);
-          return;
-        }
-
-        const syncOrUpgradeNovel = (novelId: string) => {
-          const localNovel = INITIAL_NOVELS.find((n) => n.id === novelId);
-          if (!localNovel) return;
-          const idx = items.findIndex((i) => i.id === novelId);
-          if (idx === -1) {
-            saveDocToFirestore(COLLECTIONS.NOVELS, localNovel.id, localNovel as unknown as Record<string, unknown>).catch(() => {});
-            items.push(localNovel);
-          } else if ((items[idx].chapters?.length ?? 0) !== (localNovel.chapters?.length ?? 0)) {
-            saveDocToFirestore(COLLECTIONS.NOVELS, localNovel.id, localNovel as unknown as Record<string, unknown>).catch(() => {});
-            items[idx] = localNovel;
-          }
-        };
-
-        syncOrUpgradeNovel('novel_cenizas');
-        syncOrUpgradeNovel('novel_orgullo_prejuicio');
-        syncOrUpgradeNovel('novel_carmilla_pdf');
-        syncOrUpgradeNovel('novel_dracula_pdf');
-        syncOrUpgradeNovel('novel_cumbres_pdf');
-        syncOrUpgradeNovel('novel_frankenstein_pdf');
-        syncOrUpgradeNovel('novel_principito_pdf');
-
-
-
         const classicIds = new Set([
           'classic_cumbres_borrascosas',
           'classic_carmilla',
@@ -718,33 +900,83 @@ export default function App() {
           'classic_dorian_gray',
         ]);
 
-        const filteredItems = items.filter((item) => {
+        const deletedNovels = readDeletedNovelIds();
+        const deletedChaptersMap = readDeletedChapterMap();
+        const localTimestamps = readLocalNovelTimestamps();
+
+        if (empty && !launchCleanedRef.current && !seededInitialNovelsRef.current) {
+          seededInitialNovelsRef.current = true;
+          seededPublicDomainRef.current = true;
+          INITIAL_NOVELS.forEach((n) => {
+            if (!deletedNovels.has(n.id)) {
+              const hydrated = hydrateNovelSavedTree(n);
+              saveDocToFirestore(
+                COLLECTIONS.NOVELS,
+                hydrated.id,
+                hydrated as unknown as Record<string, unknown>,
+              ).catch(() => {});
+            }
+          });
+        }
+
+        const remoteById = new Map<string, Novel>();
+        items.forEach((item) => {
           if (classicIds.has(item.id)) {
             deleteDocFromFirestore(COLLECTIONS.NOVELS, item.id).catch(() => {});
-            return false;
+            return;
           }
-          return true;
+          if (!deletedNovels.has(item.id)) {
+            remoteById.set(item.id, item);
+          }
         });
 
-        let mergedItems = [...filteredItems];
+        const localById = new Map<string, Novel>();
+        readCachedNovelsFromStorage().forEach((n) => {
+          if (!deletedNovels.has(n.id)) localById.set(n.id, n);
+        });
+        novelsRef.current.forEach((n) => {
+          if (!deletedNovels.has(n.id)) {
+            const prevLocal = localById.get(n.id);
+            const delChs = new Set(deletedChaptersMap[n.id] ?? []);
+            const combinedLocal = mergeNovelVersions(prevLocal, n, delChs, true);
+            if (combinedLocal) localById.set(n.id, combinedLocal);
+          }
+        });
 
-        INITIAL_NOVELS.forEach((local) => {
-          if (!mergedItems.some((m) => m.id === local.id)) {
-            mergedItems.push(local);
+        if (!launchCleanedRef.current) {
+          INITIAL_NOVELS.forEach((seed) => {
+            if (!deletedNovels.has(seed.id) && !localById.has(seed.id) && !remoteById.has(seed.id)) {
+              localById.set(seed.id, seed);
+            }
+          });
+        }
+
+        const allIds = new Set<string>([...remoteById.keys(), ...localById.keys()]);
+        const mergedItems: Novel[] = [];
+        allIds.forEach((id) => {
+          if (deletedNovels.has(id)) return;
+          const remoteNovel = remoteById.get(id);
+          const localNovel = localById.get(id);
+          const deletedChs = new Set(deletedChaptersMap[id] ?? []);
+          const hasLocalEdit = Boolean(localTimestamps[id]) || !remoteNovel;
+          const merged = mergeNovelVersions(remoteNovel, localNovel, deletedChs, hasLocalEdit);
+          if (merged && (merged.chapters?.length ?? 0) > 0) {
+            mergedItems.push(merged);
+            if (
+              hasLocalEdit &&
+              (!remoteNovel || (merged.chapters.length > (remoteNovel.chapters?.length ?? 0)))
+            ) {
+              saveDocToFirestore(
+                COLLECTIONS.NOVELS,
+                merged.id,
+                merged as unknown as Record<string, unknown>,
+              ).catch(() => {});
+            }
           }
         });
 
         const normalized = mergedItems
           .map((n) => {
-            const local = INITIAL_NOVELS.find((l) => l.id === n.id);
-            const useLocalChapters = Boolean(
-              local &&
-              (local.chapters?.length ?? 0) > 0 &&
-              ((n.chapters?.length ?? 0) === 0 ||
-               (n.chapters?.[0]?.paragraphs?.length ?? 0) === 0 ||
-               (local.chapters?.length ?? 0) >= (n.chapters?.length ?? 0))
-            );
-            const chapters = useLocalChapters && local ? local.chapters : (n.chapters ?? []);
             const savedTree = loadSavedTreeState(n.id);
             const sourceChars = savedTree ? savedTree.characters : (n.characters ?? []);
             const sourceRels = savedTree ? savedTree.relations : (n.relations ?? []);
@@ -760,17 +992,13 @@ export default function App() {
                   : ch.profilePortraitUrl,
               })),
               relations: sourceRels,
-              chapters,
+              chapters: n.chapters ?? [],
             };
           })
           .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || ''));
 
         setNovels(normalized);
-        try {
-          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(normalized));
-        } catch {
-          // ignore localStorage quota errors
-        }
+        saveNovelsCacheToStorage(normalized);
         setReaderTarget((prev) => {
           if (!prev) return prev;
           const updated = normalized.find((n) => n.id === prev.novel.id);
@@ -2447,7 +2675,12 @@ export default function App() {
       characters: updatedNovel.characters,
       relations: updatedNovel.relations,
     });
-    setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
+    touchLocalNovelTimestamp(novelId);
+    setNovels((prev) => {
+      const next = prev.map((n) => (n.id === novelId ? updatedNovel : n));
+      saveNovelsCacheToStorage(next);
+      return next;
+    });
     setReaderTarget((prev) =>
       prev && prev.novel.id === novelId ? { ...prev, novel: updatedNovel } : prev,
     );
@@ -2479,8 +2712,9 @@ export default function App() {
 
   const handleAddRelation = (novelId: string, rel: CharacterRelation) => {
     let syncedNovel: Novel | null = null;
-    setNovels((prev) =>
-      prev.map((n) => {
+    touchLocalNovelTimestamp(novelId);
+    setNovels((prev) => {
+      const next = prev.map((n) => {
         if (n.id !== novelId) return n;
         const updatedNovel: Novel = { ...n, relations: [...n.relations, rel] };
         syncedNovel = updatedNovel;
@@ -2494,8 +2728,10 @@ export default function App() {
           updatedNovel as unknown as Record<string, unknown>,
         ).catch(() => {});
         return updatedNovel;
-      }),
-    );
+      });
+      saveNovelsCacheToStorage(next);
+      return next;
+    });
     setReaderTarget((prev) =>
       prev && prev.novel.id === novelId
         ? { ...prev, novel: { ...prev.novel, relations: [...prev.novel.relations, rel] } }
@@ -2540,7 +2776,12 @@ export default function App() {
       characters: updatedNovel.characters,
       relations: updatedNovel.relations,
     });
-    setNovels((prev) => prev.map((n) => (n.id === novelId ? updatedNovel : n)));
+    touchLocalNovelTimestamp(novelId);
+    setNovels((prev) => {
+      const next = prev.map((n) => (n.id === novelId ? updatedNovel : n));
+      saveNovelsCacheToStorage(next);
+      return next;
+    });
     setReaderTarget((prev) =>
       prev && prev.novel.id === novelId ? { ...prev, novel: updatedNovel } : prev,
     );
@@ -2602,7 +2843,7 @@ export default function App() {
     );
     const cleanSynopsis = (extras?.synopsis ?? writingProject.synopsis ?? '')
       .trim()
-      .slice(0, 1500);
+      .slice(0, 8000);
     const todayDate = new Date().toISOString().slice(0, 10);
 
     setNovels((prev) => {
@@ -2619,6 +2860,10 @@ export default function App() {
             (extras?.sourceChapterId && ch.id === extras.sourceChapterId) ||
             ch.title.trim().toLowerCase() === cleanChapterTitle.toLowerCase(),
         );
+        const chapterIdToKeep =
+          matchedChapterIdx >= 0
+            ? existing.chapters[matchedChapterIdx].id
+            : extras?.sourceChapterId || `ch_${Date.now()}`;
         const nextChapters =
           matchedChapterIdx >= 0
             ? existing.chapters.map((ch, idx) =>
@@ -2636,7 +2881,7 @@ export default function App() {
             : [
                 ...existing.chapters,
                 {
-                  id: extras?.sourceChapterId || `ch_${Date.now()}`,
+                  id: chapterIdToKeep,
                   number: existing.chapters.length + 1,
                   title: cleanChapterTitle,
                   paragraphs: paragraphs.length > 0 ? paragraphs : [content],
@@ -2668,6 +2913,7 @@ export default function App() {
 
         const updatedNovel: Novel = {
           ...existing,
+          authorEmail: existing.authorEmail || user.email,
           category,
           isAdult: category === '+18' || category === 'Dark Romance',
           tropes: extras?.tropes && extras.tropes.length > 0 ? extras.tropes : existing.tropes,
@@ -2684,6 +2930,9 @@ export default function App() {
           relations: resolvedRels,
           chapters: nextChapters,
         };
+        markNovelDeletedLocally(updatedNovel.id, false);
+        markChapterDeletedLocally(updatedNovel.id, chapterIdToKeep, false);
+        touchLocalNovelTimestamp(updatedNovel.id);
         saveTreeStateToStorage(updatedNovel.id, {
           characters: updatedNovel.characters,
           relations: updatedNovel.relations,
@@ -2696,6 +2945,7 @@ export default function App() {
         nextNovels = prev.map((n) => (n.id === existing.id ? updatedNovel : n));
       } else {
         const createdNovelId = `novel_${Date.now()}`;
+        const createdChapterId = extras?.sourceChapterId || `ch_${Date.now()}`;
         const draftSavedTree = loadSavedTreeState(writingProject.id);
         const initialChars = (
           draftSavedTree ? draftSavedTree.characters : (writingProject.characters ?? [])
@@ -2712,6 +2962,7 @@ export default function App() {
           title: cleanNovelTitle,
           authorId: user.id,
           authorName: user.name,
+          authorEmail: user.email,
           authorIsFounder: user.isFounder,
           coAuthorName: extras?.coAuthorName,
           coAuthorEmail: extras?.coAuthorEmail,
@@ -2733,7 +2984,7 @@ export default function App() {
           publishedAt: todayDate,
           chapters: [
             {
-              id: extras?.sourceChapterId || `ch_${Date.now()}`,
+              id: createdChapterId,
               number: 1,
               title: cleanChapterTitle,
               paragraphs: paragraphs.length > 0 ? paragraphs : [content],
@@ -2759,6 +3010,9 @@ export default function App() {
             definition: g.description,
           })),
         };
+        markNovelDeletedLocally(createdNovel.id, false);
+        markChapterDeletedLocally(createdNovel.id, createdChapterId, false);
+        touchLocalNovelTimestamp(createdNovel.id);
         saveTreeStateToStorage(createdNovel.id, {
           characters: createdNovel.characters,
           relations: createdNovel.relations,
@@ -2772,11 +3026,7 @@ export default function App() {
         nextNovels = [createdNovel, ...prev];
       }
 
-      try {
-        window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
-      } catch {
-        // ignore quota errors
-      }
+      saveNovelsCacheToStorage(nextNovels);
       return nextNovels;
     });
 
@@ -2851,6 +3101,16 @@ export default function App() {
             nextNovels.push(n);
             continue;
           }
+          const removedChapters = n.chapters.filter(
+            (ch) =>
+              ch.id === params.chapterId ||
+              (Boolean(targetChapterTitle) &&
+                ch.title.trim().toLowerCase() === targetChapterTitle),
+          );
+          removedChapters.forEach((rc) => markChapterDeletedLocally(n.id, rc.id, true));
+          markChapterDeletedLocally(n.id, params.chapterId, true);
+          touchLocalNovelTimestamp(n.id);
+
           const filteredChapters = n.chapters
             .filter(
               (ch) =>
@@ -2861,6 +3121,7 @@ export default function App() {
             .map((ch, idx) => ({ ...ch, number: idx + 1 }));
 
           if (filteredChapters.length === 0) {
+            markNovelDeletedLocally(n.id, true);
             deleteDocFromFirestore(COLLECTIONS.NOVELS, n.id).catch(() => {});
             continue;
           }
@@ -2874,11 +3135,7 @@ export default function App() {
           nextNovels.push(updatedNovel);
         }
 
-        try {
-          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
-        } catch {
-          // ignore quota errors
-        }
+        saveNovelsCacheToStorage(nextNovels);
         return nextNovels;
       });
 
@@ -2949,6 +3206,16 @@ export default function App() {
             nextNovels.push(n);
             continue;
           }
+          const removedChapters = n.chapters.filter(
+            (ch) =>
+              ch.id === params.chapterId ||
+              (Boolean(targetChapterTitle) &&
+                ch.title.trim().toLowerCase() === targetChapterTitle),
+          );
+          removedChapters.forEach((rc) => markChapterDeletedLocally(n.id, rc.id, true));
+          markChapterDeletedLocally(n.id, params.chapterId, true);
+          touchLocalNovelTimestamp(n.id);
+
           const filteredChapters = n.chapters
             .filter(
               (ch) =>
@@ -2959,6 +3226,7 @@ export default function App() {
             .map((ch, idx) => ({ ...ch, number: idx + 1 }));
 
           if (filteredChapters.length === 0) {
+            markNovelDeletedLocally(n.id, true);
             deleteDocFromFirestore(COLLECTIONS.NOVELS, n.id).catch(() => {});
             continue;
           }
@@ -2972,11 +3240,7 @@ export default function App() {
           nextNovels.push(updatedNovel);
         }
 
-        try {
-          window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
-        } catch {
-          // ignore quota errors
-        }
+        saveNovelsCacheToStorage(nextNovels);
         return nextNovels;
       });
 
@@ -3127,7 +3391,7 @@ export default function App() {
       synopsis: string;
       category?: Exclude<NovelCategory, 'Todas'>;
     }) => {
-      const cleanSynopsis = params.synopsis.trim().slice(0, 1500);
+      const cleanSynopsis = params.synopsis.trim().slice(0, 8000);
       const targetTitle = (params.novelTitle || '').trim().toLowerCase();
       const cleanUserName = user.name.trim().toLowerCase();
 
@@ -3150,6 +3414,7 @@ export default function App() {
             category: nextCat,
             isAdult: nextCat === '+18' || nextCat === 'Dark Romance',
           };
+          touchLocalNovelTimestamp(updated.id);
           saveDocToFirestore(
             COLLECTIONS.NOVELS,
             updated.id,
@@ -3159,11 +3424,7 @@ export default function App() {
         });
 
         if (changed) {
-          try {
-            window.localStorage.setItem(NOVELS_CACHE_KEY, JSON.stringify(nextNovels));
-          } catch {
-            // ignore quota errors
-          }
+          saveNovelsCacheToStorage(nextNovels);
         }
         return changed ? nextNovels : prev;
       });
@@ -4268,6 +4529,7 @@ export default function App() {
   const handleClearTestData = useCallback(() => {
     if (!isPrimaryCreator) return;
     launchCleanedRef.current = true;
+    saveNovelsCacheToStorage([]);
     setNovels([]);
     setFounders([]);
     setAwards([]);
@@ -4607,13 +4869,17 @@ export default function App() {
             onAddCharacter={handleAddCharacter}
             onAddRelation={handleAddRelation}
             onUpdateCharacterPortraits={handleUpdateCharacterPortraits}
-            currentUser={user}
+            currentUser={isAuthenticated ? user : undefined}
             isAuthorOrCreator={
-              user.isFounder ||
-              Boolean(user.isCreator) ||
-              user.id === studioNovel.authorId ||
-              user.name.toLowerCase() === studioNovel.authorName.toLowerCase() ||
-              Boolean(studioNovel.coAuthorEmail && user.email === studioNovel.coAuthorEmail)
+              isAuthenticated &&
+              user.id !== 'guest' &&
+              (user.id === studioNovel.authorId ||
+                (Boolean(studioNovel.authorEmail) &&
+                  user.email.trim().toLowerCase() === studioNovel.authorEmail!.trim().toLowerCase()) ||
+                (Boolean(studioNovel.coAuthorEmail) &&
+                  user.email.trim().toLowerCase() === studioNovel.coAuthorEmail!.trim().toLowerCase()) ||
+                Boolean(user.isCreator) ||
+                isPrimaryCreator)
             }
           />
         )}
@@ -5224,13 +5490,17 @@ export default function App() {
           onAddCharacter={handleAddCharacter}
           onAddRelation={handleAddRelation}
           onUpdateCharacterPortraits={handleUpdateCharacterPortraits}
-          currentUser={user}
+          currentUser={isAuthenticated ? user : undefined}
           isAuthorOrCreator={
-            user.isFounder ||
-            Boolean(user.isCreator) ||
-            user.id === studioNovel.authorId ||
-            user.name.toLowerCase() === studioNovel.authorName.toLowerCase() ||
-            Boolean(studioNovel.coAuthorEmail && user.email === studioNovel.coAuthorEmail)
+            isAuthenticated &&
+            user.id !== 'guest' &&
+            (user.id === studioNovel.authorId ||
+              (Boolean(studioNovel.authorEmail) &&
+                user.email.trim().toLowerCase() === studioNovel.authorEmail!.trim().toLowerCase()) ||
+              (Boolean(studioNovel.coAuthorEmail) &&
+                user.email.trim().toLowerCase() === studioNovel.coAuthorEmail!.trim().toLowerCase()) ||
+              Boolean(user.isCreator) ||
+              isPrimaryCreator)
           }
         />
       )}
@@ -5455,16 +5725,26 @@ export default function App() {
             const targetNovel = novels.find((n) => n.id === novelId);
             if (!targetNovel) return;
             const nextFeatured = !targetNovel.isFeatured;
-            setNovels((prev) =>
-              prev.map((n) => (n.id === novelId ? { ...n, isFeatured: nextFeatured } : n)),
-            );
+            touchLocalNovelTimestamp(novelId);
+            setNovels((prev) => {
+              const next = prev.map((n) =>
+                n.id === novelId ? { ...n, isFeatured: nextFeatured } : n,
+              );
+              saveNovelsCacheToStorage(next);
+              return next;
+            });
             updateDocInFirestore(COLLECTIONS.NOVELS, novelId, {
               isFeatured: nextFeatured,
             }).catch(() => {});
           }}
           onRestoreCopyrightNovel={handleRestoreCopyrightNovel}
           onDeleteNovel={(novelId) => {
-            setNovels((prev) => prev.filter((n) => n.id !== novelId));
+            markNovelDeletedLocally(novelId, true);
+            setNovels((prev) => {
+              const next = prev.filter((n) => n.id !== novelId);
+              saveNovelsCacheToStorage(next);
+              return next;
+            });
             deleteDocFromFirestore(COLLECTIONS.NOVELS, novelId).catch(() => {});
           }}
           onReportQuickAction={handleReportQuickAction}

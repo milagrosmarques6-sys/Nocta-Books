@@ -1,0 +1,781 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Deny all unmatched reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 256 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyStr(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptionalNum(data, key) {
+      return !(key in data) || data[key] is number;
+    }
+
+    function isOptionalList(data, key, maxLen) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxLen);
+    }
+
+    function isOptionalMap(data, key) {
+      return !(key in data) || data[key] is map;
+    }
+
+    function isQuerySafe() {
+      return request.query.limit == null || request.query.limit <= 1000;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (isValid[Entity])
+    // ---------------------------------------------------------
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll(['config', 'creatorEmail'])
+        && data.keys().hasOnly(['config', 'creatorEmail', 'launchCleaned'])
+        && data.config is map
+        && isNonEmptyStr(data.creatorEmail, 320)
+        && isOptionalBool(data, 'launchCleaned');
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['id', 'name', 'email'])
+        && data.keys().hasOnly([
+          'id', 'name', 'email', 'dob', 'acceptedLaws', 'isFounder', 'isCreator',
+          'hasAdminDelegation', 'hasPlus', 'suspended', 'acceptedCopyrightDeclaration',
+          'bio', 'role', 'createdAt', 'themePreference', 'notificationPreferences',
+          'readingGoal', 'plusWaitlistJoined', 'referralCode', 'referredByCode',
+          'referredEmails', 'passwordHash', 'legalFirstName', 'legalLastName',
+          'gmailVerified', 'securityQuestion', 'securityAnswerHash', 'recoveryCodeHash'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.name, 120)
+        && isNonEmptyStr(data.email, 320)
+        && isOptionalStr(data, 'dob', 32)
+        && isOptionalBool(data, 'acceptedLaws')
+        && isOptionalBool(data, 'isFounder')
+        && isOptionalBool(data, 'isCreator')
+        && isOptionalBool(data, 'hasAdminDelegation')
+        && isOptionalBool(data, 'hasPlus')
+        && isOptionalBool(data, 'suspended')
+        && isOptionalBool(data, 'acceptedCopyrightDeclaration')
+        && isOptionalStr(data, 'bio', 2000)
+        && isOptionalStr(data, 'role', 120)
+        && isOptionalStr(data, 'createdAt', 64)
+        && isOptionalStr(data, 'themePreference', 40)
+        && isOptionalMap(data, 'notificationPreferences')
+        && isOptionalMap(data, 'readingGoal')
+        && isOptionalBool(data, 'plusWaitlistJoined')
+        && isOptionalStr(data, 'referralCode', 64)
+        && isOptionalStr(data, 'referredByCode', 64)
+        && isOptionalList(data, 'referredEmails', 500)
+        && isOptionalStr(data, 'passwordHash', 256)
+        && isOptionalStr(data, 'legalFirstName', 120)
+        && isOptionalStr(data, 'legalLastName', 120)
+        && isOptionalBool(data, 'gmailVerified')
+        && isOptionalStr(data, 'securityQuestion', 256)
+        && isOptionalStr(data, 'securityAnswerHash', 256)
+        && isOptionalStr(data, 'recoveryCodeHash', 256);
+    }
+
+    function isValidNovel(data) {
+      return data.keys().hasAll(['id', 'title', 'authorName', 'chapters'])
+        && data.keys().hasOnly([
+          'id', 'title', 'authorId', 'authorName', 'authorEmail', 'authorIsFounder',
+          'coAuthorName', 'coAuthorEmail', 'isFeatured', 'category', 'secondaryCategories',
+          'isAdult', 'isPublicDomain', 'publisherLabel', 'tropes', 'triggerWarnings',
+          'sceneDivider', 'synopsis', 'coverUrl', 'seriesName', 'rating', 'readsCount',
+          'chapters', 'characters', 'relations', 'glossary', 'copyrightHidden',
+          'copyrightReportReason', 'originalityDeclared', 'publishedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.title, 240)
+        && isOptionalStr(data, 'authorId', 256)
+        && isNonEmptyStr(data.authorName, 160)
+        && isOptionalStr(data, 'authorEmail', 320)
+        && isOptionalBool(data, 'authorIsFounder')
+        && isOptionalStr(data, 'coAuthorName', 160)
+        && isOptionalStr(data, 'coAuthorEmail', 320)
+        && isOptionalBool(data, 'isFeatured')
+        && isOptionalStr(data, 'category', 64)
+        && isOptionalList(data, 'secondaryCategories', 10)
+        && isOptionalBool(data, 'isAdult')
+        && isOptionalBool(data, 'isPublicDomain')
+        && isOptionalStr(data, 'publisherLabel', 160)
+        && isOptionalList(data, 'tropes', 30)
+        && isOptionalList(data, 'triggerWarnings', 30)
+        && isOptionalStr(data, 'sceneDivider', 32)
+        && isOptionalStr(data, 'synopsis', 20000)
+        && isOptionalStr(data, 'coverUrl', 500000)
+        && isOptionalStr(data, 'seriesName', 180)
+        && (!('rating' in data) || (data.rating is number && data.rating >= 0 && data.rating <= 5))
+        && (!('readsCount' in data) || (data.readsCount is number && data.readsCount >= 0))
+        && data.chapters is list && data.chapters.size() <= 500
+        && isOptionalList(data, 'characters', 200)
+        && isOptionalList(data, 'relations', 500)
+        && isOptionalList(data, 'glossary', 500)
+        && isOptionalBool(data, 'copyrightHidden')
+        && isOptionalStr(data, 'copyrightReportReason', 1000)
+        && isOptionalBool(data, 'originalityDeclared')
+        && isOptionalStr(data, 'publishedAt', 64);
+    }
+
+    function isValidLiveRoom(data) {
+      return data.keys().hasAll(['id', 'title', 'hostName', 'mode', 'privacy', 'status'])
+        && data.keys().hasOnly([
+          'id', 'title', 'bookTitle', 'hostName', 'hostEmail', 'hostIsFounder',
+          'mode', 'privacy', 'status', 'scheduledTime', 'viewersCount', 'topic', 'createdAtMs'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.title, 240)
+        && isOptionalStr(data, 'bookTitle', 240)
+        && isNonEmptyStr(data.hostName, 160)
+        && isOptionalStr(data, 'hostEmail', 320)
+        && isOptionalBool(data, 'hostIsFounder')
+        && data.mode is string && data.mode in ['Video', 'Audio']
+        && data.privacy is string && data.privacy in ['Pública', 'Club de Fans']
+        && data.status is string && data.status in ['En Vivo', 'Programada', 'Finalizada']
+        && isOptionalStr(data, 'scheduledTime', 120)
+        && (!('viewersCount' in data) || (data.viewersCount is number && data.viewersCount >= 0))
+        && isOptionalStr(data, 'topic', 1000)
+        && isOptionalNum(data, 'createdAtMs');
+    }
+
+    function isValidLiveMessage(data) {
+      return data.keys().hasAll(['id', 'roomId', 'authorName', 'text'])
+        && data.keys().hasOnly([
+          'id', 'roomId', 'authorName', 'authorBadge', 'text',
+          'isQuestion', 'isHighlighted', 'createdAt', 'createdAtMs'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isNonEmptyStr(data.authorName, 160)
+        && isOptionalStr(data, 'authorBadge', 80)
+        && isNonEmptyStr(data.text, 2000)
+        && isOptionalBool(data, 'isQuestion')
+        && isOptionalBool(data, 'isHighlighted')
+        && isOptionalStr(data, 'createdAt', 64)
+        && isOptionalNum(data, 'createdAtMs');
+    }
+
+    function isValidLiveViewer(data) {
+      return data.keys().hasAll(['name', 'joinedAt'])
+        && data.keys().hasOnly(['name', 'joinedAt'])
+        && isNonEmptyStr(data.name, 160)
+        && data.joinedAt is number;
+    }
+
+    function isValidLiveSignaling(data) {
+      return data.keys().hasAll(['status'])
+        && data.keys().hasOnly([
+          'viewerName', 'viewerDocId', 'status', 'createdAt', 'updatedAt', 'offer', 'answer'
+        ])
+        && isOptionalStr(data, 'viewerName', 160)
+        && isOptionalStr(data, 'viewerDocId', 256)
+        && isNonEmptyStr(data.status, 40)
+        && isOptionalNum(data, 'createdAt')
+        && isOptionalNum(data, 'updatedAt')
+        && isOptionalMap(data, 'offer')
+        && isOptionalMap(data, 'answer');
+    }
+
+    function isValidIceCandidate(data) {
+      return data.keys().hasAll(['candidate'])
+        && data.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'])
+        && data.candidate is string && data.candidate.size() <= 4096
+        && (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 128))
+        && (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || data.sdpMLineIndex is number)
+        && (!('usernameFragment' in data) || data.usernameFragment == null || (data.usernameFragment is string && data.usernameFragment.size() <= 128));
+    }
+
+    function isValidBookReview(data) {
+      return data.keys().hasAll(['id', 'novelId', 'authorName', 'rating', 'comment'])
+        && data.keys().hasOnly([
+          'id', 'novelId', 'authorName', 'rating', 'comment', 'vibes', 'containsSpoilers', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.novelId)
+        && isNonEmptyStr(data.authorName, 160)
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && data.comment is string && data.comment.size() <= 4000
+        && isOptionalList(data, 'vibes', 20)
+        && isOptionalBool(data, 'containsSpoilers')
+        && isOptionalStr(data, 'createdAt', 64);
+    }
+
+    function isValidFounderAuthor(data) {
+      return data.keys().hasAll(['id', 'name'])
+        && data.keys().hasOnly(['id', 'name', 'specialty', 'bio', 'followers', 'novelsCount', 'isFollowing'])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.name, 160)
+        && isOptionalStr(data, 'specialty', 240)
+        && isOptionalStr(data, 'bio', 2000)
+        && isOptionalNum(data, 'followers')
+        && isOptionalNum(data, 'novelsCount')
+        && isOptionalBool(data, 'isFollowing');
+    }
+
+    function isValidReadingList(data) {
+      return data.keys().hasAll(['id', 'title', 'curatorName', 'novelIds'])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'curatorName', 'novelIds',
+          'shareSlug', 'isPublic', 'likesCount', 'likedByMe', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.title, 200)
+        && isOptionalStr(data, 'description', 2000)
+        && isNonEmptyStr(data.curatorName, 160)
+        && data.novelIds is list && data.novelIds.size() <= 500
+        && isOptionalStr(data, 'shareSlug', 160)
+        && isOptionalBool(data, 'isPublic')
+        && isOptionalNum(data, 'likesCount')
+        && isOptionalBool(data, 'likedByMe')
+        && isOptionalStr(data, 'createdAt', 64);
+    }
+
+    function isValidModerationReport(data) {
+      return data.keys().hasAll(['id', 'targetType', 'targetId', 'reason', 'status'])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'targetTitle', 'reporterEmail',
+          'reason', 'createdAt', 'status', 'actionNote'
+        ])
+        && isValidId(data.id)
+        && data.targetType is string && data.targetType in ['chapter', 'profile', 'comment']
+        && isNonEmptyStr(data.targetId, 256)
+        && isOptionalStr(data, 'targetTitle', 300)
+        && isOptionalStr(data, 'reporterEmail', 320)
+        && isNonEmptyStr(data.reason, 2000)
+        && isOptionalStr(data, 'createdAt', 64)
+        && isNonEmptyStr(data.status, 64)
+        && isOptionalStr(data, 'actionNote', 1000);
+    }
+
+    function isValidFounderCode(data) {
+      return data.keys().hasAll(['id', 'code', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'code', 'createdAt', 'redeemedByName', 'redeemedByEmail', 'redeemedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.code, 64)
+        && isNonEmptyStr(data.createdAt, 64)
+        && isOptionalStr(data, 'redeemedByName', 160)
+        && isOptionalStr(data, 'redeemedByEmail', 320)
+        && isOptionalStr(data, 'redeemedAt', 64);
+    }
+
+    function isValidFanClubPost(data) {
+      return data.keys().hasAll(['id', 'type', 'authorName', 'title', 'body'])
+        && data.keys().hasOnly([
+          'id', 'type', 'authorName', 'title', 'body', 'createdAt', 'createdAtMs',
+          'repliesCount', 'replies', 'bookTitle', 'chapterLabel', 'isSpoiler',
+          'likesCount', 'likedByNames', 'scheduledDate', 'liveFormat', 'remindedByNames',
+          'playlistLabel', 'triviaOptions', 'triviaExplanation', 'pollOptions', 'votedOptionId'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.type, 40)
+        && isNonEmptyStr(data.authorName, 160)
+        && isNonEmptyStr(data.title, 240)
+        && data.body is string && data.body.size() <= 10000
+        && isOptionalStr(data, 'createdAt', 64)
+        && isOptionalNum(data, 'createdAtMs')
+        && isOptionalNum(data, 'repliesCount')
+        && isOptionalList(data, 'replies', 500)
+        && isOptionalStr(data, 'bookTitle', 240)
+        && isOptionalStr(data, 'chapterLabel', 160)
+        && isOptionalBool(data, 'isSpoiler')
+        && isOptionalNum(data, 'likesCount')
+        && isOptionalList(data, 'likedByNames', 1000)
+        && isOptionalStr(data, 'scheduledDate', 120)
+        && isOptionalStr(data, 'liveFormat', 32)
+        && isOptionalList(data, 'remindedByNames', 1000)
+        && isOptionalStr(data, 'playlistLabel', 240)
+        && isOptionalList(data, 'triviaOptions', 20)
+        && isOptionalStr(data, 'triviaExplanation', 2000)
+        && isOptionalList(data, 'pollOptions', 20)
+        && isOptionalStr(data, 'votedOptionId', 128);
+    }
+
+    function isValidAwardCategory(data) {
+      return data.keys().hasAll(['id', 'period', 'genre', 'awardType', 'title', 'nominees'])
+        && data.keys().hasOnly([
+          'id', 'period', 'genre', 'awardType', 'title', 'nominees', 'votedNomineeId'
+        ])
+        && isValidId(data.id)
+        && data.period is string && data.period in ['mensual', 'anual']
+        && isNonEmptyStr(data.genre, 64)
+        && data.awardType is string && data.awardType in ['novela', 'escritora']
+        && isNonEmptyStr(data.title, 240)
+        && data.nominees is list && data.nominees.size() <= 100
+        && isOptionalStr(data, 'votedNomineeId', 128);
+    }
+
+    function isValidScheduledRelease(data) {
+      return data.keys().hasAll(['id', 'novelTitle', 'chapterTitle', 'scheduledFor', 'status'])
+        && data.keys().hasOnly(['id', 'novelTitle', 'chapterTitle', 'scheduledFor', 'status'])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.novelTitle, 240)
+        && isNonEmptyStr(data.chapterTitle, 240)
+        && isNonEmptyStr(data.scheduledFor, 120)
+        && data.status is string && data.status in ['Programado', 'Publicado'];
+    }
+
+    function isValidChapterReaction(data) {
+      return data.keys().hasAll(['chapterId', 'counts'])
+        && data.keys().hasOnly(['chapterId', 'counts'])
+        && isValidId(data.chapterId)
+        && data.counts is map;
+    }
+
+    function isValidUserNotifications(data) {
+      return data.keys().hasAll(['email', 'items'])
+        && data.keys().hasOnly(['email', 'items', 'updatedAt'])
+        && isNonEmptyStr(data.email, 320)
+        && data.items is list && data.items.size() <= 100
+        && isOptionalStr(data, 'updatedAt', 64);
+    }
+
+    function isValidAppNotification(data) {
+      return data.keys().hasAll(['id', 'type', 'title', 'detail'])
+        && data.keys().hasOnly([
+          'id', 'type', 'title', 'detail', 'timeAgo', 'read', 'gmailForwarded', 'createdAtMs'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.type, 40)
+        && isNonEmptyStr(data.title, 240)
+        && data.detail is string && data.detail.size() <= 2000
+        && isOptionalStr(data, 'timeAgo', 64)
+        && isOptionalBool(data, 'read')
+        && isOptionalBool(data, 'gmailForwarded')
+        && isOptionalNum(data, 'createdAtMs');
+    }
+
+    function isValidUserWorkspace(data) {
+      return data.keys().hasAll(['library', 'readingStreak', 'writingProject', 'updatedAt'])
+        && data.keys().hasOnly([
+          'library', 'readingStreak', 'bookmarks', 'privateNotes', 'highlights',
+          'readingProgress', 'writingProject', 'followingFounderIds', 'savedCards', 'updatedAt'
+        ])
+        && data.library is list && data.library.size() <= 1000
+        && data.readingStreak is map
+        && isOptionalMap(data, 'bookmarks')
+        && isOptionalMap(data, 'privateNotes')
+        && isOptionalList(data, 'highlights', 2000)
+        && isOptionalMap(data, 'readingProgress')
+        && data.writingProject is map
+        && isOptionalList(data, 'followingFounderIds', 1000)
+        && isOptionalList(data, 'savedCards', 500)
+        && isNonEmptyStr(data.updatedAt, 64);
+    }
+
+    function isValidReadingState(data) {
+      return data.keys().hasAll(['id', 'userEmail', 'novelId', 'novelTitle'])
+        && data.keys().hasOnly([
+          'id', 'userEmail', 'novelId', 'novelTitle', 'authorName', 'coverUrl',
+          'chapterIndex', 'chapterNumber', 'chapterTitle', 'totalChapters',
+          'paragraphIndex', 'progressPercent', 'lastReadAt', 'lastReadAtMs'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.userEmail, 320)
+        && isValidId(data.novelId)
+        && isNonEmptyStr(data.novelTitle, 240)
+        && isOptionalStr(data, 'authorName', 160)
+        && isOptionalStr(data, 'coverUrl', 500000)
+        && isOptionalNum(data, 'chapterIndex')
+        && isOptionalNum(data, 'chapterNumber')
+        && isOptionalStr(data, 'chapterTitle', 240)
+        && isOptionalNum(data, 'totalChapters')
+        && isOptionalNum(data, 'paragraphIndex')
+        && isOptionalNum(data, 'progressPercent')
+        && isOptionalStr(data, 'lastReadAt', 64)
+        && isOptionalNum(data, 'lastReadAtMs');
+    }
+
+    function isValidHelpMessage(data) {
+      return data.keys().hasAll(['id', 'category', 'subject', 'message', 'senderName', 'status'])
+        && data.keys().hasOnly([
+          'id', 'category', 'subject', 'message', 'senderName', 'senderEmail',
+          'createdAt', 'createdAtMs', 'status', 'creatorReply', 'repliedAt'
+        ])
+        && isValidId(data.id)
+        && data.category is string && data.category in ['mensaje', 'funcion', 'error', 'colaboracion']
+        && isNonEmptyStr(data.subject, 240)
+        && isNonEmptyStr(data.message, 5000)
+        && isNonEmptyStr(data.senderName, 160)
+        && isOptionalStr(data, 'senderEmail', 320)
+        && isOptionalStr(data, 'createdAt', 64)
+        && isOptionalNum(data, 'createdAtMs')
+        && data.status is string && data.status in ['Pendiente', 'Respondido']
+        && isOptionalStr(data, 'creatorReply', 5000)
+        && isOptionalStr(data, 'repliedAt', 64);
+    }
+
+    // ---------------------------------------------------------
+    // Collection Match Rules
+    // ---------------------------------------------------------
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, create, update, delete: if false;
+    }
+
+    match /platform/{docId} {
+      allow get: if docId == 'config';
+      allow list: if isQuerySafe();
+      allow create: if docId == 'config' && isValidPlatformConfig(incoming());
+      allow update: if docId == 'config'
+        && isValidPlatformConfig(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['config', 'creatorEmail', 'launchCleaned']);
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(userId) && isValidUserAccount(incoming());
+      allow update: if isValidId(userId)
+        && isValidUserAccount(incoming())
+        && incoming().email == existing().email
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'id', 'name', 'dob', 'acceptedLaws', 'isFounder', 'isCreator',
+          'hasAdminDelegation', 'hasPlus', 'suspended', 'acceptedCopyrightDeclaration',
+          'bio', 'role', 'createdAt', 'themePreference', 'notificationPreferences',
+          'readingGoal', 'plusWaitlistJoined', 'referralCode', 'referredByCode',
+          'referredEmails', 'passwordHash', 'legalFirstName', 'legalLastName',
+          'gmailVerified', 'securityQuestion', 'securityAnswerHash', 'recoveryCodeHash'
+        ]);
+      allow delete: if isValidId(userId);
+    }
+
+    match /novels/{novelId} {
+      allow get: if isValidId(novelId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(novelId)
+        && isValidNovel(incoming())
+        && incoming().id == novelId;
+      allow update: if isValidId(novelId)
+        && isValidNovel(incoming())
+        && incoming().id == existing().id
+        && (
+          // Tier 1: Author / Co-author / Creator full novel update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'authorId', 'authorName', 'authorEmail', 'authorIsFounder',
+            'coAuthorName', 'coAuthorEmail', 'isFeatured', 'category', 'secondaryCategories',
+            'isAdult', 'isPublicDomain', 'publisherLabel', 'tropes', 'triggerWarnings',
+            'sceneDivider', 'synopsis', 'coverUrl', 'seriesName', 'rating', 'readsCount',
+            'chapters', 'characters', 'relations', 'glossary', 'copyrightHidden',
+            'copyrightReportReason', 'originalityDeclared', 'publishedAt'
+          ]) ||
+          // Tier 2: Reader interaction metrics (reads, rating, chapter comments/polls)
+          incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'readsCount', 'chapters'])
+        );
+      allow delete: if isValidId(novelId);
+    }
+
+    match /liveRooms/{roomId} {
+      allow get: if isValidId(roomId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(roomId)
+        && isValidLiveRoom(incoming())
+        && incoming().id == roomId;
+      allow update: if isValidId(roomId)
+        && isValidLiveRoom(incoming())
+        && incoming().id == existing().id
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'viewersCount']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'bookTitle', 'topic', 'mode', 'privacy', 'status', 'scheduledTime', 'viewersCount'])
+        );
+      allow delete: if isValidId(roomId);
+
+      // Master Gate: Subcollections require parent liveRoom document to exist
+      match /messages/{messageId} {
+        allow get: if isValidId(roomId) && isValidId(messageId);
+        allow list: if isValidId(roomId) && isQuerySafe();
+        allow create: if isValidId(roomId)
+          && isValidId(messageId)
+          && isValidLiveMessage(incoming())
+          && incoming().roomId == roomId
+          && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+        allow update: if isValidId(roomId)
+          && isValidId(messageId)
+          && isValidLiveMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().roomId == existing().roomId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['isHighlighted'])
+          && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+        allow delete: if isValidId(roomId) && isValidId(messageId);
+      }
+
+      match /viewers/{viewerId} {
+        allow get: if isValidId(roomId) && isValidId(viewerId);
+        allow list: if isValidId(roomId) && isQuerySafe();
+        allow create: if isValidId(roomId)
+          && isValidId(viewerId)
+          && isValidLiveViewer(incoming())
+          && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+        allow update: if isValidId(roomId)
+          && isValidId(viewerId)
+          && isValidLiveViewer(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'joinedAt'])
+          && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+        allow delete: if isValidId(roomId) && isValidId(viewerId);
+      }
+
+      match /signaling/{sessionId} {
+        allow get: if isValidId(roomId) && isValidId(sessionId);
+        allow list: if isValidId(roomId) && isQuerySafe();
+        allow create: if isValidId(roomId)
+          && isValidId(sessionId)
+          && isValidLiveSignaling(incoming())
+          && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+        allow update: if isValidId(roomId)
+          && isValidId(sessionId)
+          && isValidLiveSignaling(incoming())
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'viewerName', 'viewerDocId', 'status', 'createdAt', 'updatedAt', 'offer', 'answer'
+          ])
+          && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+        allow delete: if isValidId(roomId) && isValidId(sessionId);
+
+        match /hostCandidates/{candidateId} {
+          allow get: if isValidId(roomId) && isValidId(sessionId) && isValidId(candidateId);
+          allow list: if isValidId(roomId) && isValidId(sessionId) && isQuerySafe();
+          allow create: if isValidId(roomId)
+            && isValidId(sessionId)
+            && isValidId(candidateId)
+            && isValidIceCandidate(incoming())
+            && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+          allow update: if false;
+          allow delete: if isValidId(roomId) && isValidId(sessionId) && isValidId(candidateId);
+        }
+
+        match /viewerCandidates/{candidateId} {
+          allow get: if isValidId(roomId) && isValidId(sessionId) && isValidId(candidateId);
+          allow list: if isValidId(roomId) && isValidId(sessionId) && isQuerySafe();
+          allow create: if isValidId(roomId)
+            && isValidId(sessionId)
+            && isValidId(candidateId)
+            && isValidIceCandidate(incoming())
+            && exists(/databases/$(database)/documents/liveRooms/$(roomId));
+          allow update: if false;
+          allow delete: if isValidId(roomId) && isValidId(sessionId) && isValidId(candidateId);
+        }
+      }
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(reviewId)
+        && isValidBookReview(incoming())
+        && incoming().id == reviewId;
+      allow update: if isValidId(reviewId)
+        && isValidBookReview(incoming())
+        && incoming().id == existing().id
+        && incoming().novelId == existing().novelId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['rating', 'comment', 'vibes', 'containsSpoilers']);
+      allow delete: if isValidId(reviewId);
+    }
+
+    match /founders/{founderId} {
+      allow get: if isValidId(founderId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(founderId)
+        && isValidFounderAuthor(incoming())
+        && incoming().id == founderId;
+      allow update: if isValidId(founderId)
+        && isValidFounderAuthor(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'specialty', 'bio', 'followers', 'novelsCount', 'isFollowing']);
+      allow delete: if isValidId(founderId);
+    }
+
+    match /readingLists/{listId} {
+      allow get: if isValidId(listId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(listId)
+        && isValidReadingList(incoming())
+        && incoming().id == listId;
+      allow update: if isValidId(listId)
+        && isValidReadingList(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'novelIds', 'shareSlug', 'isPublic', 'likesCount', 'likedByMe'
+        ]);
+      allow delete: if isValidId(listId);
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(reportId)
+        && isValidModerationReport(incoming())
+        && incoming().id == reportId;
+      allow update: if isValidId(reportId)
+        && isValidModerationReport(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'actionNote']);
+      allow delete: if isValidId(reportId);
+    }
+
+    match /founderCodes/{codeId} {
+      allow get: if isValidId(codeId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(codeId)
+        && isValidFounderCode(incoming())
+        && incoming().id == codeId;
+      allow update: if isValidId(codeId)
+        && isValidFounderCode(incoming())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().diff(existing()).affectedKeys().hasOnly(['redeemedByName', 'redeemedByEmail', 'redeemedAt']);
+      allow delete: if isValidId(codeId);
+    }
+
+    match /fanClubPosts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(postId)
+        && isValidFanClubPost(incoming())
+        && incoming().id == postId;
+      allow update: if isValidId(postId)
+        && isValidFanClubPost(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'body', 'repliesCount', 'replies', 'likesCount', 'likedByNames',
+          'remindedByNames', 'pollOptions', 'votedOptionId', 'isSpoiler'
+        ]);
+      allow delete: if isValidId(postId);
+    }
+
+    match /awards/{awardId} {
+      allow get: if isValidId(awardId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(awardId)
+        && isValidAwardCategory(incoming())
+        && incoming().id == awardId;
+      allow update: if isValidId(awardId)
+        && isValidAwardCategory(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nominees', 'votedNomineeId']);
+      allow delete: if isValidId(awardId);
+    }
+
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(scheduleId)
+        && isValidScheduledRelease(incoming())
+        && incoming().id == scheduleId;
+      allow update: if isValidId(scheduleId)
+        && isValidScheduledRelease(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['novelTitle', 'chapterTitle', 'scheduledFor', 'status']);
+      allow delete: if isValidId(scheduleId);
+    }
+
+    match /chapterReactions/{chapterId} {
+      allow get: if isValidId(chapterId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(chapterId)
+        && isValidChapterReaction(incoming())
+        && incoming().chapterId == chapterId;
+      allow update: if isValidId(chapterId)
+        && isValidChapterReaction(incoming())
+        && incoming().chapterId == existing().chapterId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['counts']);
+      allow delete: if isValidId(chapterId);
+    }
+
+    match /userNotifications/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(userId) && isValidUserNotifications(incoming());
+      allow update: if isValidId(userId)
+        && isValidUserNotifications(incoming())
+        && incoming().email == existing().email
+        && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedAt']);
+      allow delete: if isValidId(userId);
+    }
+
+    match /creatorNotifications/{notifId} {
+      allow get: if isValidId(notifId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(notifId)
+        && isValidAppNotification(incoming())
+        && incoming().id == notifId;
+      allow update: if isValidId(notifId)
+        && isValidAppNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'gmailForwarded', 'timeAgo']);
+      allow delete: if isValidId(notifId);
+    }
+
+    match /userWorkspaces/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(userId) && isValidUserWorkspace(incoming());
+      allow update: if isValidId(userId)
+        && isValidUserWorkspace(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'library', 'readingStreak', 'bookmarks', 'privateNotes', 'highlights',
+          'readingProgress', 'writingProject', 'followingFounderIds', 'savedCards', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId);
+    }
+
+    match /readingStates/{stateId} {
+      allow get: if isValidId(stateId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(stateId)
+        && isValidReadingState(incoming())
+        && incoming().id == stateId;
+      allow update: if isValidId(stateId)
+        && isValidReadingState(incoming())
+        && incoming().id == existing().id
+        && incoming().userEmail == existing().userEmail
+        && incoming().novelId == existing().novelId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'novelTitle', 'authorName', 'coverUrl', 'chapterIndex', 'chapterNumber',
+          'chapterTitle', 'totalChapters', 'paragraphIndex', 'progressPercent',
+          'lastReadAt', 'lastReadAtMs'
+        ]);
+      allow delete: if isValidId(stateId);
+    }
+
+    match /helpMessages/{msgId} {
+      allow get: if isValidId(msgId);
+      allow list: if isQuerySafe();
+      allow create: if isValidId(msgId)
+        && isValidHelpMessage(incoming())
+        && incoming().id == msgId;
+      allow update: if isValidId(msgId)
+        && isValidHelpMessage(incoming())
+        && incoming().id == existing().id
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'creatorReply', 'repliedAt']);
+      allow delete: if isValidId(msgId);
+    }
+  }
+}
