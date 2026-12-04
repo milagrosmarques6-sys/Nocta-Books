@@ -463,6 +463,30 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
     onChangeCharactersAndRelations(nextChars, relations);
   };
 
+  const handleToggleCharacterSecret = (charId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const nextChars = characters.map((c) => {
+      if (c.id === charId) {
+        const nextIsSecret = !c.isSecret;
+        return {
+          ...c,
+          isSecret: nextIsSecret,
+          secretUnlocked: nextIsSecret ? c.secretUnlocked : undefined,
+        };
+      }
+      return c;
+    });
+    onChangeCharactersAndRelations(nextChars, relations);
+    const target = characters.find((c) => c.id === charId);
+    if (target) {
+      showTempMessage(
+        target.isSecret
+          ? `«${target.name}» ya no es secreto (visible para lectoras).`
+          : `«${target.name}» marcado como secreto / anti-spoiler (oculto para lectoras).`,
+      );
+    }
+  };
+
   const handleConfirmDeleteCharacter = () => {
     if (!pendingDeleteChar) return;
     const target = pendingDeleteChar;
@@ -1325,6 +1349,59 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                   />
                 </div>
 
+                {/* Bloqueo secreto del personaje */}
+                <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-2">
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-semibold text-[#D4AF37] inline-flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>🔒 Personaje y Relaciones Secretas (Anti-spoiler)</span>
+                      </span>
+                      <p className="text-[11px] text-[#C9BFAF] leading-relaxed">
+                        Ocultar este personaje en el árbol público hasta que lo desbloquees.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedChar.isSecret)}
+                      onChange={(e) => {
+                        const nextChars = characters.map((c) =>
+                          c.id === selectedChar.id
+                            ? {
+                                ...c,
+                                isSecret: e.target.checked,
+                                secretUnlocked: e.target.checked ? c.secretUnlocked : undefined,
+                              }
+                            : c,
+                        );
+                        onChangeCharactersAndRelations(nextChars, relations);
+                      }}
+                      className="w-4 h-4 rounded border-[#3B161E] bg-[#140F11] text-[#D4AF37] focus:ring-[#D4AF37]"
+                    />
+                  </label>
+                  {selectedChar.isSecret && (
+                    <div className="pt-2 border-t border-white/5 flex items-center justify-between text-xs">
+                      <span className="text-[#9C8D80]">
+                        {selectedChar.secretUnlocked ? '🔓 Revelado para lectoras' : '🔒 Oculto en árbol público'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextChars = characters.map((c) =>
+                            c.id === selectedChar.id
+                              ? { ...c, secretUnlocked: !c.secretUnlocked }
+                              : c,
+                          );
+                          onChangeCharactersAndRelations(nextChars, relations);
+                        }}
+                        className="rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3 py-1 text-[11px] font-semibold text-[#FAF3E0] hover:bg-[#701B2D]"
+                      >
+                        {selectedChar.secretUnlocked ? 'Volver a ocultar' : '🔓 Revelar ahora'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {/* Candados anti-spoiler por capítulo */}
                 <div className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 space-y-3">
                   <div className="flex items-center justify-between gap-2">
@@ -1461,9 +1538,24 @@ export const WriterCharacterTreeTab: React.FC<WriterCharacterTreeTabProps> = ({
                       />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
-                        {char.name}
-                      </p>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="font-display text-xl font-semibold text-[#F5EFE6] truncate">
+                          {char.name}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={(e) => handleToggleCharacterSecret(char.id, e)}
+                          className={`p-1.5 rounded-lg border transition-colors shrink-0 ${
+                            char.isSecret
+                              ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37]'
+                              : 'border-[#3B161E] bg-[#0B090A] text-[#9C8D80] hover:text-[#D4AF37]'
+                          }`}
+                          title={char.isSecret ? 'Personaje secreto (clic para hacer público)' : 'Marcar personaje como secreto / anti-spoiler'}
+                          aria-label={`Alternar secreto para ${char.name}`}
+                        >
+                          {char.isSecret ? <Lock className="w-3.5 h-3.5 text-[#D4AF37]" /> : <Unlock className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
                       <p className="text-xs text-[#D4AF37] truncate">
                         {char.role} · {char.age} años
                       </p>

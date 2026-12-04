@@ -263,6 +263,8 @@ export interface CharacterProfile {
   attributes: CharacterAttributes;
   secrets: CharacterSecret[];
   position: { x: number; y: number };
+  isSecret?: boolean;
+  secretUnlocked?: boolean;
 }
 
 export type RelationType = 'Padres' | 'Hermanos' | 'Pareja' | 'Aliados' | 'Rivales';

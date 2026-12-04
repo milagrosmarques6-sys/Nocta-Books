@@ -164,8 +164,28 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   appTheme = 'original',
   onChangeAppTheme,
 }) => {
+  const synopsisParagraphs = useMemo(() => {
+    if (!novel.synopsis) return [];
+    return novel.synopsis.split('\n\n').filter(Boolean);
+  }, [novel.synopsis]);
+
+  const effectiveChapters = useMemo(() => {
+    if (!novel.synopsis) return novel.chapters;
+    const synopsisChapter: Chapter = {
+      id: `synopsis_intro_${novel.id}`,
+      number: 0,
+      title: 'Sinopsis / Presentación',
+      paragraphs: synopsisParagraphs.length > 0 ? synopsisParagraphs : [novel.synopsis],
+      publishedAt: novel.publishedAt || new Date().toISOString(),
+      wordCount: novel.synopsis.split(/\s+/).length,
+      reads: novel.readsCount || 0,
+      comments: [],
+    };
+    return [synopsisChapter, ...novel.chapters];
+  }, [novel, synopsisParagraphs]);
+
   const [chapterIndex, setChapterIndex] = useState(
-    Math.min(initialChapterIndex, Math.max(0, novel.chapters.length - 1)),
+    Math.min(initialChapterIndex, Math.max(0, effectiveChapters.length - 1)),
   );
   const [chapterPageIndex, setChapterPageIndex] = useState(0);
   const [marathonMode, setMarathonMode] = useState(false);
@@ -386,7 +406,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     }
   };
 
-  const activeChapter = novel.chapters[chapterIndex] ?? novel.chapters[0];
+  const activeChapter = effectiveChapters[chapterIndex] ?? effectiveChapters[0];
   const activeChapterRef = useRef(activeChapter);
   const activeChapterPages = useMemo(
     () => paginateReaderParagraphs(activeChapter?.paragraphs ?? []),
@@ -413,7 +433,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   };
 
   const smoothSwitchChapter = (nextIdx: number, targetPageIdx = 0) => {
-    const clamped = Math.max(0, Math.min(novel.chapters.length - 1, nextIdx));
+    const clamped = Math.max(0, Math.min(effectiveChapters.length - 1, nextIdx));
     if (clamped === chapterIndex) return;
     const direction: 'forward' | 'backward' = clamped > chapterIndex ? 'forward' : 'backward';
     triggerPageTurnEffect(pageTurnEffect, direction);
@@ -426,7 +446,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const handleAdvanceReader = () => {
     if (safeChapterPageIndex < totalChapterPages - 1) {
       smoothSwitchPage(safeChapterPageIndex + 1);
-    } else if (chapterIndex < novel.chapters.length - 1) {
+    } else if (chapterIndex < effectiveChapters.length - 1) {
       smoothSwitchChapter(chapterIndex + 1, 0);
     }
   };
@@ -435,7 +455,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (safeChapterPageIndex > 0) {
       smoothSwitchPage(safeChapterPageIndex - 1);
     } else if (chapterIndex > 0) {
-      const prevChapter = novel.chapters[chapterIndex - 1];
+      const prevChapter = effectiveChapters[chapterIndex - 1];
       const prevPages = paginateReaderParagraphs(prevChapter?.paragraphs ?? []);
       smoothSwitchChapter(chapterIndex - 1, Math.max(0, prevPages.length - 1));
     }
@@ -1281,7 +1301,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       const pIdx = Number(chosen.getAttribute('data-paragraph-index') ?? '0');
       const cId = chosen.getAttribute('data-chapter-id') ?? activeChapter?.id ?? '';
-      const foundIdx = novel.chapters.findIndex((c) => c.id === cId);
+      const foundIdx = effectiveChapters.findIndex((c) => c.id === cId);
       const resolvedChapterIndex = foundIdx >= 0 ? foundIdx : chapterIndex;
       const excerptText = chosen.querySelector('p')?.textContent?.trim().slice(0, 72) ?? '';
 
@@ -1341,7 +1361,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.removeEventListener('pagehide', onVisibilityOrUnload);
       window.removeEventListener('beforeunload', onVisibilityOrUnload);
     };
-  }, [novel.id, novel.chapters, chapterIndex, safeChapterPageIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
+  }, [novel.id, effectiveChapters, chapterIndex, safeChapterPageIndex, activeChapter?.id, onSaveBookmark, immersiveMode]);
 
   const showHighlightConfirm = (msg: string) => {
     setHighlightConfirmToast(msg);
@@ -1379,7 +1399,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     for (const node of nodes) {
       const idx = Number(node.getAttribute('data-paragraph-index') ?? '0');
       const cId = node.getAttribute('data-chapter-id') ?? fallbackChapter?.id ?? '';
-      const ch = novel.chapters.find((c) => c.id === cId) ?? fallbackChapter;
+      const ch = effectiveChapters.find((c) => c.id === cId) ?? fallbackChapter;
       const paraRaw = ch?.paragraphs[idx] ?? '';
       if (!paraRaw || isDividerParagraph(paraRaw)) continue;
       const rect = node.getBoundingClientRect();
@@ -1399,7 +1419,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
     const pIdx = Number(chosen.getAttribute('data-paragraph-index') ?? '0');
     const cId = chosen.getAttribute('data-chapter-id') ?? fallbackChapter?.id ?? '';
-    const ch = novel.chapters.find((c) => c.id === cId) ?? fallbackChapter;
+    const ch = effectiveChapters.find((c) => c.id === cId) ?? fallbackChapter;
     return {
       chapterId: cId,
       paragraphIndex: pIdx,
@@ -1603,7 +1623,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     const clean = text.trim();
     if (!clean) return;
     const targetChapter =
-      novel.chapters.find((c) => c.id === targetChapterId) ?? activeChapter;
+      effectiveChapters.find((c) => c.id === targetChapterId) ?? activeChapter;
     const authorCredit = `${novel.authorName}${novel.coAuthorName ? ` & ${novel.coAuthorName}` : ''}`;
     setQuoteCardDraft({
       novelId: novel.id,
@@ -1724,10 +1744,10 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         ? 'font-sans'
         : 'font-editorial';
 
-  const chaptersToRender = marathonMode ? novel.chapters : activeChapter ? [activeChapter] : [];
+  const chaptersToRender = marathonMode ? effectiveChapters : activeChapter ? [activeChapter] : [];
 
   const commentChapter = activeCommentTarget
-    ? novel.chapters.find((c) => c.id === activeCommentTarget.chapterId)
+    ? effectiveChapters.find((c) => c.id === activeCommentTarget.chapterId)
     : null;
   const allParagraphComments =
     commentChapter && activeCommentTarget
@@ -3168,7 +3188,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         </motion.div>
 
         {/* Navegación de páginas y capítulos (en Modo Inmersivo se oculta tras 3s y reaparece al tocar el centro) */}
-        {(immersiveMode || (!marathonMode && (totalChapterPages > 1 || novel.chapters.length > 1))) && (
+        {(immersiveMode || (!marathonMode && (totalChapterPages > 1 || effectiveChapters.length > 1))) && (
           <div
             data-immersive-controls="bottom-nav"
             aria-hidden={immersiveMode && !immersiveControlsVisible}
@@ -3182,7 +3202,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 : 'pt-6 border-t border-[#3B161E]'
             }
           >
-            {!marathonMode && (totalChapterPages > 1 || novel.chapters.length > 1) ? (
+            {!marathonMode && (totalChapterPages > 1 || effectiveChapters.length > 1) ? (
               <div className="max-w-2xl mx-auto flex items-center justify-between gap-3">
                 <button
                   type="button"
@@ -3195,17 +3215,17 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 </button>
 
                 <span className="font-mono-tabular text-xs text-[#C9BFAF] text-center">
-                  {totalChapterPages > 1 && novel.chapters.length > 1
-                    ? `Cap. ${chapterIndex + 1}/${novel.chapters.length} · Pág. ${safeChapterPageIndex + 1}/${totalChapterPages}`
+                  {totalChapterPages > 1 && effectiveChapters.length > 1
+                    ? `Cap. ${chapterIndex + 1}/${effectiveChapters.length} · Pág. ${safeChapterPageIndex + 1}/${totalChapterPages}`
                     : totalChapterPages > 1
                       ? `Página ${safeChapterPageIndex + 1} de ${totalChapterPages}`
-                      : `Cap. ${chapterIndex + 1} / ${novel.chapters.length}`}
+                      : `Cap. ${chapterIndex + 1} / ${effectiveChapters.length}`}
                 </span>
 
                 <button
                   type="button"
                   disabled={
-                    chapterIndex >= novel.chapters.length - 1 &&
+                    chapterIndex >= effectiveChapters.length - 1 &&
                     safeChapterPageIndex >= totalChapterPages - 1
                   }
                   onClick={handleAdvanceReader}
@@ -3223,8 +3243,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               <div className="max-w-2xl mx-auto flex items-center justify-between gap-4 text-xs">
                 <span className="font-mono-tabular text-[#C9BFAF]">
                   {marathonMode
-                    ? `Modo Maratón · ${novel.chapters.length} capítulos`
-                    : `Cap. ${chapterIndex + 1} / ${Math.max(1, novel.chapters.length)}`}
+                    ? `Modo Maratón · ${effectiveChapters.length} capítulos`
+                    : `Cap. ${chapterIndex + 1} / ${Math.max(1, effectiveChapters.length)}`}
                 </span>
                 <button
                   type="button"
@@ -3243,7 +3263,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         {immersiveMode &&
           !marathonMode &&
           (safeChapterPageIndex < totalChapterPages - 1 ||
-            chapterIndex < novel.chapters.length - 1) && (
+            chapterIndex < effectiveChapters.length - 1) && (
           <div className="pt-4 flex justify-center">
             <button
               type="button"
