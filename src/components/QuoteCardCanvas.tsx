@@ -54,17 +54,19 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
   const frameSoftColor = hexToRgba(design.frameColor || '#D4AF37', 0.28);
 
   // Subtle safety font scaling only for extremely long quotes so text never collides with header/footer
-  const quoteLen = safeQuoteText.trim().length;
+  const trimmedQuote = safeQuoteText.trim();
+  const quoteLen = trimmedQuote.length;
+  const lineCount = trimmedQuote ? trimmedQuote.split('\n').length : 1;
   const maxSafeFont =
     isHorizontal
-      ? quoteLen > 380
+      ? quoteLen > 380 || lineCount > 7
         ? 14
-        : quoteLen > 240
+        : quoteLen > 240 || lineCount > 5
           ? 16
           : 22
-      : quoteLen > 520
+      : quoteLen > 520 || lineCount > 11
         ? 15
-        : quoteLen > 360
+        : quoteLen > 360 || lineCount > 8
           ? 18
           : 34;
   const rawFontSize = Number.isFinite(design.fontSize) ? design.fontSize : 21;
@@ -371,6 +373,7 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                       : 'normal',
                   wordBreak: 'break-word',
                   overflowWrap: 'break-word',
+                  whiteSpace: 'pre-wrap',
                   textShadow: hasImageBg ? '0 2px 14px rgba(0, 0, 0, 0.85)' : undefined,
                 }}
               >

@@ -21,6 +21,7 @@ import {
   buildChecklistBlockHtml,
   buildOrnamentalDividerBlockHtml,
   editorDomToStoredText,
+  extractStructuredSelectionText,
   findOrnamentalDivider,
   getPlainCursorOffsetsInElement,
   setPlainCursorOffsetsInElement,
@@ -659,12 +660,12 @@ export const RichEditableSurface = forwardRef<
           if (sel && sel.rangeCount > 0) {
             const range = sel.getRangeAt(0);
             if (root.contains(range.commonAncestorContainer)) {
-              const liveText = sel.toString().trim();
+              const liveText = extractStructuredSelectionText(range);
               if (liveText) return liveText;
             }
           }
           if (savedRangeRef.current && root.contains(savedRangeRef.current.commonAncestorContainer)) {
-            return savedRangeRef.current.toString().trim();
+            return extractStructuredSelectionText(savedRangeRef.current);
           }
           return '';
         },
@@ -1062,10 +1063,10 @@ export const RichEditableSurface = forwardRef<
                     let text = '';
                     const sel = window.getSelection();
                     if (sel && sel.rangeCount > 0 && root?.contains(sel.getRangeAt(0).commonAncestorContainer)) {
-                      text = sel.toString().trim();
+                      text = extractStructuredSelectionText(sel);
                     }
                     if (!text && savedRangeRef.current) {
-                      text = savedRangeRef.current.toString().trim();
+                      text = extractStructuredSelectionText(savedRangeRef.current);
                     }
                     setFloatingBar(null);
                     if (text) {

@@ -58,6 +58,7 @@ import {
   moderateCommentText,
 } from '../utils/commentModeration';
 import { motion } from 'motion/react';
+import { extractStructuredSelectionText } from '../utils/richEditorial';
 import { QuoteCardEditorModal, type QuoteCardDraftInput } from './QuoteCardEditorModal';
 import {
   type OutgoingPageSnapshot,
@@ -1496,7 +1497,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       return;
     }
 
-    const text = sel.toString().trim();
+    const text = extractStructuredSelectionText(sel);
     if (text.length < 1) return;
     if (text.length > 750) {
       if (enforceMaxGuard) {
@@ -1583,7 +1584,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     ) {
       return;
     }
-    const selText = window.getSelection()?.toString().trim() ?? '';
+    const sel = window.getSelection();
+    const selText = extractStructuredSelectionText(sel ?? null);
     if (!selText) return;
     e.preventDefault();
     if (selText.length > 240) {

@@ -852,3 +852,145 @@ export function setPlainCursorOffsetsInElement(
   sel.removeAllRanges();
   sel.addRange(range);
 }
+
+const SELECTION_BLOCK_TAGS = new Set([
+  'P',
+  'DIV',
+  'BLOCKQUOTE',
+  'LI',
+  'UL',
+  'OL',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'SECTION',
+  'ARTICLE',
+  'HEADER',
+  'FOOTER',
+]);
+
+function normalizeSelectionLines(raw: string): string {
+  const lines = raw
+    .replace(/\u00A0/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').replace(/^[ \t]+|[ \t]+$/g, ''));
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+}
+
+function hasSelectionBlockElement(node: Element): boolean {
+  if (SELECTION_BLOCK_TAGS.has(node.tagName.toUpperCase())) return true;
+  for (const child of Array.from(node.children)) {
+    if (hasSelectionBlockElement(child)) return true;
+  }
+  return false;
+}
+
+function extractInlineNodeText(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.textContent ?? '').replace(/\u00A0/g, ' ');
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  const el = node as HTMLElement;
+  if (el.tagName.toUpperCase() === 'BR') return '\n';
+  return Array.from(el.childNodes).map(extractInlineNodeText).join('');
+}
+
+/**
+ * Extrae el texto de una selección o rango del DOM recorriendo sus bloques y párrafos,
+ * conservando saltos de línea (<br>), párrafos (\n\n), separadores e intervenciones de diálogo (—).
+ */
+export function extractStructuredSelectionText(source: Selection | Range | null): string {
+  if (typeof document === 'undefined' || !source) return '';
+
+  let range: Range | null = null;
+  if ('rangeCount' in source) {
+    if (source.rangeCount === 0 || source.isCollapsed) return '';
+    range = source.getRangeAt(0);
+  } else {
+    if (source.collapsed) return '';
+    range = source;
+  }
+
+  const fragment = range.cloneContents();
+  const temp = document.createElement('div');
+  temp.appendChild(fragment);
+
+  // Strip editor/reader chrome (divider delete buttons, checklist toggles, inline comment buttons)
+  temp
+    .querySelectorAll(
+      'button, [data-nb-divider-remove], [data-nb-check-toggle], [aria-label^="Comentarios"], style, script',
+    )
+    .forEach((el) => el.remove());
+
+  const blocks: string[] = [];
+  let inlineBuffer = '';
+
+  const flushInline = () => {
+    const cleaned = normalizeSelectionLines(inlineBuffer);
+    if (cleaned) blocks.push(cleaned);
+    inlineBuffer = '';
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      inlineBuffer += (node.textContent ?? '').replace(/\u00A0/g, ' ');
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+
+    const el = node as HTMLElement;
+    const tag = el.tagName.toUpperCase();
+
+    if (tag === 'BR') {
+      inlineBuffer += '\n';
+      return;
+    }
+
+    if (SELECTION_BLOCK_TAGS.has(tag)) {
+      flushInline();
+      const hasChildBlock = Array.from(el.children).some((ch) => hasSelectionBlockElement(ch));
+      if (hasChildBlock) {
+        for (const child of Array.from(el.childNodes)) {
+          walk(child);
+        }
+        flushInline();
+      } else {
+        const cleaned = normalizeSelectionLines(extractInlineNodeText(el));
+        if (cleaned) blocks.push(cleaned);
+      }
+      return;
+    }
+
+    for (const child of Array.from(el.childNodes)) {
+      walk(child);
+    }
+  };
+
+  for (const child of Array.from(temp.childNodes)) {
+    walk(child);
+  }
+  flushInline();
+
+  if (blocks.length === 0) {
+    return normalizeSelectionLines(
+      'rangeCount' in source ? source.toString() : source.toString(),
+    );
+  }
+
+  const isDialogueStart = (value: string): boolean => /^[—–-]/.test(value.trim());
+
+  let result = blocks[0];
+  for (let i = 1; i < blocks.length; i++) {
+    const prev = blocks[i - 1];
+    const curr = blocks[i];
+    const separator = isDialogueStart(prev) && isDialogueStart(curr) ? '\n' : '\n\n';
+    result += `${separator}${curr}`;
+  }
+
+  return result.trim();
+}
+

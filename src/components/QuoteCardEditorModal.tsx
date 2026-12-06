@@ -306,24 +306,34 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       ctx.fillText(badgeLabel, dims.width / 2, innerPad + 28);
     }
 
-    // Quote text word-wrap
+    // Quote text word-wrap preserving explicit line breaks & blank paragraphs
     const fontStack = QUOTE_CARD_FONT_STACKS[design.fontFamily]?.stack ?? 'Lora, Georgia, serif';
     const fontSize = Math.min(Number.isFinite(design.fontSize) ? design.fontSize : 20, 28);
     ctx.fillStyle = design.textColor || '#F5EFE6';
     ctx.font = `italic ${fontSize}px ${fontStack}`;
-    const words = `«${(quoteText.trim() || initialDraft.quoteText).trim()}»`.split(/\s+/);
+    const rawParagraphs = `«${(quoteText.trim() || initialDraft.quoteText).trim()}»`
+      .replace(/\r\n?/g, '\n')
+      .split('\n');
     const lines: string[] = [];
-    let current = '';
-    for (const word of words) {
-      const test = current ? `${current} ${word}` : word;
-      if (ctx.measureText(test).width > maxTextW && current) {
-        lines.push(current);
-        current = word;
-      } else {
-        current = test;
+    for (const rawLine of rawParagraphs) {
+      const trimmedLine = rawLine.trim();
+      if (!trimmedLine) {
+        lines.push('');
+        continue;
       }
+      const words = trimmedLine.split(/[ \t]+/);
+      let current = '';
+      for (const word of words) {
+        const test = current ? `${current} ${word}` : word;
+        if (ctx.measureText(test).width > maxTextW && current) {
+          lines.push(current);
+          current = word;
+        } else {
+          current = test;
+        }
+      }
+      if (current) lines.push(current);
     }
-    if (current) lines.push(current);
 
     const lh = fontSize * (design.lineHeight ?? 1.65);
     const totalTextH = lines.length * lh;
@@ -346,7 +356,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
 
     lines.forEach((line, idx) => {
       const y = startY + idx * lh;
-      if (y < bottomBound) {
+      if (y < bottomBound && line) {
         ctx.fillText(line, anchorX, y);
       }
     });
@@ -1029,14 +1039,14 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                     </label>
                   </div>
                   <textarea
-                    rows={3}
+                    rows={4}
                     value={quoteText}
                     onChange={(e) => {
                       setSavedConfirmed(false);
                       setQuoteText(e.target.value);
                     }}
                     onFocus={() => pushHistorySnapshot()}
-                    className="w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 text-xs leading-relaxed text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                    className="w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 text-xs leading-relaxed text-[#F5EFE6] whitespace-pre-wrap focus:border-[#D4AF37] focus:outline-none"
                     placeholder="Fragmento seleccionado..."
                   />
                 </div>
