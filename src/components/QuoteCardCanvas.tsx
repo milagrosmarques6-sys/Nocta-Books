@@ -1,6 +1,7 @@
 import React from 'react';
 import type { QuoteCardDesignConfig } from '../types';
 import {
+  computeAutoFittedQuoteTypography,
   DEFAULT_QUOTE_CARD_DESIGN,
   hexToRgba,
   QUOTE_CARD_DIMENSIONS,
@@ -47,36 +48,38 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
 
   const isHorizontal = design.format === '16:9';
   const safePadding = Number.isFinite(design.padding) ? design.padding : 34;
-  const padY = isHorizontal ? Math.max(18, Math.round(safePadding * 0.72)) : safePadding;
+  const padTop = isHorizontal ? Math.max(18, Math.round(safePadding * 0.72)) : safePadding;
+  const padBottom = Math.max(28, isHorizontal ? Math.round(safePadding * 0.72) : safePadding);
   const padX = safePadding;
 
   const frameBorderColor = hexToRgba(design.frameColor || '#D4AF37', 0.65);
   const frameSoftColor = hexToRgba(design.frameColor || '#D4AF37', 0.28);
 
-  // Subtle safety font scaling only for extremely long quotes so text never collides with header/footer
-  const trimmedQuote = safeQuoteText.trim();
-  const quoteLen = trimmedQuote.length;
-  const lineCount = trimmedQuote ? trimmedQuote.split('\n').length : 1;
-  const maxSafeFont =
-    isHorizontal
-      ? quoteLen > 380 || lineCount > 7
-        ? 14
-        : quoteLen > 240 || lineCount > 5
-          ? 16
-          : 22
-      : quoteLen > 520 || lineCount > 11
-        ? 15
-        : quoteLen > 360 || lineCount > 8
-          ? 18
-          : 34;
-  const rawFontSize = Number.isFinite(design.fontSize) ? design.fontSize : 21;
-  const effectiveFontSize = Math.min(rawFontSize, maxSafeFont);
+  const autoFit = computeAutoFittedQuoteTypography({
+    quoteText: safeQuoteText,
+    format: design.format,
+    requestedFontSize: design.fontSize,
+    lineHeight: design.lineHeight ?? 1.65,
+    padding: safePadding,
+    frameStyle: design.frameStyle,
+    showPromoLabel: design.showPromoLabel,
+    showChapter: Boolean(design.showChapter && safeChapterTitle),
+  });
+  const effectiveFontSize = design.disableAutoFitFont
+    ? Math.max(12, Math.min(34, Number.isFinite(design.fontSize) ? design.fontSize : 20))
+    : autoFit.fontSize;
+  const effectiveLineHeight = design.disableAutoFitFont
+    ? Number.isFinite(design.lineHeight)
+      ? design.lineHeight
+      : 1.65
+    : autoFit.lineHeight;
 
   const rootBgStyle: React.CSSProperties = {
     width: `${dims.width}px`,
-    height: `${dims.height}px`,
+    minHeight: `${dims.height}px`,
+    height: 'auto',
     position: 'relative',
-    overflow: 'hidden',
+    overflow: 'visible',
     boxSizing: 'border-box',
     backgroundColor: design.backgroundColor || '#140F11',
     backgroundImage:
@@ -103,8 +106,9 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
               position: 'absolute',
               top: 0,
               left: 0,
-              width: `${dims.width}px`,
-              height: `${dims.height}px`,
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
               display: 'block',
               pointerEvents: 'none',
               zIndex: 0,
@@ -154,11 +158,9 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
         style={{
           position: 'relative',
           zIndex: 2,
-          flex: 1,
-          minHeight: 0,
+          flex: '1 0 auto',
           width: '100%',
-          height: '100%',
-          padding: `${padY}px ${padX}px`,
+          padding: `${padTop}px ${padX}px ${padBottom}px ${padX}px`,
           boxSizing: 'border-box',
           display: 'flex',
           flexDirection: 'column',
@@ -168,8 +170,7 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
         <div
           style={{
             position: 'relative',
-            flex: 1,
-            minHeight: 0,
+            flex: '1 0 auto',
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'space-between',
@@ -191,9 +192,8 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                 : design.frameStyle === 'doble'
                   ? '6px'
                   : isHorizontal
-                    ? '18px 24px'
-                    : '22px 24px',
-            overflow: 'hidden',
+                    ? '18px 24px 20px 24px'
+                    : '22px 24px 22px 24px',
           }}
         >
           {/* Corner ornaments for 'esquinas' frame */}
@@ -253,8 +253,7 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
           {/* Nested inner container (carries inner border for 'doble' without overlapping text) */}
           <div
             style={{
-              flex: 1,
-              minHeight: 0,
+              flex: '1 0 auto',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
@@ -267,10 +266,9 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
               padding:
                 design.frameStyle === 'doble'
                   ? isHorizontal
-                    ? '14px 18px'
-                    : '18px 20px'
+                    ? '14px 18px 18px 18px'
+                    : '18px 20px 20px 20px'
                   : '0px',
-              overflow: 'hidden',
             }}
           >
             {/* Header Brand Line */}
@@ -347,13 +345,11 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
             {/* Quote Text Body */}
             <div
               style={{
-                flex: 1,
-                minHeight: 0,
+                flex: '1 0 auto',
                 display: 'flex',
                 flexDirection: 'column',
                 justifyContent: verticalJustify,
-                padding: isHorizontal ? '8px 0' : '14px 0',
-                overflow: 'hidden',
+                padding: isHorizontal ? '10px 0' : '14px 0',
               }}
             >
               <p
@@ -361,7 +357,7 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                   margin: 0,
                   fontFamily: fontStack,
                   fontSize: `${effectiveFontSize}px`,
-                  lineHeight: design.lineHeight ?? 1.65,
+                  lineHeight: effectiveLineHeight,
                   letterSpacing: `${design.letterSpacing ?? 0}em`,
                   textAlign: design.textAlign || 'center',
                   color: design.textColor || '#F5EFE6',
@@ -386,7 +382,8 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
               style={{
                 flexShrink: 0,
                 borderTop: `1px solid ${hexToRgba(design.accentColor || '#D4AF37', 0.34)}`,
-                paddingTop: isHorizontal ? '10px' : '13px',
+                paddingTop: isHorizontal ? '12px' : '14px',
+                paddingBottom: '6px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
@@ -400,10 +397,10 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                     fontSize: isHorizontal ? '13px' : '14px',
                     fontWeight: 700,
                     color: design.textColor || '#F5EFE6',
-                    lineHeight: '1.3',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    lineHeight: '1.35',
+                    overflowWrap: 'break-word',
+                    wordBreak: 'break-word',
+                    whiteSpace: 'normal',
                   }}
                 >
                   {safeNovelTitle}
@@ -414,11 +411,11 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                       fontSize: '11px',
                       fontWeight: 500,
                       color: design.accentColor || '#D4AF37',
-                      marginTop: '2px',
-                      lineHeight: '1.3',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
+                      marginTop: '3px',
+                      lineHeight: '1.35',
+                      overflowWrap: 'break-word',
+                      wordBreak: 'break-word',
+                      whiteSpace: 'normal',
                     }}
                   >
                     {safeChapterTitle}
@@ -428,12 +425,12 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
                   style={{
                     fontSize: '11px',
                     color: design.textColor || '#F5EFE6',
-                    opacity: 0.82,
-                    marginTop: '2px',
-                    lineHeight: '1.3',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
+                    opacity: 0.86,
+                    marginTop: '3px',
+                    lineHeight: '1.35',
+                    overflowWrap: 'break-word',
+                    wordBreak: 'break-word',
+                    whiteSpace: 'normal',
                   }}
                 >
                   Por {safeAuthorName}

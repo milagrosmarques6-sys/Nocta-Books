@@ -192,6 +192,98 @@ export const QUOTE_CARD_DIMENSIONS: Record<
   },
 };
 
+export interface AutoFittedQuoteTypography {
+  fontSize: number;
+  lineHeight: number;
+  wasAutoAdjusted: boolean;
+}
+
+export function computeAutoFittedQuoteTypography(params: {
+  quoteText: string;
+  format: QuoteCardFormat;
+  requestedFontSize: number;
+  lineHeight: number;
+  padding: number;
+  frameStyle: QuoteCardDesignConfig['frameStyle'];
+  showPromoLabel?: boolean;
+  showChapter?: boolean;
+}): AutoFittedQuoteTypography {
+  const dims = QUOTE_CARD_DIMENSIONS[params.format] ?? QUOTE_CARD_DIMENSIONS['1:1'];
+  const isHorizontal = params.format === '16:9';
+  const safePad = Number.isFinite(params.padding) ? params.padding : 34;
+  const padTop = isHorizontal ? Math.max(18, Math.round(safePad * 0.72)) : safePad;
+  const padBottom = Math.max(28, isHorizontal ? Math.round(safePad * 0.72) : safePad);
+
+  const shellPadY =
+    params.frameStyle === 'ninguno'
+      ? 4
+      : params.frameStyle === 'doble'
+        ? (isHorizontal ? 20 : 24)
+        : isHorizontal
+          ? 18
+          : 22;
+  const shellPadX =
+    params.frameStyle === 'ninguno'
+      ? 4
+      : params.frameStyle === 'doble'
+        ? (isHorizontal ? 24 : 26)
+        : 24;
+
+  const textWidth = Math.max(160, dims.width - safePad * 2 - shellPadX * 2 - 8);
+  const headerReserve = 30 + (params.showPromoLabel ? 36 : 0);
+  const quotePaddingY = isHorizontal ? 20 : 28;
+  const footerReserve = params.showChapter ? 82 : 62;
+  const breathingMargin = 18;
+  const maxQuoteHeight = Math.max(
+    90,
+    dims.height - padTop - padBottom - shellPadY * 2 - headerReserve - quotePaddingY - footerReserve - breathingMargin,
+  );
+
+  const rawRequestedFs = Number.isFinite(params.requestedFontSize) ? params.requestedFontSize : 20;
+  const requestedFs = Math.max(12, Math.min(34, Math.round(rawRequestedFs)));
+  const requestedLh = Number.isFinite(params.lineHeight) ? params.lineHeight : 1.65;
+
+  const trimmed = (params.quoteText || '').trim();
+  if (!trimmed) {
+    return {
+      fontSize: requestedFs,
+      lineHeight: requestedLh,
+      wasAutoAdjusted: false,
+    };
+  }
+
+  const lines = `«${trimmed}»`.replace(/\r\n?/g, '\n').split('\n');
+
+  for (let fs = requestedFs; fs >= 12; fs--) {
+    const charsPerLine = Math.max(12, Math.floor(textWidth / (fs * 0.54)));
+    let visualLines = 0;
+    for (const line of lines) {
+      const len = line.trim().length;
+      if (len === 0) {
+        visualLines += 0.85;
+      } else {
+        visualLines += Math.max(1, Math.ceil(len / charsPerLine));
+      }
+    }
+    const effectiveLh =
+      visualLines > 8 ? Math.max(1.36, Math.min(requestedLh, 1.54)) : requestedLh;
+    const estHeight = visualLines * fs * effectiveLh;
+    if (estHeight <= maxQuoteHeight || fs === 12) {
+      return {
+        fontSize: fs,
+        lineHeight: effectiveLh,
+        wasAutoAdjusted: fs < requestedFs,
+      };
+    }
+  }
+
+  return {
+    fontSize: 12,
+    lineHeight: Math.max(1.36, Math.min(requestedLh, 1.54)),
+    wasAutoAdjusted: requestedFs > 12,
+  };
+}
+
 export const QUOTE_CARD_FONT_STACKS: Record<
   QuoteCardFontFamily,
   { label: string; stack: string }

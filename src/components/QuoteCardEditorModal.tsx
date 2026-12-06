@@ -35,6 +35,7 @@ import {
   AESTHETIC_QUOTE_BACKGROUNDS,
   bakeCoverImageForExport,
   compressImageFileToDataUrl,
+  computeAutoFittedQuoteTypography,
   DEFAULT_QUOTE_CARD_DESIGN,
   GENRE_TEMPLATES,
   isLightHexColor,
@@ -130,10 +131,56 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   const [copiedCaption, setCopiedCaption] = useState(false);
 
   const previewContainerRef = useRef<HTMLDivElement>(null);
+  const previewCardMeasureRef = useRef<HTMLDivElement>(null);
   const exportStageRef = useRef<HTMLDivElement>(null);
+  const lastExportSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const [previewScale, setPreviewScale] = useState(0.55);
 
   const dims = QUOTE_CARD_DIMENSIONS[design.format];
+  const [measuredCardHeight, setMeasuredCardHeight] = useState(dims.height);
+  const effectivePreviewHeight = Math.max(dims.height, measuredCardHeight);
+
+  const rawFittedTypography = computeAutoFittedQuoteTypography({
+    quoteText,
+    format: design.format,
+    requestedFontSize: design.fontSize,
+    lineHeight: design.lineHeight,
+    padding: design.padding,
+    frameStyle: design.frameStyle,
+    showPromoLabel: design.showPromoLabel,
+    showChapter: Boolean(design.showChapter && initialDraft.chapterTitle),
+  });
+  const autoFitTypography = design.disableAutoFitFont
+    ? {
+        fontSize: Math.max(12, Math.min(34, Number.isFinite(design.fontSize) ? design.fontSize : 20)),
+        lineHeight: design.lineHeight,
+        wasAutoAdjusted: false,
+      }
+    : rawFittedTypography;
+
+  // Measure real card height so preview and export never clip the footer on long multi-line quotes
+  useEffect(() => {
+    const el = previewCardMeasureRef.current;
+    if (!el) {
+      setMeasuredCardHeight(dims.height);
+      return;
+    }
+    const measure = () => {
+      const nextH = Math.max(dims.height, Math.ceil(el.scrollHeight || el.offsetHeight || dims.height));
+      setMeasuredCardHeight((prev) => (prev === nextH ? prev : nextH));
+    };
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+    };
+  }, [dims.height, dims.width, quoteText, novelTitle, authorName, design]);
 
   // Dynamically scale live preview to fit available preview viewport cleanly
   useEffect(() => {
@@ -146,13 +193,13 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       const horizontalReserve = isMobile ? 96 : 112;
       const maxW = Math.max(170, containerW - horizontalReserve);
       const scaleW = maxW / dims.width;
-      const scaleH = maxH / dims.height;
+      const scaleH = maxH / effectivePreviewHeight;
       setPreviewScale(Math.min(1, Math.max(0.1, Math.min(scaleW, scaleH))));
     };
     updateScale();
     window.addEventListener('resize', updateScale);
     return () => window.removeEventListener('resize', updateScale);
-  }, [dims.width, dims.height]);
+  }, [dims.width, effectivePreviewHeight]);
 
   const pushHistorySnapshot = () => {
     setHistory((prev) => [...prev.slice(-24), { quoteText, design: { ...design } }]);
@@ -233,11 +280,72 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
 
   const renderFallbackQuoteCanvas = async (): Promise<HTMLCanvasElement> => {
     const scale = dims.exportScale || 2;
-    const w = dims.width * scale;
-    const h = dims.height * scale;
+    const pad = Number.isFinite(design.padding) ? design.padding : 34;
+    const innerPad = pad + 22;
+    const maxTextW = dims.width - innerPad * 2;
+
+    const fontStack = QUOTE_CARD_FONT_STACKS[design.fontFamily]?.stack ?? 'Lora, Georgia, serif';
+    const fitted = design.disableAutoFitFont
+      ? {
+          fontSize: Math.max(12, Math.min(34, Number.isFinite(design.fontSize) ? design.fontSize : 20)),
+          lineHeight: design.lineHeight ?? 1.65,
+        }
+      : computeAutoFittedQuoteTypography({
+          quoteText,
+          format: design.format,
+          requestedFontSize: design.fontSize,
+          lineHeight: design.lineHeight ?? 1.65,
+          padding: pad,
+          frameStyle: design.frameStyle,
+          showPromoLabel: design.showPromoLabel,
+          showChapter: Boolean(design.showChapter && initialDraft.chapterTitle),
+        });
+    const fontSize = fitted.fontSize;
+    const lh = fontSize * fitted.lineHeight;
+
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (mCtx) {
+      mCtx.font = `italic ${fontSize}px ${fontStack}`;
+    }
+
+    const rawParagraphs = `«${(quoteText.trim() || initialDraft.quoteText).trim()}»`
+      .replace(/\r\n?/g, '\n')
+      .split('\n');
+    const lines: string[] = [];
+    for (const rawLine of rawParagraphs) {
+      const trimmedLine = rawLine.trim();
+      if (!trimmedLine) {
+        lines.push('');
+        continue;
+      }
+      const words = trimmedLine.split(/[ \t]+/);
+      let current = '';
+      for (const word of words) {
+        const test = current ? `${current} ${word}` : word;
+        const measuredW = mCtx ? mCtx.measureText(test).width : test.length * fontSize * 0.54;
+        if (measuredW > maxTextW && current) {
+          lines.push(current);
+          current = word;
+        } else {
+          current = test;
+        }
+      }
+      if (current) lines.push(current);
+    }
+
+    const topBound = innerPad + (design.showPromoLabel ? 52 : 36);
+    const totalTextH = lines.length * lh;
+    const footerBlockH = design.showChapter && initialDraft.chapterTitle ? 66 : 48;
+    const cardHeight = Math.max(
+      dims.height,
+      Math.ceil(topBound + totalTextH + footerBlockH + Math.max(28, pad) + 28),
+    );
+    lastExportSizeRef.current = { w: dims.width, h: cardHeight };
+
     const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
+    canvas.width = dims.width * scale;
+    canvas.height = cardHeight * scale;
     const ctx = canvas.getContext('2d');
     if (!ctx) return canvas;
 
@@ -245,7 +353,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
 
     // Background fill / gradient
     ctx.fillStyle = design.backgroundColor || '#140F11';
-    ctx.fillRect(0, 0, dims.width, dims.height);
+    ctx.fillRect(0, 0, dims.width, cardHeight);
 
     if (
       (design.backgroundType === 'gradient' || design.backgroundType === 'template') &&
@@ -253,12 +361,12 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     ) {
       const hexMatches = design.backgroundGradient.match(/#[0-9a-fA-F]{3,8}/g);
       if (hexMatches && hexMatches.length >= 2) {
-        const grad = ctx.createLinearGradient(0, 0, dims.width, dims.height);
+        const grad = ctx.createLinearGradient(0, 0, dims.width, cardHeight);
         grad.addColorStop(0, hexMatches[0]);
         grad.addColorStop(0.55, hexMatches[1]);
         grad.addColorStop(1, hexMatches[hexMatches.length - 1]);
         ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, dims.width, dims.height);
+        ctx.fillRect(0, 0, dims.width, cardHeight);
       }
     } else if (design.backgroundType === 'image' && (bakedExportBgUrl || design.customImageUrl)) {
       try {
@@ -270,25 +378,23 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
           el.onerror = () => reject(new Error('bg load error'));
           el.src = imgSrc;
         });
-        ctx.drawImage(img, 0, 0, dims.width, dims.height);
+        ctx.drawImage(img, 0, 0, dims.width, cardHeight);
       } catch {
         // Keep base background color if custom image fails to draw
       }
       if ((design.overlayOpacity ?? 0) > 0) {
         ctx.fillStyle = `rgba(0, 0, 0, ${design.overlayOpacity ?? 0.45})`;
-        ctx.fillRect(0, 0, dims.width, dims.height);
+        ctx.fillRect(0, 0, dims.width, cardHeight);
       }
     }
 
-    const pad = Number.isFinite(design.padding) ? design.padding : 34;
+    const bottomPad = Math.max(28, pad);
     if (design.frameStyle !== 'ninguno') {
       ctx.strokeStyle = design.frameColor || '#D4AF37';
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(pad, pad, dims.width - pad * 2, dims.height - pad * 2);
+      ctx.strokeRect(pad, pad, dims.width - pad * 2, cardHeight - pad - bottomPad);
     }
 
-    const innerPad = pad + 22;
-    const maxTextW = dims.width - innerPad * 2;
     ctx.fillStyle = design.accentColor || '#D4AF37';
     ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'left';
@@ -306,39 +412,9 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       ctx.fillText(badgeLabel, dims.width / 2, innerPad + 28);
     }
 
-    // Quote text word-wrap preserving explicit line breaks & blank paragraphs
-    const fontStack = QUOTE_CARD_FONT_STACKS[design.fontFamily]?.stack ?? 'Lora, Georgia, serif';
-    const fontSize = Math.min(Number.isFinite(design.fontSize) ? design.fontSize : 20, 28);
     ctx.fillStyle = design.textColor || '#F5EFE6';
     ctx.font = `italic ${fontSize}px ${fontStack}`;
-    const rawParagraphs = `«${(quoteText.trim() || initialDraft.quoteText).trim()}»`
-      .replace(/\r\n?/g, '\n')
-      .split('\n');
-    const lines: string[] = [];
-    for (const rawLine of rawParagraphs) {
-      const trimmedLine = rawLine.trim();
-      if (!trimmedLine) {
-        lines.push('');
-        continue;
-      }
-      const words = trimmedLine.split(/[ \t]+/);
-      let current = '';
-      for (const word of words) {
-        const test = current ? `${current} ${word}` : word;
-        if (ctx.measureText(test).width > maxTextW && current) {
-          lines.push(current);
-          current = word;
-        } else {
-          current = test;
-        }
-      }
-      if (current) lines.push(current);
-    }
-
-    const lh = fontSize * (design.lineHeight ?? 1.65);
-    const totalTextH = lines.length * lh;
-    const topBound = innerPad + (design.showPromoLabel ? 52 : 36);
-    const bottomBound = dims.height - innerPad - 60;
+    const bottomBound = cardHeight - bottomPad - footerBlockH - 18;
     const startY =
       design.verticalPosition === 'top'
         ? topBound + fontSize
@@ -356,13 +432,13 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
 
     lines.forEach((line, idx) => {
       const y = startY + idx * lh;
-      if (y < bottomBound && line) {
+      if (y <= bottomBound + 4 && line) {
         ctx.fillText(line, anchorX, y);
       }
     });
 
-    // Attribution footer
-    const footerY = dims.height - innerPad - 30;
+    // Attribution footer with safe bottom clearance
+    const footerY = cardHeight - bottomPad - (design.showChapter && initialDraft.chapterTitle ? 46 : 30);
     ctx.textAlign = 'left';
     ctx.fillStyle = design.textColor || '#F5EFE6';
     ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
@@ -370,14 +446,14 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     if (design.showChapter && initialDraft.chapterTitle) {
       ctx.fillStyle = design.accentColor || '#D4AF37';
       ctx.font = '500 11px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(initialDraft.chapterTitle, innerPad, footerY + 15);
+      ctx.fillText(initialDraft.chapterTitle, innerPad, footerY + 16);
     }
     ctx.fillStyle = design.textColor || '#F5EFE6';
     ctx.font = '400 11px "Plus Jakarta Sans", sans-serif';
     ctx.fillText(
       `Por ${authorName.trim() || initialDraft.authorName}`,
       innerPad,
-      footerY + (design.showChapter ? 30 : 16),
+      footerY + (design.showChapter && initialDraft.chapterTitle ? 32 : 17),
     );
 
     return canvas;
@@ -392,11 +468,19 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       // ignore font wait errors
     }
 
+    const stageElBefore = exportStageRef.current;
+    const measuredExportH = stageElBefore
+      ? Math.max(
+          dims.height,
+          Math.ceil(stageElBefore.scrollHeight || stageElBefore.offsetHeight || dims.height),
+        )
+      : dims.height;
+
     if (design.backgroundType === 'image' && design.customImageUrl) {
       const baked = await bakeCoverImageForExport(
         design.customImageUrl,
         dims.width,
-        dims.height,
+        measuredExportH,
         design.imagePosX,
         design.imagePosY,
         design.imageContrast,
@@ -408,12 +492,25 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       await new Promise((r) => setTimeout(r, 40));
     }
 
-    if (!exportStageRef.current) return renderFallbackQuoteCanvas();
+    const stageEl = exportStageRef.current;
+    if (!stageEl) return renderFallbackQuoteCanvas();
+
+    const exportW = dims.width;
+    const exportH = Math.max(
+      dims.height,
+      Math.ceil(stageEl.scrollHeight || stageEl.offsetHeight || dims.height),
+    );
+    lastExportSizeRef.current = { w: exportW, h: exportH };
+
     try {
-      const canvas = await html2canvas(exportStageRef.current, {
+      const canvas = await html2canvas(stageEl, {
         scale: dims.exportScale,
-        width: dims.width,
-        height: dims.height,
+        width: exportW,
+        height: exportH,
+        windowWidth: exportW,
+        windowHeight: exportH,
+        scrollX: 0,
+        scrollY: 0,
         backgroundColor: design.backgroundColor || '#0B090A',
         useCORS: true,
         logging: false,
@@ -508,8 +605,10 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       } else {
         notifyMetricOnce();
       }
+      const outW = (lastExportSizeRef.current.w || dims.width) * dims.exportScale;
+      const outH = (lastExportSizeRef.current.h || dims.height) * dims.exportScale;
       setFeedbackMsg(
-        `Foto descargada en ${ext.toUpperCase()} (${dims.width * dims.exportScale}×${dims.height * dims.exportScale}px)${autoSaveToLibraryOnExport ? ' y guardada en «Tarjetas» de Mi Biblioteca.' : '.'}`,
+        `Foto descargada en ${ext.toUpperCase()} (${outW}×${outH}px)${autoSaveToLibraryOnExport ? ' y guardada en «Tarjetas» de Mi Biblioteca.' : '.'}`,
       );
     } catch {
       setFeedbackMsg('No se pudo generar la imagen. Intentá nuevamente.');
@@ -715,17 +814,18 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                 <div
                   style={{
                     width: `${Math.round(dims.width * previewScale)}px`,
-                    height: `${Math.round(dims.height * previewScale)}px`,
+                    height: `${Math.round(effectivePreviewHeight * previewScale)}px`,
                     position: 'relative',
-                    overflow: 'hidden',
                     borderRadius: '10px',
                     boxShadow: '0 20px 50px rgba(0,0,0,0.7)',
                   }}
                 >
                   <div
+                    ref={previewCardMeasureRef}
                     style={{
                       width: `${dims.width}px`,
-                      height: `${dims.height}px`,
+                      minHeight: `${dims.height}px`,
+                      height: 'auto',
                       transform: `scale(${previewScale})`,
                       transformOrigin: 'top left',
                     }}
@@ -752,8 +852,73 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
               </div>
             </div>
 
-            {/* Preserved Authorship Banner + Export Actions */}
+            {/* Preserved Authorship Banner + Quick Font Size Bar + Export Actions */}
             <div className="order-3 lg:order-none p-4 pt-3 pb-5 border-t border-[#3B161E] bg-[#0B090A] lg:p-0 lg:border-t-0 lg:bg-transparent space-y-3">
+              <div className="rounded-xl border border-[#3B161E] bg-[#140F11] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-[#C9BFAF]">
+                  Letra en tarjeta:{' '}
+                  <strong className="font-mono-tabular text-[#D4AF37]">
+                    {autoFitTypography.fontSize}px
+                  </strong>
+                  {autoFitTypography.wasAutoAdjusted && (
+                    <span className="ml-1 text-[10px] text-[#9C8D80]">(auto-acomodada)</span>
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDesign({
+                        fontSize: Math.max(12, autoFitTypography.fontSize - 1),
+                        disableAutoFitFont: true,
+                      })
+                    }
+                    className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-[11px] font-semibold text-[#F5EFE6] hover:border-[#D4AF37] hover:text-[#D4AF37]"
+                    title="Achicar texto"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateDesign({
+                        fontSize: Math.min(32, autoFitTypography.fontSize + 1),
+                        disableAutoFitFont: true,
+                      })
+                    }
+                    className="rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1 text-[11px] font-semibold text-[#F5EFE6] hover:border-[#D4AF37] hover:text-[#D4AF37]"
+                    title="Agrandar texto"
+                  >
+                    A+
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fitted = computeAutoFittedQuoteTypography({
+                        quoteText,
+                        format: design.format,
+                        requestedFontSize: 22,
+                        lineHeight: 1.65,
+                        padding: design.padding,
+                        frameStyle: design.frameStyle,
+                        showPromoLabel: design.showPromoLabel,
+                        showChapter: Boolean(design.showChapter && initialDraft.chapterTitle),
+                      });
+                      updateDesign({
+                        fontSize: fitted.fontSize,
+                        lineHeight: fitted.lineHeight,
+                        disableAutoFitFont: false,
+                      });
+                      setFeedbackMsg(`Texto acomodado automáticamente a ${fitted.fontSize}px.`);
+                    }}
+                    className="rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-1 text-[11px] font-semibold text-[#FAF3E0] hover:bg-[#701B2D]"
+                    title="Ajustar tamaño de letra automáticamente para dejar aire al pie"
+                  >
+                    Auto-acomodar
+                  </button>
+                </div>
+              </div>
+
               <div className="rounded-xl border border-[#3B161E] bg-[#140F11] px-3.5 py-2 text-[11px] text-[#C9BFAF] flex flex-wrap items-center justify-between gap-2">
                 <span>
                   Autoría preservada: <strong className="text-[#D4AF37]">{authorName || initialDraft.authorName}</strong> · {novelTitle || initialDraft.novelTitle}
@@ -1168,7 +1333,11 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   <label className="space-y-1">
                     <div className="flex justify-between text-[11px] text-[#C9BFAF]">
                       <span>Tamaño de letra</span>
-                      <span className="font-mono-tabular text-[#D4AF37]">{design.fontSize}px</span>
+                      <span className="font-mono-tabular text-[#D4AF37]">
+                        {autoFitTypography.wasAutoAdjusted
+                          ? `${autoFitTypography.fontSize}px (auto · máx ${design.fontSize}px)`
+                          : `${design.fontSize}px`}
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -1177,7 +1346,10 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                       step="1"
                       value={design.fontSize}
                       onChange={(e) =>
-                        updateDesign({ fontSize: Number(e.target.value) }, false)
+                        updateDesign(
+                          { fontSize: Number(e.target.value), disableAutoFitFont: true },
+                          false,
+                        )
                       }
                       onMouseDown={pushHistorySnapshot}
                       onTouchStart={pushHistorySnapshot}

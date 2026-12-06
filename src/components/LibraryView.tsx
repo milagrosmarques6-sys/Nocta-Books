@@ -418,11 +418,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       // ignore font wait fallback
     }
     const dims = QUOTE_CARD_DIMENSIONS[card.design.format] ?? QUOTE_CARD_DIMENSIONS['1:1'];
+    await new Promise((r) => setTimeout(r, 40));
+    const measuredExportH = cardExportStageRef.current
+      ? Math.max(
+          dims.height,
+          Math.ceil(
+            cardExportStageRef.current.scrollHeight ||
+              cardExportStageRef.current.offsetHeight ||
+              dims.height,
+          ),
+        )
+      : dims.height;
+
     if (card.design.backgroundType === 'image' && card.design.customImageUrl) {
       const baked = await bakeCoverImageForExport(
         card.design.customImageUrl,
         dims.width,
-        dims.height,
+        measuredExportH,
         card.design.imagePosX,
         card.design.imagePosY,
         card.design.imageContrast,
@@ -434,13 +446,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     await new Promise((r) => setTimeout(r, 120));
     try {
       if (cardExportStageRef.current) {
+        const exportH = Math.max(
+          dims.height,
+          Math.ceil(
+            cardExportStageRef.current.scrollHeight ||
+              cardExportStageRef.current.offsetHeight ||
+              dims.height,
+          ),
+        );
         const canvas = await html2canvas(cardExportStageRef.current, {
           scale: dims.exportScale,
           width: dims.width,
-          height: dims.height,
+          height: exportH,
+          windowWidth: dims.width,
+          windowHeight: exportH,
+          scrollX: 0,
+          scrollY: 0,
           backgroundColor: card.design.backgroundColor || '#0B090A',
           useCORS: true,
           logging: false,
+          onclone: (clonedDoc) => {
+            const styleEls = Array.from(clonedDoc.querySelectorAll('style, link[rel="stylesheet"]'));
+            for (const el of styleEls) {
+              if (el.tagName === 'STYLE') {
+                const txt = el.textContent || '';
+                if (txt.includes('oklch') || txt.includes('oklab') || txt.includes('color-mix')) {
+                  el.remove();
+                }
+              } else if (el.tagName === 'LINK') {
+                const href = el.getAttribute('href') || '';
+                if (!href.includes('fonts.googleapis.com')) {
+                  el.remove();
+                }
+              }
+            }
+          },
         });
         const mime = ext === 'png' ? 'image/png' : 'image/jpeg';
         const dataUrl = canvas.toDataURL(mime, ext === 'jpg' ? 0.94 : 1);

@@ -588,6 +588,7 @@ export interface QuoteCardDesignConfig {
   showChapter: boolean;
   showPromoLabel?: boolean;
   promoLabelText?: string;
+  disableAutoFitFont?: boolean;
 }
 
 export interface SavedQuoteCard {
