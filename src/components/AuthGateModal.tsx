@@ -24,13 +24,13 @@ import { generateReferralCode, INITIAL_PLATFORM_CONFIG } from '../data/seedData'
 import type { PlatformConfig, UserAccount } from '../types';
 import { hashPasswordForEmail, verifyPasswordForEmail } from '../utils/authCrypto';
 import {
-  COLLECTIONS,
-  emailToDocId,
   fetchUserByEmail,
-  saveDocToFirestore,
+  saveUserAccountToFirestore,
 } from '../utils/firestoreSync';
 import {
+  areEmailsEquivalent,
   buildMasterCreatorAccount,
+  findUserByEmailInList,
   isMasterCreatorEmail,
   MASTER_CREATOR_EMAIL,
   mergeUserAccountRecords,
@@ -220,12 +220,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       // Fall back to synchronized and migrated local directory when offline
     }
 
-    const dirMatch =
-      usersDirectory.find((u) => normalizeEmail(u.email) === cleanEmail) ?? null;
-    const localMigrated =
-      migrateAndLoadUsersDirectory([], creatorEmail).find(
-        (u) => normalizeEmail(u.email) === cleanEmail,
-      ) ?? null;
+    const dirMatch = findUserByEmailInList(usersDirectory, cleanEmail);
+    const localMigrated = findUserByEmailInList(
+      migrateAndLoadUsersDirectory([], creatorEmail),
+      cleanEmail,
+    );
 
     const candidates = [localMigrated, dirMatch, cloud].filter(
       (c): c is UserAccount => Boolean(c),
@@ -242,7 +241,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       merged = mergeUserAccountRecords(merged, candidates[i], creatorEmail);
     }
 
-    if (isAuthorizedCreatorEmail(cleanEmail) && cleanEmail === MASTER_CREATOR_EMAIL) {
+    if (isAuthorizedCreatorEmail(cleanEmail) && areEmailsEquivalent(cleanEmail, MASTER_CREATOR_EMAIL)) {
       merged = buildMasterCreatorAccount(merged);
     }
 
@@ -677,14 +676,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         pendingChallengeRef.current = null;
         savePendingOtp(null, cleanEmail, 'recover');
 
-        const nextHash = await hashPasswordForEmail(cleanEmail, password);
-        const recoveredUser = enrichExistingAccount(existing, cleanEmail, undefined, nextHash);
+        const accountEmail = normalizeEmail(existing.email) || cleanEmail;
+        const nextHash = await hashPasswordForEmail(accountEmail, password);
+        const recoveredUser = enrichExistingAccount(existing, accountEmail, undefined, nextHash);
         upsertUserInStorage(recoveredUser, creatorEmail);
-        saveDocToFirestore(
-          COLLECTIONS.USERS,
-          emailToDocId(cleanEmail),
-          recoveredUser as unknown as Record<string, unknown>,
-        ).catch(() => {});
+        saveUserAccountToFirestore(recoveredUser).catch(() => {});
 
         setSuccessMsg('Contraseña actualizada correctamente. Ingresando a Noctabooks...');
         onAuthenticated(recoveredUser);
@@ -724,31 +720,39 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           return;
         }
 
+        const accountEmail = normalizeEmail(existing.email) || cleanEmail;
+
         // Si es una cuenta recuperada/migrada sin passwordHash o la Cuenta Maestra pre-registrada en su primer ingreso,
         // vinculamos la contraseña ingresada de forma segura sin bloquear ni perder datos.
         if (!existing.passwordHash) {
-          const nextHash = await hashPasswordForEmail(cleanEmail, password);
-          const hydratedUser = enrichExistingAccount(existing, cleanEmail, undefined, nextHash);
+          const nextHash = await hashPasswordForEmail(accountEmail, password);
+          const hydratedUser = enrichExistingAccount(existing, accountEmail, undefined, nextHash);
           upsertUserInStorage(hydratedUser, creatorEmail);
-          saveDocToFirestore(
-            COLLECTIONS.USERS,
-            emailToDocId(cleanEmail),
-            hydratedUser as unknown as Record<string, unknown>,
-          ).catch(() => {});
+          saveUserAccountToFirestore(hydratedUser).catch(() => {});
           onAuthenticated(hydratedUser);
           return;
         }
 
-        const valid = await verifyPasswordForEmail(cleanEmail, password, existing.passwordHash);
-        if (!valid) {
+        const validDirect = await verifyPasswordForEmail(
+          accountEmail,
+          password,
+          existing.passwordHash,
+        );
+        const validTyped =
+          !validDirect && accountEmail !== cleanEmail
+            ? await verifyPasswordForEmail(cleanEmail, password, existing.passwordHash)
+            : false;
+
+        if (!validDirect && !validTyped) {
           setError(
             'Contraseña incorrecta. Verificala o tocá «¿Olvidaste tu contraseña?» para recuperar el acceso sin perder tus obras.',
           );
           return;
         }
 
-        const authenticatedUser = enrichExistingAccount(existing, cleanEmail);
+        const authenticatedUser = enrichExistingAccount(existing, accountEmail);
         upsertUserInStorage(authenticatedUser, creatorEmail);
+        saveUserAccountToFirestore(authenticatedUser).catch(() => {});
         onAuthenticated(authenticatedUser);
       } finally {
         setLoading(false);
@@ -983,6 +987,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           };
 
       upsertUserInStorage(resolvedAccount, creatorEmail);
+      saveUserAccountToFirestore(resolvedAccount).catch(() => {});
       onAuthenticated(resolvedAccount, cleanReferral);
     } finally {
       setLoading(false);

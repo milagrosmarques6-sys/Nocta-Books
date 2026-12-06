@@ -146,7 +146,7 @@ const PRIMARY_CREATOR_EMAILS = new Set([
   'noctabooks160@gmail.com',
 ]);
 let platformSettings = {
-  creatorEmail: 'noctabooks160@gmail.com',
+  creatorEmail: 'milagrosmarques6@gmail.com',
   publicRegistrationEnabled: true,
   maintenanceMessage:
     'El registro público de nuevos escritores, escritoras y lectores está temporalmente pausado por mantenimiento editorial.',

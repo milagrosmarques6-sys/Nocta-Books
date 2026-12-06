@@ -14,6 +14,14 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../firebase';
+import {
+  areEmailsEquivalent,
+  emailToDocId,
+  extractAccountsFromUnknown,
+  normalizeEmail,
+  normalizeUserAccountRecord,
+  sanitizeUserForFirestore,
+} from './accountPersistence';
 import type {
   AppNotification,
   LibraryEntry,
@@ -26,6 +34,8 @@ import type {
   UserAccount,
   WritingProject,
 } from '../types';
+
+export { emailToDocId };
 
 export const COLLECTIONS = {
   NOVELS: 'novels',
@@ -113,16 +123,6 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
     }
     return { ok: false, error: msg };
   }
-}
-
-export function emailToDocId(email: string): string {
-  const clean = email.trim().toLowerCase();
-  if (!clean) return 'guest';
-  let hex = '';
-  for (let i = 0; i < clean.length; i++) {
-    hex += clean.charCodeAt(i).toString(16).padStart(2, '0');
-  }
-  return `u_${hex.slice(0, 120)}`;
 }
 
 export function stripUndefined<T>(value: T): T {
@@ -217,20 +217,156 @@ export async function deleteDocFromFirestore(
   }
 }
 
+export async function saveUserAccountToFirestore(
+  account: UserAccount,
+): Promise<void> {
+  const clean = normalizeEmail(account.email);
+  if (!clean) return;
+  const docId = emailToDocId(clean);
+  const sanitized = sanitizeUserForFirestore(account);
+  try {
+    await setDoc(doc(db, COLLECTIONS.USERS, docId), sanitized, { merge: true });
+  } catch {
+    // If existing doc had different email casing (update rule incoming().email == existing().email),
+    // update allowed mutable fields without touching email
+    try {
+      const rest = { ...sanitized };
+      delete rest.email;
+      await updateDoc(doc(db, COLLECTIONS.USERS, docId), rest);
+    } catch {
+      // Non-blocking fallback to localStorage/IndexedDB
+    }
+  }
+}
+
 export async function fetchUserByEmail(email: string): Promise<UserAccount | null> {
-  const clean = email.trim().toLowerCase();
+  const clean = normalizeEmail(email);
   if (!clean) return null;
   const docId = emailToDocId(clean);
-  const path = `${COLLECTIONS.USERS}/${docId}`;
+
+  // 1. Direct lookup by canonical docId
   try {
     const snap = await getDoc(doc(db, COLLECTIONS.USERS, docId));
     if (snap.exists()) {
-      return snap.data() as UserAccount;
+      return normalizeUserAccountRecord(snap.data()) ?? (snap.data() as UserAccount);
     }
-    return null;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
+  } catch {
+    // Continue to fallback queries
   }
+
+  // 2. Query USERS collection by email field (handles legacy random docIds like usr_...)
+  try {
+    const q = query(collection(db, COLLECTIONS.USERS), where('email', '==', clean));
+    const qSnap = await getDocs(q);
+    if (!qSnap.empty) {
+      const data = qSnap.docs[0].data();
+      return normalizeUserAccountRecord(data) ?? (data as UserAccount);
+    }
+  } catch {
+    // Continue to full USERS collection scan
+  }
+
+  // 3. Full USERS collection scan with case-insensitive & Gmail dot-insensitive matching
+  try {
+    const allUsersSnap = await getDocs(collection(db, COLLECTIONS.USERS));
+    let fuzzyMatch: UserAccount | null = null;
+    for (const d of allUsersSnap.docs) {
+      const norm = normalizeUserAccountRecord(d.data());
+      if (!norm) continue;
+      if (norm.email === clean) {
+        return norm;
+      }
+      if (!fuzzyMatch && areEmailsEquivalent(norm.email, clean)) {
+        fuzzyMatch = norm;
+      }
+    }
+    if (fuzzyMatch) return fuzzyMatch;
+  } catch {
+    // Continue to cross-collection recovery
+  }
+
+  // 4. Cross-collection recovery if USERS doc was deleted or lost during migration
+  try {
+    const [wsSnap, notifSnap, rsSnap] = await Promise.allSettled([
+      getDoc(doc(db, COLLECTIONS.USER_WORKSPACES, docId)),
+      getDoc(doc(db, COLLECTIONS.USER_NOTIFICATIONS, docId)),
+      getDocs(query(collection(db, COLLECTIONS.READING_STATES), where('userEmail', '==', clean))),
+    ]);
+
+    let recoveredName = '';
+    let foundTrace = false;
+
+    if (wsSnap.status === 'fulfilled' && wsSnap.value.exists()) {
+      foundTrace = true;
+      const wsData = wsSnap.value.data() as Partial<UserWorkspaceDoc> & {
+        writingProject?: { authorName?: string };
+      };
+      if (wsData?.writingProject?.authorName?.trim()) {
+        recoveredName = wsData.writingProject.authorName.trim();
+      }
+    }
+    if (notifSnap.status === 'fulfilled' && notifSnap.value.exists()) {
+      foundTrace = true;
+    }
+    if (rsSnap.status === 'fulfilled' && !rsSnap.value.empty) {
+      foundTrace = true;
+    }
+
+    if (foundTrace) {
+      return normalizeUserAccountRecord({
+        id: `usr_${docId}`,
+        email: clean,
+        name: recoveredName || clean.split('@')[0],
+        gmailVerified: true,
+        acceptedLaws: true,
+        acceptedCopyrightDeclaration: true,
+      });
+    }
+  } catch {
+    // Continue to domain collections scan
+  }
+
+  // 5. Domain collections scan (novels, schedules, liveRooms, helpMessages, founderCodes, reports)
+  try {
+    const domainUsers = await recoverAllAccountsFromFirestore();
+    const exact = domainUsers.find((u) => u.email === clean);
+    if (exact) return exact;
+    const fuzzy = domainUsers.find((u) => areEmailsEquivalent(u.email, clean));
+    if (fuzzy) return fuzzy;
+  } catch {
+    // Ignore
+  }
+
+  return null;
+}
+
+export async function recoverAllAccountsFromFirestore(
+  configuredCreatorEmail?: string | null,
+): Promise<UserAccount[]> {
+  const collectionsToScan = [
+    COLLECTIONS.USERS,
+    COLLECTIONS.NOVELS,
+    COLLECTIONS.SCHEDULES,
+    COLLECTIONS.LIVE_ROOMS,
+    COLLECTIONS.HELP_MESSAGES,
+    COLLECTIONS.FOUNDER_CODES,
+    COLLECTIONS.REPORTS,
+    COLLECTIONS.READING_STATES,
+    COLLECTIONS.USER_NOTIFICATIONS,
+  ];
+
+  const settled = await Promise.allSettled(
+    collectionsToScan.map((col) => getDocs(collection(db, col))),
+  );
+
+  const collected: UserAccount[] = [];
+  for (const res of settled) {
+    if (res.status !== 'fulfilled') continue;
+    res.value.forEach((docSnap) => {
+      collected.push(...extractAccountsFromUnknown(docSnap.data(), configuredCreatorEmail));
+    });
+  }
+  return collected;
 }
 
 export function subscribeToCollection<T>(

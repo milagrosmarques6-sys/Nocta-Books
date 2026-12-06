@@ -115,8 +115,10 @@ import {
   deleteDocFromFirestore,
   emailToDocId,
   type PlatformDocData,
+  recoverAllAccountsFromFirestore,
   saveDocToFirestore,
   saveReadingState,
+  saveUserAccountToFirestore,
   saveUserNotifications,
   saveUserWorkspace,
   setFirestoreErrorSessionEmail,
@@ -162,6 +164,7 @@ import {
 import {
   buildMasterCreatorAccount,
   CACHED_USER_KEY,
+  findUserByEmailInList,
   isMasterCreatorEmail,
   LEGACY_PLACEHOLDER_CREATOR_EMAILS,
   LEGACY_SESSION_EMAIL_KEYS,
@@ -170,7 +173,9 @@ import {
   migrateAndLoadUsersDirectory,
   normalizeEmail,
   readAndMigrateSessionEmail,
+  recoverAccountsFromDomainRecords,
   saveUsersDirectoryToStorage,
+  scanIndexedDbForAccounts,
   SESSION_EMAIL_KEY,
   USERS_DIRECTORY_OFFLINE_KEY,
 } from './utils/accountPersistence';
@@ -713,12 +718,15 @@ export default function App() {
   const [userNotificationsMap, setUserNotificationsMap] = useState<Record<string, AppNotification[]>>({});
   const [creatorNotifications, setCreatorNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [creatorEmail, setCreatorEmail] = useState<string>(DEFAULT_CREATOR_EMAIL);
+  const offlineUsersHydratedRef = React.useRef(false);
   const [usersDirectory, setUsersDirectory] = useState<UserAccount[]>(() =>
     migrateAndLoadUsersDirectory(INITIAL_USERS_DIRECTORY, DEFAULT_CREATOR_EMAIL),
   );
   useEffect(() => {
     saveUsersDirectoryToStorage(usersDirectory);
-    saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, usersDirectory);
+    if (offlineUsersHydratedRef.current) {
+      saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, usersDirectory);
+    }
   }, [usersDirectory]);
   const [founderCodes, setFounderCodes] = useState<FounderCode[]>(INITIAL_FOUNDER_CODES);
   const [reports, setReports] = useState<ModerationReport[]>(INITIAL_REPORTS);
@@ -877,13 +885,25 @@ export default function App() {
       loadOfflineState<string[]>('downloaded_ids', []),
       loadOfflineState<SwPushNotificationRecord[]>(PENDING_SW_PUSH_KEY, []),
       loadOfflineState<UserAccount[]>(USERS_DIRECTORY_OFFLINE_KEY, []),
-    ]).then(([savedDownloaded, _pendingPush, savedOfflineUsers]) => {
+      scanIndexedDbForAccounts(creatorEmail),
+      recoverAllAccountsFromFirestore(creatorEmail).catch(() => [] as UserAccount[]),
+    ]).then(([savedDownloaded, _pendingPush, savedOfflineUsers, idbRecovered, cloudRecovered]) => {
       if (!active) return;
+      offlineUsersHydratedRef.current = true;
       setDownloadedNovelIds(savedDownloaded);
-      if (Array.isArray(savedOfflineUsers) && savedOfflineUsers.length > 0) {
-        setUsersDirectory((prev) =>
-          mergeUsersDirectoryLists(prev, savedOfflineUsers, creatorEmail),
-        );
+
+      const allRecovered = [
+        ...(Array.isArray(savedOfflineUsers) ? savedOfflineUsers : []),
+        ...idbRecovered,
+        ...cloudRecovered,
+      ];
+      if (allRecovered.length > 0) {
+        setUsersDirectory((prev) => {
+          const merged = mergeUsersDirectoryLists(prev, allRecovered, creatorEmail);
+          saveUsersDirectoryToStorage(merged);
+          saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, merged);
+          return merged;
+        });
       }
 
       const urlParams = new URLSearchParams(window.location.search);
@@ -900,7 +920,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [sessionEmail]);
+  }, [creatorEmail, sessionEmail]);
 
   // Real-time Firestore onSnapshot subscriptions for shared collections across all devices
   useEffect(() => {
@@ -1113,13 +1133,11 @@ export default function App() {
         // Merge instead of overwriting so localStorage/migrated accounts and Master Creator are NEVER lost
         setUsersDirectory((prev) => {
           const merged = mergeUsersDirectoryLists(prev, synced, creatorEmail);
-          const masterAccount = merged.find((u) => u.email === MASTER_CREATOR_EMAIL);
-          if (masterAccount && !seenEmails.has(MASTER_CREATOR_EMAIL)) {
-            saveDocToFirestore(
-              COLLECTIONS.USERS,
-              emailToDocId(MASTER_CREATOR_EMAIL),
-              masterAccount as unknown as Record<string, unknown>,
-            ).catch(() => {});
+          // Re-sync any recovered or local accounts that aren't in Firestore USERS yet
+          for (const account of merged) {
+            if (!seenEmails.has(account.email)) {
+              saveUserAccountToFirestore(account).catch(() => {});
+            }
           }
           return merged;
         });
@@ -1272,6 +1290,21 @@ export default function App() {
       unsubHelpMessages();
     };
   }, [creatorEmail]);
+
+  // Recover any author/host/sender/redeemer Gmail accounts present in domain collections into usersDirectory
+  useEffect(() => {
+    const recoveredFromState = recoverAccountsFromDomainRecords(
+      [novels, schedule, liveRooms, helpMessages, founderCodes, reports],
+      creatorEmail,
+    );
+    if (recoveredFromState.length === 0) return;
+    setUsersDirectory((prev) => {
+      const existingEmails = new Set(prev.map((u) => normalizeEmail(u.email)));
+      const hasNew = recoveredFromState.some((r) => !existingEmails.has(r.email));
+      if (!hasNew) return prev;
+      return mergeUsersDirectoryLists(prev, recoveredFromState, creatorEmail);
+    });
+  }, [creatorEmail, founderCodes, helpMessages, liveRooms, novels, reports, schedule]);
 
   // Real-time Firestore subscriptions for the explicitly signed-in user's profile, notifications, and workspace
   useEffect(() => {
@@ -6214,14 +6247,15 @@ export default function App() {
             };
             const canonicalNewEmail = canonicalizeEmail(cleanNewEmail);
             const isMatchingCreator = isCreatorEmailMatch(cleanNewEmail, creatorEmail);
-            const existingAccount = usersDirectory.find(
-              (u) => u.email.toLowerCase() === cleanNewEmail,
-            );
+            const existingAccount = findUserByEmailInList(usersDirectory, cleanNewEmail);
             const idCollides =
               !existingAccount && usersDirectory.some((u) => u.id === newUser.id);
             const uniqueNewId = idCollides
               ? `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
               : newUser.id;
+            const resolvedAccountEmail = existingAccount
+              ? normalizeEmail(existingAccount.email) || cleanNewEmail
+              : cleanNewEmail;
 
             const enrichedUser: UserAccount = existingAccount
               ? {
@@ -6277,7 +6311,7 @@ export default function App() {
 
             const updatedDirWithNew = existingAccount
               ? usersDirectory.map((u) =>
-                  u.email.toLowerCase() === cleanNewEmail ? enrichedUser : u,
+                  normalizeEmail(u.email) === resolvedAccountEmail ? enrichedUser : u,
                 )
               : [enrichedUser, ...usersDirectory];
 
@@ -6312,17 +6346,16 @@ export default function App() {
               creatorEmail,
             );
             const protectedCurrentUser =
-              normalizedFinalDirectory.find(
-                (u) => u.email === cleanNewEmail,
-              ) ?? enrichedUser;
+              findUserByEmailInList(normalizedFinalDirectory, resolvedAccountEmail) ??
+              enrichedUser;
 
             try {
-              window.localStorage.setItem(SESSION_EMAIL_KEY, cleanNewEmail);
+              window.localStorage.setItem(SESSION_EMAIL_KEY, resolvedAccountEmail);
             } catch {
               // ignore
             }
-            setFirestoreErrorSessionEmail(cleanNewEmail);
-            setSessionEmail(cleanNewEmail);
+            setFirestoreErrorSessionEmail(resolvedAccountEmail);
+            setSessionEmail(resolvedAccountEmail);
             setUsersDirectory(normalizedFinalDirectory);
             saveUsersDirectoryToStorage(normalizedFinalDirectory);
             setUser(protectedCurrentUser);
@@ -6330,11 +6363,7 @@ export default function App() {
             setIsAuthenticated(true);
             setShowAuthModal(false);
 
-            saveDocToFirestore(
-              COLLECTIONS.USERS,
-              emailToDocId(cleanNewEmail),
-              enrichedUser as unknown as Record<string, unknown>,
-            ).catch(() => {});
+            saveUserAccountToFirestore(protectedCurrentUser).catch(() => {});
 
             if (!existingAccount && normalizedRef) {
               finalDirectory.forEach((u) => {

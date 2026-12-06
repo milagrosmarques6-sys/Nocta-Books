@@ -1,5 +1,14 @@
 import type { UserAccount } from '../types';
-import { emailToDocId } from './firestoreSync';
+
+export function emailToDocId(email: string): string {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return 'guest';
+  let hex = '';
+  for (let i = 0; i < clean.length; i++) {
+    hex += clean.charCodeAt(i).toString(16).padStart(2, '0');
+  }
+  return `u_${hex.slice(0, 120)}`;
+}
 
 export const MASTER_CREATOR_EMAIL = 'milagrosmarques6@gmail.com';
 export const LEGACY_PLACEHOLDER_CREATOR_EMAILS = new Set([
@@ -49,18 +58,37 @@ export function normalizeEmail(raw?: string | null): string {
   return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
 }
 
+export function canonicalizeGmailKey(raw?: string | null): string {
+  const clean = normalizeEmail(raw);
+  if (!clean || !clean.includes('@')) return clean;
+  const [localPart, domainPart] = clean.split('@');
+  if (domainPart === 'gmail.com' || domainPart === 'googlemail.com') {
+    const withoutPlus = localPart.split('+')[0];
+    return `${withoutPlus.replace(/\./g, '')}@gmail.com`;
+  }
+  return clean;
+}
+
+export function areEmailsEquivalent(a?: string | null, b?: string | null): boolean {
+  const cleanA = normalizeEmail(a);
+  const cleanB = normalizeEmail(b);
+  if (!cleanA || !cleanB) return false;
+  if (cleanA === cleanB) return true;
+  return canonicalizeGmailKey(cleanA) === canonicalizeGmailKey(cleanB);
+}
+
 export function isMasterCreatorEmail(
   email?: string | null,
   configuredCreatorEmail?: string | null,
 ): boolean {
   const clean = normalizeEmail(email);
   if (!clean) return false;
-  if (clean === MASTER_CREATOR_EMAIL) return true;
+  if (areEmailsEquivalent(clean, MASTER_CREATOR_EMAIL)) return true;
   const cleanConfigured = normalizeEmail(configuredCreatorEmail);
   if (
     cleanConfigured &&
     !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanConfigured) &&
-    clean === cleanConfigured
+    areEmailsEquivalent(clean, cleanConfigured)
   ) {
     return true;
   }
@@ -358,6 +386,270 @@ export function mergeUsersDirectoryLists(
   ];
 }
 
+const WRITE_UI_PREFIX = 'noctabooks_write_ui_v1_';
+const FOLLOWING_PREFIX = 'siguiendo_';
+const NOVELS_CACHE_STORAGE_KEY = 'noctabooks_novels_cache_v1';
+const SCHEDULES_CACHE_STORAGE_KEY = 'noctabooks_schedules_cache_v1';
+const OPEN_READER_STORAGE_KEY = 'noctabooks_open_reader_v1';
+const SUSPENDED_EMAILS_STORAGE_KEY = 'noctabooks_suspended_emails';
+
+const FIRESTORE_ALLOWED_USER_KEYS = new Set<string>([
+  'id',
+  'name',
+  'email',
+  'dob',
+  'acceptedLaws',
+  'isFounder',
+  'isCreator',
+  'hasAdminDelegation',
+  'hasPlus',
+  'suspended',
+  'acceptedCopyrightDeclaration',
+  'bio',
+  'role',
+  'createdAt',
+  'themePreference',
+  'notificationPreferences',
+  'readingGoal',
+  'plusWaitlistJoined',
+  'referralCode',
+  'referredByCode',
+  'referredEmails',
+  'passwordHash',
+  'legalFirstName',
+  'legalLastName',
+  'gmailVerified',
+  'securityQuestion',
+  'securityAnswerHash',
+  'recoveryCodeHash',
+]);
+
+export function sanitizeUserForFirestore(
+  account: UserAccount,
+): Record<string, unknown> {
+  const cleanEmail = normalizeEmail(account.email);
+  const safeId =
+    typeof account.id === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(account.id)
+      ? account.id
+      : `usr_${emailToDocId(cleanEmail || 'guest')}`;
+  const safeName =
+    (typeof account.name === 'string' && account.name.trim()) ||
+    cleanEmail.split('@')[0] ||
+    'Lector/a Nocturno/a';
+
+  const sanitized: Record<string, unknown> = {
+    id: safeId,
+    name: safeName.slice(0, 120),
+    email: cleanEmail.slice(0, 320),
+  };
+
+  for (const key of Object.keys(account) as Array<keyof UserAccount>) {
+    if (key === 'id' || key === 'name' || key === 'email') continue;
+    if (!FIRESTORE_ALLOWED_USER_KEYS.has(key)) continue;
+    const val = account[key];
+    if (val === undefined) continue;
+    sanitized[key] = val;
+  }
+
+  return sanitized;
+}
+
+export function findUserByEmailInList(
+  list: UserAccount[],
+  rawEmail?: string | null,
+): UserAccount | null {
+  const clean = normalizeEmail(rawEmail);
+  if (!clean) return null;
+  const exact = list.find((u) => normalizeEmail(u.email) === clean);
+  if (exact) return exact;
+  return list.find((u) => areEmailsEquivalent(u.email, clean)) ?? null;
+}
+
+function buildRecoveredStub(
+  params: {
+    email?: string | null;
+    name?: string | null;
+    id?: string | null;
+    isFounder?: boolean;
+    suspended?: boolean;
+  },
+  configuredCreatorEmail?: string | null,
+): UserAccount | null {
+  const cleanEmail = normalizeEmail(params.email);
+  if (
+    !cleanEmail ||
+    !cleanEmail.includes('@') ||
+    cleanEmail === 'guest' ||
+    cleanEmail === 'anonima@noctabooks.app' ||
+    LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanEmail)
+  ) {
+    return null;
+  }
+  const safeId =
+    typeof params.id === 'string' &&
+    /^[a-zA-Z0-9_-]{1,256}$/.test(params.id) &&
+    params.id !== 'usr_guest'
+      ? params.id
+      : `usr_${emailToDocId(cleanEmail)}`;
+
+  return normalizeUserAccountRecord(
+    {
+      id: safeId,
+      email: cleanEmail,
+      name: params.name?.trim() || cleanEmail.split('@')[0] || 'Lector/a Nocturno/a',
+      gmailVerified: true,
+      acceptedLaws: true,
+      acceptedCopyrightDeclaration: true,
+      isFounder: Boolean(params.isFounder),
+      suspended: Boolean(params.suspended),
+    },
+    configuredCreatorEmail,
+  );
+}
+
+export function extractAccountsFromUnknown(
+  rawValue: unknown,
+  configuredCreatorEmail?: string | null,
+  depth = 0,
+): UserAccount[] {
+  if (!rawValue || typeof rawValue !== 'object' || depth > 4) return [];
+  const results: UserAccount[] = [];
+
+  if (Array.isArray(rawValue)) {
+    for (const item of rawValue) {
+      results.push(...extractAccountsFromUnknown(item, configuredCreatorEmail, depth + 1));
+    }
+    return results;
+  }
+
+  const obj = rawValue as Record<string, unknown>;
+
+  // 1. Direct UserAccount / profile object
+  if (
+    typeof obj.email === 'string' &&
+    obj.email.includes('@') &&
+    (typeof obj.name === 'string' ||
+      typeof obj.passwordHash === 'string' ||
+      typeof obj.acceptedLaws === 'boolean' ||
+      typeof obj.referralCode === 'string' ||
+      typeof obj.role === 'string' ||
+      typeof obj.id === 'string')
+  ) {
+    const clean = normalizeEmail(obj.email);
+    if (!LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(clean)) {
+      const norm = normalizeUserAccountRecord(obj, configuredCreatorEmail);
+      if (norm) results.push(norm);
+    }
+  }
+
+  // 2. Novel / ScheduledRelease / Offline novel author & co-author fields
+  if (typeof obj.authorEmail === 'string' && obj.authorEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      {
+        email: obj.authorEmail,
+        name: typeof obj.authorName === 'string' ? obj.authorName : undefined,
+        id: typeof obj.authorId === 'string' ? obj.authorId : undefined,
+        isFounder: Boolean(obj.authorIsFounder),
+      },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+  if (typeof obj.coAuthorEmail === 'string' && obj.coAuthorEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      {
+        email: obj.coAuthorEmail,
+        name: typeof obj.coAuthorName === 'string' ? obj.coAuthorName : undefined,
+      },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+
+  // 3. LiveRoom hostEmail
+  if (typeof obj.hostEmail === 'string' && obj.hostEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      {
+        email: obj.hostEmail,
+        name: typeof obj.hostName === 'string' ? obj.hostName : undefined,
+        isFounder: Boolean(obj.hostIsFounder),
+      },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+
+  // 4. HelpInboxMessage senderEmail
+  if (typeof obj.senderEmail === 'string' && obj.senderEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      {
+        email: obj.senderEmail,
+        name: typeof obj.senderName === 'string' ? obj.senderName : undefined,
+      },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+
+  // 5. FounderCode redeemedByEmail (automatically marks isFounder = true)
+  if (typeof obj.redeemedByEmail === 'string' && obj.redeemedByEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      {
+        email: obj.redeemedByEmail,
+        name: typeof obj.redeemedByName === 'string' ? obj.redeemedByName : undefined,
+        isFounder: true,
+      },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+
+  // 6. ReadingState userEmail
+  if (typeof obj.userEmail === 'string' && obj.userEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      { email: obj.userEmail },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+
+  // 7. ModerationReport reporterEmail
+  if (typeof obj.reporterEmail === 'string' && obj.reporterEmail.includes('@')) {
+    const stub = buildRecoveredStub(
+      { email: obj.reporterEmail },
+      configuredCreatorEmail,
+    );
+    if (stub) results.push(stub);
+  }
+
+  // 8. UserNotifications doc { email, items }
+  if (typeof obj.email === 'string' && obj.email.includes('@') && Array.isArray(obj.items)) {
+    const stub = buildRecoveredStub({ email: obj.email }, configuredCreatorEmail);
+    if (stub) results.push(stub);
+  }
+
+  // 9. Nested novelSnapshot (open_reader) or project wrapper
+  if (obj.novelSnapshot && typeof obj.novelSnapshot === 'object') {
+    results.push(
+      ...extractAccountsFromUnknown(obj.novelSnapshot, configuredCreatorEmail, depth + 1),
+    );
+  }
+
+  return results;
+}
+
+export function recoverAccountsFromDomainRecords(
+  records: unknown[],
+  configuredCreatorEmail?: string | null,
+): UserAccount[] {
+  const collected: UserAccount[] = [];
+  for (const item of records) {
+    if (!item) continue;
+    collected.push(...extractAccountsFromUnknown(item, configuredCreatorEmail));
+  }
+  return collected;
+}
+
 export function saveUsersDirectoryToStorage(list: UserAccount[]): void {
   if (typeof window === 'undefined') return;
   try {
@@ -382,15 +674,7 @@ export function migrateAndLoadUsersDirectory(
       if (!raw) return;
       try {
         const parsed = JSON.parse(raw) as unknown;
-        if (Array.isArray(parsed)) {
-          for (const entry of parsed) {
-            const norm = normalizeUserAccountRecord(entry, configuredCreatorEmail);
-            if (norm) recovered.push(norm);
-          }
-        } else {
-          const norm = normalizeUserAccountRecord(parsed, configuredCreatorEmail);
-          if (norm) recovered.push(norm);
-        }
+        recovered.push(...extractAccountsFromUnknown(parsed, configuredCreatorEmail));
       } catch {
         // Ignore non-JSON or malformed keys
       }
@@ -403,52 +687,109 @@ export function migrateAndLoadUsersDirectory(
       for (const key of LEGACY_SINGLE_USER_KEYS) {
         tryParseAndCollect(window.localStorage.getItem(key));
       }
+      tryParseAndCollect(window.localStorage.getItem(NOVELS_CACHE_STORAGE_KEY));
+      tryParseAndCollect(window.localStorage.getItem(SCHEDULES_CACHE_STORAGE_KEY));
+      tryParseAndCollect(window.localStorage.getItem(OPEN_READER_STORAGE_KEY));
 
-      // Scan all localStorage keys for any older user/account objects or per-email writing drafts
+      // Recover suspended non-creator emails so they remain known in directory
+      const rawSuspended = window.localStorage.getItem(SUSPENDED_EMAILS_STORAGE_KEY);
+      if (rawSuspended) {
+        try {
+          const suspMap = JSON.parse(rawSuspended) as Record<string, unknown>;
+          if (suspMap && typeof suspMap === 'object') {
+            for (const suspEmail of Object.keys(suspMap)) {
+              const stub = buildRecoveredStub(
+                { email: suspEmail, suspended: true },
+                configuredCreatorEmail,
+              );
+              if (stub) recovered.push(stub);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // Scan ALL localStorage keys for any per-email keys or JSON containing user/author emails
       for (let i = 0; i < window.localStorage.length; i++) {
         const key = window.localStorage.key(i);
         if (!key) continue;
-        const lowerKey = key.toLowerCase();
 
         if (key.startsWith(WRITING_DRAFT_PREFIX)) {
           const suffixEmail = normalizeEmail(key.slice(WRITING_DRAFT_PREFIX.length));
-          if (suffixEmail && suffixEmail.includes('@') && suffixEmail !== 'guest') {
-            let authorName = '';
-            try {
-              const draftParsed = JSON.parse(window.localStorage.getItem(key) || '{}') as {
-                project?: { authorName?: string };
-                authorName?: string;
-              };
-              authorName =
-                draftParsed?.project?.authorName?.trim() ||
-                draftParsed?.authorName?.trim() ||
-                '';
-            } catch {
-              // ignore
-            }
-            const stub = normalizeUserAccountRecord(
-              {
-                id: `usr_${emailToDocId(suffixEmail)}`,
-                email: suffixEmail,
-                name: authorName || suffixEmail.split('@')[0],
-                gmailVerified: true,
-                acceptedLaws: true,
-                acceptedCopyrightDeclaration: true,
-              },
-              configuredCreatorEmail,
-            );
+          let authorName = '';
+          try {
+            const draftParsed = JSON.parse(window.localStorage.getItem(key) || '{}') as {
+              project?: { authorName?: string };
+              authorName?: string;
+            };
+            authorName =
+              draftParsed?.project?.authorName?.trim() ||
+              draftParsed?.authorName?.trim() ||
+              '';
+          } catch {
+            // ignore
+          }
+          const stub = buildRecoveredStub(
+            { email: suffixEmail, name: authorName || undefined },
+            configuredCreatorEmail,
+          );
+          if (stub) recovered.push(stub);
+          continue;
+        }
+
+        if (key.startsWith(WRITE_UI_PREFIX)) {
+          const suffixEmail = normalizeEmail(key.slice(WRITE_UI_PREFIX.length));
+          const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
+          if (stub) recovered.push(stub);
+          continue;
+        }
+
+        if (key.startsWith(FOLLOWING_PREFIX)) {
+          const suffixEmail = normalizeEmail(key.slice(FOLLOWING_PREFIX.length));
+          if (suffixEmail.includes('@')) {
+            const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
             if (stub) recovered.push(stub);
           }
           continue;
         }
 
+        const rawVal = window.localStorage.getItem(key);
+        if (!rawVal) continue;
+        const lowerKey = key.toLowerCase();
         if (
           lowerKey.includes('user') ||
           lowerKey.includes('account') ||
           lowerKey.includes('usuario') ||
-          lowerKey.includes('cuenta')
+          lowerKey.includes('cuenta') ||
+          lowerKey.includes('noctabooks')
         ) {
-          tryParseAndCollect(window.localStorage.getItem(key));
+          if (rawVal.trim().startsWith('{') || rawVal.trim().startsWith('[')) {
+            tryParseAndCollect(rawVal);
+          } else if (rawVal.includes('@') && !rawVal.includes(' ')) {
+            const stub = buildRecoveredStub({ email: rawVal }, configuredCreatorEmail);
+            if (stub) recovered.push(stub);
+          }
+        }
+      }
+
+      // Scan sessionStorage OTP keys for any emails that started verification/recovery
+      if (window.sessionStorage) {
+        for (let i = 0; i < window.sessionStorage.length; i++) {
+          const sKey = window.sessionStorage.key(i);
+          if (!sKey) continue;
+          if (
+            sKey.startsWith('noctabooks_otp_register_') ||
+            sKey.startsWith('noctabooks_otp_recover_')
+          ) {
+            const suffixEmail = normalizeEmail(
+              sKey
+                .replace(/^noctabooks_otp_register_/, '')
+                .replace(/^noctabooks_otp_recover_/, ''),
+            );
+            const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
+            if (stub) recovered.push(stub);
+          }
         }
       }
     } catch {
@@ -463,6 +804,45 @@ export function migrateAndLoadUsersDirectory(
   );
   saveUsersDirectoryToStorage(merged);
   return merged;
+}
+
+export async function scanIndexedDbForAccounts(
+  configuredCreatorEmail?: string | null,
+): Promise<UserAccount[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('NoctabooksOfflineDB', 1);
+      req.onupgradeneeded = () => {
+        const database = req.result;
+        if (!database.objectStoreNames.contains('kv_store')) {
+          database.createObjectStore('kv_store');
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+
+    const values = await new Promise<unknown[]>((resolve, reject) => {
+      const tx = db.transaction('kv_store', 'readonly');
+      const store = tx.objectStore('kv_store');
+      if (typeof store.getAll === 'function') {
+        const getAllReq = store.getAll();
+        getAllReq.onsuccess = () => resolve(Array.isArray(getAllReq.result) ? getAllReq.result : []);
+        getAllReq.onerror = () => reject(getAllReq.error);
+      } else {
+        resolve([]);
+      }
+    });
+
+    const recovered: UserAccount[] = [];
+    for (const val of values) {
+      recovered.push(...extractAccountsFromUnknown(val, configuredCreatorEmail));
+    }
+    return recovered;
+  } catch {
+    return [];
+  }
 }
 
 export function readAndMigrateSessionEmail(): string | null {
