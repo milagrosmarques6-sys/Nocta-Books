@@ -152,6 +152,13 @@ import {
   loadSavedTreeState,
   saveTreeStateToStorage,
 } from './utils/treeStorage';
+import {
+  formatScheduledDateTimeEs,
+  isScheduledReleaseDue,
+  mergeScheduleLists,
+  readCachedSchedulesFromStorage,
+  saveSchedulesCacheToStorage,
+} from './utils/scheduledPublishing';
 
 const DEFAULT_CREATOR_EMAIL = 'noctabooks160@gmail.com';
 const PRIMARY_CREATOR_EMAILS = new Set([
@@ -674,10 +681,27 @@ export default function App() {
     const saved = readSavedWritingDraft(initialSessionEmailRef.current);
     return saved?.project ?? INITIAL_WRITING_PROJECT;
   });
+  const writingProjectRef = React.useRef<WritingProject>(writingProject);
+  useEffect(() => {
+    writingProjectRef.current = writingProject;
+  }, [writingProject]);
   const localWritingDraftTsRef = React.useRef<number>(
     readSavedWritingDraft(initialSessionEmailRef.current)?.updatedAtMs ?? 0,
   );
-  const [schedule, setSchedule] = useState<ScheduledRelease[]>(INITIAL_SCHEDULE);
+  const [schedule, setSchedule] = useState<ScheduledRelease[]>(() =>
+    mergeScheduleLists(INITIAL_SCHEDULE, readCachedSchedulesFromStorage()),
+  );
+  const scheduleRef = React.useRef<ScheduledRelease[]>(schedule);
+  useEffect(() => {
+    scheduleRef.current = schedule;
+    saveSchedulesCacheToStorage(schedule);
+  }, [schedule]);
+  const userRef = React.useRef<UserAccount>(user);
+  const isAuthenticatedRef = React.useRef<boolean>(isAuthenticated);
+  useEffect(() => {
+    userRef.current = user;
+    isAuthenticatedRef.current = isAuthenticated;
+  }, [user, isAuthenticated]);
   const [liveRooms, setLiveRooms] = useState<LiveRoom[]>(INITIAL_LIVE_ROOMS);
   const [userNotificationsMap, setUserNotificationsMap] = useState<Record<string, AppNotification[]>>({});
   const [creatorNotifications, setCreatorNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
@@ -1123,7 +1147,14 @@ export default function App() {
     const unsubSchedules = subscribeToCollection<ScheduledRelease>(
       COLLECTIONS.SCHEDULES,
       (items) => {
-        setSchedule(items);
+        setSchedule((prev) => {
+          const merged = mergeScheduleLists(
+            items,
+            mergeScheduleLists(prev, readCachedSchedulesFromStorage()),
+          );
+          saveSchedulesCacheToStorage(merged);
+          return merged;
+        });
       },
       onPermErr,
     );
@@ -2810,6 +2841,245 @@ export default function App() {
     }
   };
 
+  const upsertPublishedChapterToCatalog = useCallback(
+    (params: {
+      novelTitle: string;
+      chapterTitle: string;
+      content: string;
+      category: Exclude<NovelCategory, 'Todas'>;
+      novelId?: string;
+      sourceChapterId?: string;
+      authorId: string;
+      authorName: string;
+      authorEmail?: string;
+      authorIsFounder?: boolean;
+      coAuthorName?: string;
+      coAuthorEmail?: string;
+      soundtrack?: string;
+      sceneDivider?: SceneDividerStyle;
+      tropes?: string[];
+      triggerWarnings?: string[];
+      coverUrl?: string;
+      synopsis?: string;
+      fallbackCharacters?: CharacterProfile[];
+      fallbackRelations?: CharacterRelation[];
+      fallbackGlossary?: WritingProject['glossary'];
+      fallbackProjectId?: string;
+    }) => {
+      const cleanNovelTitle = params.novelTitle.trim() || 'Obra sin título';
+      const cleanChapterTitle = params.chapterTitle.trim() || 'Capítulo 1';
+      const normalizedContent = params.content.replace(
+        /[ \t]*===\s*PAGINA\s*===[ \t]*/gi,
+        '\n\n===PAGINA===\n\n',
+      );
+      const paragraphs = normalizedContent
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const wordCount = countProseWords(params.content);
+      const firstProseParagraph = paragraphs.find(
+        (p) => !isManualPageBreakLine(p) && p !== '***' && p !== '---' && p !== '* * *',
+      );
+      const cleanSynopsis = (params.synopsis ?? '').trim().slice(0, 8000);
+      const todayDate = new Date().toISOString().slice(0, 10);
+
+      setNovels((prev) => {
+        const existing =
+          (params.novelId ? prev.find((n) => n.id === params.novelId) : undefined) ??
+          prev.find(
+            (n) =>
+              n.title.trim().toLowerCase() === cleanNovelTitle.toLowerCase() &&
+              (n.authorId === params.authorId ||
+                n.authorName.toLowerCase() === params.authorName.toLowerCase() ||
+                (Boolean(params.authorEmail) &&
+                  Boolean(n.authorEmail) &&
+                  n.authorEmail!.trim().toLowerCase() === params.authorEmail!.trim().toLowerCase())),
+          ) ??
+          prev.find((n) => n.title.trim().toLowerCase() === cleanNovelTitle.toLowerCase());
+
+        let nextNovels: Novel[];
+        if (existing) {
+          const matchedChapterIdx = existing.chapters.findIndex(
+            (ch) =>
+              (params.sourceChapterId && ch.id === params.sourceChapterId) ||
+              ch.title.trim().toLowerCase() === cleanChapterTitle.toLowerCase(),
+          );
+          const chapterIdToKeep =
+            matchedChapterIdx >= 0
+              ? existing.chapters[matchedChapterIdx].id
+              : params.sourceChapterId || `ch_${Date.now()}`;
+          const nextChapters =
+            matchedChapterIdx >= 0
+              ? existing.chapters.map((ch, idx) =>
+                  idx === matchedChapterIdx
+                    ? {
+                        ...ch,
+                        title: cleanChapterTitle,
+                        paragraphs: paragraphs.length > 0 ? paragraphs : [params.content],
+                        wordCount,
+                        soundtrack: params.soundtrack ?? ch.soundtrack,
+                        sceneDivider: params.sceneDivider ?? ch.sceneDivider,
+                      }
+                    : ch,
+                )
+              : [
+                  ...existing.chapters,
+                  {
+                    id: chapterIdToKeep,
+                    number: existing.chapters.length + 1,
+                    title: cleanChapterTitle,
+                    paragraphs: paragraphs.length > 0 ? paragraphs : [params.content],
+                    publishedAt: todayDate,
+                    wordCount,
+                    reads: 0,
+                    viewedByUserIds: [],
+                    likesCount: 0,
+                    likedByUserIds: [],
+                    highlightsCount: 0,
+                    quotesSharedCount: 0,
+                    soundtrack: params.soundtrack,
+                    sceneDivider: params.sceneDivider,
+                    comments: [],
+                  },
+                ];
+
+          const existingSavedTree = loadSavedTreeState(existing.id);
+          const resolvedChars = existingSavedTree
+            ? existingSavedTree.characters
+            : Array.isArray(params.fallbackCharacters)
+              ? params.fallbackCharacters
+              : existing.characters;
+          const resolvedRels = existingSavedTree
+            ? existingSavedTree.relations
+            : Array.isArray(params.fallbackRelations)
+              ? params.fallbackRelations
+              : existing.relations;
+
+          const updatedNovel: Novel = {
+            ...existing,
+            authorEmail: existing.authorEmail || params.authorEmail,
+            category: params.category || existing.category,
+            isAdult:
+              (params.category || existing.category) === '+18' ||
+              (params.category || existing.category) === 'Dark Romance',
+            tropes:
+              params.tropes && params.tropes.length > 0 ? params.tropes : existing.tropes,
+            triggerWarnings:
+              params.triggerWarnings && params.triggerWarnings.length > 0
+                ? params.triggerWarnings
+                : existing.triggerWarnings,
+            sceneDivider: params.sceneDivider ?? existing.sceneDivider,
+            coAuthorName: params.coAuthorName ?? existing.coAuthorName,
+            coAuthorEmail: params.coAuthorEmail ?? existing.coAuthorEmail,
+            synopsis: cleanSynopsis || existing.synopsis,
+            coverUrl: params.coverUrl || existing.coverUrl,
+            characters: resolvedChars,
+            relations: resolvedRels,
+            chapters: nextChapters,
+          };
+          markNovelDeletedLocally(updatedNovel.id, false);
+          markChapterDeletedLocally(updatedNovel.id, chapterIdToKeep, false);
+          touchLocalNovelTimestamp(updatedNovel.id);
+          saveTreeStateToStorage(updatedNovel.id, {
+            characters: updatedNovel.characters,
+            relations: updatedNovel.relations,
+          });
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            updatedNovel.id,
+            updatedNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          nextNovels = prev.map((n) => (n.id === existing.id ? updatedNovel : n));
+        } else {
+          const createdNovelId = params.novelId || `novel_${Date.now()}`;
+          const createdChapterId = params.sourceChapterId || `ch_${Date.now()}`;
+          const draftSavedTree = params.fallbackProjectId
+            ? loadSavedTreeState(params.fallbackProjectId)
+            : null;
+          const initialChars = (
+            draftSavedTree ? draftSavedTree.characters : (params.fallbackCharacters ?? [])
+          ).map((c) => ({
+            ...c,
+            novelId: createdNovelId,
+          }));
+          const initialRels = draftSavedTree
+            ? draftSavedTree.relations
+            : (params.fallbackRelations ?? []);
+
+          const createdNovel: Novel = {
+            id: createdNovelId,
+            title: cleanNovelTitle,
+            authorId: params.authorId,
+            authorName: params.authorName,
+            authorEmail: params.authorEmail,
+            authorIsFounder: Boolean(params.authorIsFounder),
+            coAuthorName: params.coAuthorName,
+            coAuthorEmail: params.coAuthorEmail,
+            category: params.category,
+            isAdult: params.category === '+18' || params.category === 'Dark Romance',
+            tropes: params.tropes,
+            triggerWarnings: params.triggerWarnings,
+            sceneDivider: params.sceneDivider ?? 'luna',
+            synopsis:
+              cleanSynopsis ||
+              firstProseParagraph?.slice(0, 220) ||
+              'Nueva obra estrenada en Noctabooks.',
+            coverUrl:
+              params.coverUrl || getUnsplashBookCoverUrl(cleanNovelTitle, params.category),
+            rating: 5.0,
+            readsCount: 0,
+            publishedAt: todayDate,
+            chapters: [
+              {
+                id: createdChapterId,
+                number: 1,
+                title: cleanChapterTitle,
+                paragraphs: paragraphs.length > 0 ? paragraphs : [params.content],
+                publishedAt: todayDate,
+                wordCount,
+                reads: 0,
+                viewedByUserIds: [],
+                likesCount: 0,
+                likedByUserIds: [],
+                highlightsCount: 0,
+                quotesSharedCount: 0,
+                soundtrack: params.soundtrack,
+                sceneDivider: params.sceneDivider,
+                comments: [],
+              },
+            ],
+            characters: initialChars,
+            relations: initialRels,
+            glossary: (params.fallbackGlossary ?? []).map((g) => ({
+              id: g.id,
+              term: g.term,
+              category: g.category,
+              definition: g.description,
+            })),
+          };
+          markNovelDeletedLocally(createdNovel.id, false);
+          markChapterDeletedLocally(createdNovel.id, createdChapterId, false);
+          touchLocalNovelTimestamp(createdNovel.id);
+          saveTreeStateToStorage(createdNovel.id, {
+            characters: createdNovel.characters,
+            relations: createdNovel.relations,
+            ignoredNames: draftSavedTree?.ignoredNames,
+          });
+          saveDocToFirestore(
+            COLLECTIONS.NOVELS,
+            createdNovel.id,
+            createdNovel as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          nextNovels = [createdNovel, ...prev];
+        }
+
+        saveNovelsCacheToStorage(nextNovels);
+        return nextNovels;
+      });
+    },
+    [],
+  );
+
   const handlePublishChapter = (
     novelTitle: string,
     chapterTitle: string,
@@ -2827,207 +3097,60 @@ export default function App() {
       synopsis?: string;
     },
   ) => {
-    const cleanNovelTitle = novelTitle.trim() || 'Obra sin título';
-    const cleanChapterTitle = chapterTitle.trim() || 'Capítulo 1';
-    const normalizedContent = content.replace(
-      /[ \t]*===\s*PAGINA\s*===[ \t]*/gi,
-      '\n\n===PAGINA===\n\n',
-    );
-    const paragraphs = normalizedContent
-      .split(/\n{2,}/)
-      .map((p) => p.trim())
-      .filter(Boolean);
-    const wordCount = countProseWords(content);
-    const firstProseParagraph = paragraphs.find(
-      (p) => !isManualPageBreakLine(p) && p !== '***' && p !== '---' && p !== '* * *',
-    );
-    const cleanSynopsis = (extras?.synopsis ?? writingProject.synopsis ?? '')
-      .trim()
-      .slice(0, 8000);
-    const todayDate = new Date().toISOString().slice(0, 10);
+    upsertPublishedChapterToCatalog({
+      novelTitle,
+      chapterTitle,
+      content,
+      category,
+      sourceChapterId: extras?.sourceChapterId,
+      authorId: user.id,
+      authorName: user.name,
+      authorEmail: user.email,
+      authorIsFounder: user.isFounder,
+      coAuthorName: extras?.coAuthorName,
+      coAuthorEmail: extras?.coAuthorEmail,
+      soundtrack: extras?.soundtrack,
+      sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider,
+      tropes: extras?.tropes ?? writingProject.tropes,
+      triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
+      coverUrl: extras?.coverUrl || writingProject.coverUrl,
+      synopsis: extras?.synopsis ?? writingProject.synopsis,
+      fallbackCharacters: writingProject.characters,
+      fallbackRelations: writingProject.relations,
+      fallbackGlossary: writingProject.glossary,
+      fallbackProjectId: writingProject.id,
+    });
 
-    setNovels((prev) => {
-      const existing = prev.find(
-        (n) =>
-          n.title.trim().toLowerCase() === cleanNovelTitle.toLowerCase() &&
-          (n.authorId === user.id || n.authorName.toLowerCase() === user.name.toLowerCase()),
-      ) ?? prev.find((n) => n.title.trim().toLowerCase() === cleanNovelTitle.toLowerCase());
-
-      let nextNovels: Novel[];
-      if (existing) {
-        const matchedChapterIdx = existing.chapters.findIndex(
-          (ch) =>
-            (extras?.sourceChapterId && ch.id === extras.sourceChapterId) ||
-            ch.title.trim().toLowerCase() === cleanChapterTitle.toLowerCase(),
-        );
-        const chapterIdToKeep =
-          matchedChapterIdx >= 0
-            ? existing.chapters[matchedChapterIdx].id
-            : extras?.sourceChapterId || `ch_${Date.now()}`;
-        const nextChapters =
-          matchedChapterIdx >= 0
-            ? existing.chapters.map((ch, idx) =>
-                idx === matchedChapterIdx
-                  ? {
-                      ...ch,
-                      title: cleanChapterTitle,
-                      paragraphs: paragraphs.length > 0 ? paragraphs : [content],
-                      wordCount,
-                      soundtrack: extras?.soundtrack ?? ch.soundtrack,
-                      sceneDivider: extras?.sceneDivider ?? ch.sceneDivider,
-                    }
-                  : ch,
-              )
-            : [
-                ...existing.chapters,
-                {
-                  id: chapterIdToKeep,
-                  number: existing.chapters.length + 1,
-                  title: cleanChapterTitle,
-                  paragraphs: paragraphs.length > 0 ? paragraphs : [content],
-                  publishedAt: todayDate,
-                  wordCount,
-                  reads: 0,
-                  viewedByUserIds: [],
-                  likesCount: 0,
-                  likedByUserIds: [],
-                  highlightsCount: 0,
-                  quotesSharedCount: 0,
-                  soundtrack: extras?.soundtrack,
-                  sceneDivider: extras?.sceneDivider,
-                  comments: [],
-                },
-              ];
-
-        const existingSavedTree = loadSavedTreeState(existing.id);
-        const resolvedChars = existingSavedTree
-          ? existingSavedTree.characters
-          : Array.isArray(writingProject.characters)
-            ? writingProject.characters
-            : existing.characters;
-        const resolvedRels = existingSavedTree
-          ? existingSavedTree.relations
-          : Array.isArray(writingProject.relations)
-            ? writingProject.relations
-            : existing.relations;
-
-        const updatedNovel: Novel = {
-          ...existing,
-          authorEmail: existing.authorEmail || user.email,
-          category,
-          isAdult: category === '+18' || category === 'Dark Romance',
-          tropes: extras?.tropes && extras.tropes.length > 0 ? extras.tropes : existing.tropes,
-          triggerWarnings:
-            extras?.triggerWarnings && extras.triggerWarnings.length > 0
-              ? extras.triggerWarnings
-              : existing.triggerWarnings,
-          sceneDivider: extras?.sceneDivider ?? existing.sceneDivider,
-          coAuthorName: extras?.coAuthorName ?? existing.coAuthorName,
-          coAuthorEmail: extras?.coAuthorEmail ?? existing.coAuthorEmail,
-          synopsis: cleanSynopsis || existing.synopsis,
-          coverUrl: extras?.coverUrl || writingProject.coverUrl || existing.coverUrl,
-          characters: resolvedChars,
-          relations: resolvedRels,
-          chapters: nextChapters,
+    // If this chapter had a pending scheduled release, mark it as Publicado cleanly
+    const cleanTargetTitle = novelTitle.trim().toLowerCase();
+    const cleanChapterTitleLower = chapterTitle.trim().toLowerCase();
+    setSchedule((prev) => {
+      let changed = false;
+      const next = prev.map((rel) => {
+        if (String(rel.status || '').trim().toLowerCase() === 'publicado') return rel;
+        const matchesChap =
+          (extras?.sourceChapterId && rel.chapterId === extras.sourceChapterId) ||
+          (rel.novelTitle.trim().toLowerCase() === cleanTargetTitle &&
+            rel.chapterTitle.trim().toLowerCase() === cleanChapterTitleLower);
+        if (!matchesChap) return rel;
+        changed = true;
+        const updatedRel: ScheduledRelease = {
+          ...rel,
+          status: 'Publicado',
+          publishedAtIso: new Date().toISOString(),
         };
-        markNovelDeletedLocally(updatedNovel.id, false);
-        markChapterDeletedLocally(updatedNovel.id, chapterIdToKeep, false);
-        touchLocalNovelTimestamp(updatedNovel.id);
-        saveTreeStateToStorage(updatedNovel.id, {
-          characters: updatedNovel.characters,
-          relations: updatedNovel.relations,
-        });
         saveDocToFirestore(
-          COLLECTIONS.NOVELS,
-          updatedNovel.id,
-          updatedNovel as unknown as Record<string, unknown>,
+          COLLECTIONS.SCHEDULES,
+          updatedRel.id,
+          updatedRel as unknown as Record<string, unknown>,
         ).catch(() => {});
-        nextNovels = prev.map((n) => (n.id === existing.id ? updatedNovel : n));
-      } else {
-        const createdNovelId = `novel_${Date.now()}`;
-        const createdChapterId = extras?.sourceChapterId || `ch_${Date.now()}`;
-        const draftSavedTree = loadSavedTreeState(writingProject.id);
-        const initialChars = (
-          draftSavedTree ? draftSavedTree.characters : (writingProject.characters ?? [])
-        ).map((c) => ({
-          ...c,
-          novelId: createdNovelId,
-        }));
-        const initialRels = draftSavedTree
-          ? draftSavedTree.relations
-          : (writingProject.relations ?? []);
-
-        const createdNovel: Novel = {
-          id: createdNovelId,
-          title: cleanNovelTitle,
-          authorId: user.id,
-          authorName: user.name,
-          authorEmail: user.email,
-          authorIsFounder: user.isFounder,
-          coAuthorName: extras?.coAuthorName,
-          coAuthorEmail: extras?.coAuthorEmail,
-          category,
-          isAdult: category === '+18' || category === 'Dark Romance',
-          tropes: extras?.tropes ?? writingProject.tropes,
-          triggerWarnings: extras?.triggerWarnings ?? writingProject.triggerWarnings,
-          sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider ?? 'luna',
-          synopsis:
-            cleanSynopsis ||
-            firstProseParagraph?.slice(0, 220) ||
-            'Nueva obra estrenada en Noctabooks.',
-          coverUrl:
-            extras?.coverUrl ||
-            writingProject.coverUrl ||
-            getUnsplashBookCoverUrl(cleanNovelTitle, category),
-          rating: 5.0,
-          readsCount: 0,
-          publishedAt: todayDate,
-          chapters: [
-            {
-              id: createdChapterId,
-              number: 1,
-              title: cleanChapterTitle,
-              paragraphs: paragraphs.length > 0 ? paragraphs : [content],
-              publishedAt: todayDate,
-              wordCount,
-              reads: 0,
-              viewedByUserIds: [],
-              likesCount: 0,
-              likedByUserIds: [],
-              highlightsCount: 0,
-              quotesSharedCount: 0,
-              soundtrack: extras?.soundtrack,
-              sceneDivider: extras?.sceneDivider ?? writingProject.sceneDivider,
-              comments: [],
-            },
-          ],
-          characters: initialChars,
-          relations: initialRels,
-          glossary: writingProject.glossary.map((g) => ({
-            id: g.id,
-            term: g.term,
-            category: g.category,
-            definition: g.description,
-          })),
-        };
-        markNovelDeletedLocally(createdNovel.id, false);
-        markChapterDeletedLocally(createdNovel.id, createdChapterId, false);
-        touchLocalNovelTimestamp(createdNovel.id);
-        saveTreeStateToStorage(createdNovel.id, {
-          characters: createdNovel.characters,
-          relations: createdNovel.relations,
-          ignoredNames: draftSavedTree?.ignoredNames,
-        });
-        saveDocToFirestore(
-          COLLECTIONS.NOVELS,
-          createdNovel.id,
-          createdNovel as unknown as Record<string, unknown>,
-        ).catch(() => {});
-        nextNovels = [createdNovel, ...prev];
+        return updatedRel;
+      });
+      if (changed) {
+        saveSchedulesCacheToStorage(next);
+        return next;
       }
-
-      saveNovelsCacheToStorage(nextNovels);
-      return nextNovels;
+      return prev;
     });
 
     pushNotification({
@@ -3076,6 +3199,260 @@ export default function App() {
       { senderName: user.name, replyToEmail: user.email },
     );
   };
+
+  const processingScheduleIdsRef = React.useRef<Set<string>>(new Set());
+
+  const executeScheduledRelease = useCallback(
+    (target: ScheduledRelease, options?: { isAutomatic?: boolean }) => {
+      if (!target || !target.id) return;
+      if (processingScheduleIdsRef.current.has(target.id)) return;
+
+      const latestItem =
+        scheduleRef.current.find((item) => item.id === target.id) ?? target;
+      if (String(latestItem.status || '').trim().toLowerCase() === 'publicado') {
+        return;
+      }
+
+      processingScheduleIdsRef.current.add(target.id);
+
+      const currentUser = userRef.current;
+      const currentProject = writingProjectRef.current;
+      const cleanNovelTitle = (latestItem.novelTitle || '').trim().toLowerCase();
+      const cleanChapterTitle = (latestItem.chapterTitle || '').trim().toLowerCase();
+
+      const matchedNovel =
+        (latestItem.novelId
+          ? novelsRef.current.find((n) => n.id === latestItem.novelId)
+          : undefined) ??
+        novelsRef.current.find(
+          (n) =>
+            n.title.trim().toLowerCase() === cleanNovelTitle &&
+            (!latestItem.authorEmail ||
+              !n.authorEmail ||
+              n.authorEmail.trim().toLowerCase() ===
+                latestItem.authorEmail.trim().toLowerCase()),
+        ) ??
+        novelsRef.current.find(
+          (n) => n.title.trim().toLowerCase() === cleanNovelTitle,
+        );
+
+      const projectMatchesRelease =
+        currentProject.title.trim().toLowerCase() === cleanNovelTitle ||
+        Boolean(
+          latestItem.chapterId &&
+            currentProject.chapters.some((c) => c.id === latestItem.chapterId),
+        );
+
+      const matchedDraftChapter = projectMatchesRelease
+        ? currentProject.chapters.find(
+            (c) =>
+              (latestItem.chapterId && c.id === latestItem.chapterId) ||
+              c.title.trim().toLowerCase() === cleanChapterTitle,
+          )
+        : undefined;
+
+      const matchedPublishedChapter = matchedNovel?.chapters.find(
+        (c) =>
+          (latestItem.chapterId && c.id === latestItem.chapterId) ||
+          c.title.trim().toLowerCase() === cleanChapterTitle,
+      );
+
+      const resolvedContent =
+        latestItem.chapterContent ??
+        matchedDraftChapter?.content ??
+        (matchedPublishedChapter?.paragraphs?.join('\n\n') || '');
+
+      const resolvedCategory: Exclude<NovelCategory, 'Todas'> =
+        latestItem.category ??
+        matchedNovel?.category ??
+        (projectMatchesRelease ? currentProject.category : 'Dark Romance');
+
+      if (resolvedContent.trim().length > 0 || Boolean(matchedNovel)) {
+        upsertPublishedChapterToCatalog({
+          novelTitle: latestItem.novelTitle || matchedNovel?.title || currentProject.title,
+          chapterTitle: latestItem.chapterTitle,
+          content: resolvedContent,
+          category: resolvedCategory,
+          novelId: latestItem.novelId || matchedNovel?.id,
+          sourceChapterId: latestItem.chapterId || matchedDraftChapter?.id,
+          authorId:
+            latestItem.authorId || matchedNovel?.authorId || currentUser.id,
+          authorName:
+            latestItem.authorName || matchedNovel?.authorName || currentUser.name,
+          authorEmail:
+            latestItem.authorEmail || matchedNovel?.authorEmail || currentUser.email,
+          coAuthorName: latestItem.coAuthorName ?? matchedNovel?.coAuthorName,
+          coAuthorEmail: latestItem.coAuthorEmail ?? matchedNovel?.coAuthorEmail,
+          soundtrack: latestItem.soundtrack ?? matchedDraftChapter?.soundtrack,
+          sceneDivider:
+            latestItem.sceneDivider ??
+            matchedNovel?.sceneDivider ??
+            currentProject.sceneDivider,
+          tropes: latestItem.tropes ?? matchedNovel?.tropes ?? currentProject.tropes,
+          triggerWarnings:
+            latestItem.triggerWarnings ??
+            matchedNovel?.triggerWarnings ??
+            currentProject.triggerWarnings,
+          coverUrl:
+            latestItem.coverUrl ||
+            matchedNovel?.coverUrl ||
+            (projectMatchesRelease ? currentProject.coverUrl : undefined),
+          synopsis:
+            latestItem.synopsis ||
+            matchedNovel?.synopsis ||
+            (projectMatchesRelease ? currentProject.synopsis : undefined),
+          fallbackCharacters: projectMatchesRelease
+            ? currentProject.characters
+            : undefined,
+          fallbackRelations: projectMatchesRelease
+            ? currentProject.relations
+            : undefined,
+          fallbackGlossary: projectMatchesRelease
+            ? currentProject.glossary
+            : undefined,
+          fallbackProjectId: projectMatchesRelease ? currentProject.id : undefined,
+        });
+      }
+
+      // Mark draft chapter as published in the author's active writing project if it belongs to them
+      const isUsersOwnDraft =
+        isAuthenticatedRef.current &&
+        projectMatchesRelease &&
+        Boolean(matchedDraftChapter) &&
+        (!latestItem.authorEmail ||
+          !currentUser.email ||
+          latestItem.authorEmail.trim().toLowerCase() ===
+            currentUser.email.trim().toLowerCase() ||
+          isCreatorEmailMatch(currentUser.email, creatorEmail));
+
+      if (isUsersOwnDraft && matchedDraftChapter) {
+        const updatedDraft: WritingProject = {
+          ...currentProject,
+          chapters: currentProject.chapters.map((c) =>
+            c.id === matchedDraftChapter.id
+              ? {
+                  ...c,
+                  isPublished: true,
+                  updatedAt: new Date().toLocaleString('es-ES'),
+                }
+              : c,
+          ),
+        };
+        handleUpdateWritingProject(updatedDraft);
+      }
+
+      const publishedAtIso = new Date().toISOString();
+      const updatedRelease: ScheduledRelease = {
+        ...latestItem,
+        status: 'Publicado',
+        publishedAtIso,
+      };
+
+      setSchedule((prev) => {
+        const exists = prev.some((s) => s.id === updatedRelease.id);
+        const next = exists
+          ? prev.map((s) => (s.id === updatedRelease.id ? updatedRelease : s))
+          : [updatedRelease, ...prev];
+        saveSchedulesCacheToStorage(next);
+        return next;
+      });
+
+      saveDocToFirestore(
+        COLLECTIONS.SCHEDULES,
+        updatedRelease.id,
+        updatedRelease as unknown as Record<string, unknown>,
+      ).catch(() => {});
+
+      const releaseBannerTitle = `¡Se acaba de estrenar el capítulo programado: ${latestItem.chapterTitle}!`;
+      const releaseBannerDetail = `"${latestItem.chapterTitle}" de "${latestItem.novelTitle}" ya está publicado en Inicio y en el Cronograma.`;
+
+      triggerInAppVisualAlert({
+        title: releaseBannerTitle,
+        detail: releaseBannerDetail,
+        type: 'chapter',
+        playSound: true,
+      });
+
+      if (isAuthenticatedRef.current && currentUser.email) {
+        enqueueNotificationForEmail(currentUser.email, {
+          type: 'chapter',
+          title: releaseBannerTitle,
+          detail: releaseBannerDetail,
+        });
+      }
+
+      const actorIsAuthorOrCreator =
+        isAuthenticatedRef.current &&
+        (isCreatorEmailMatch(currentUser.email, creatorEmail) ||
+          (Boolean(latestItem.authorEmail) &&
+            Boolean(currentUser.email) &&
+            latestItem.authorEmail!.trim().toLowerCase() ===
+              currentUser.email.trim().toLowerCase()) ||
+          !options?.isAutomatic);
+
+      if (actorIsAuthorOrCreator && isAuthenticatedRef.current) {
+        if (isCreatorEmailMatch(currentUser.email, creatorEmail)) {
+          dispatchWebPushAlert({
+            title: releaseBannerTitle,
+            body: releaseBannerDetail,
+            targetAudience: 'all',
+            actorEmail: currentUser.email,
+            type: 'chapter',
+          });
+        }
+        pushCreatorAlert(
+          {
+            type: 'chapter',
+            title: releaseBannerTitle,
+            detail: `${latestItem.authorName || currentUser.name} estrenó "${latestItem.chapterTitle}" en "${latestItem.novelTitle}" (${resolvedCategory}).`,
+          },
+          {
+            senderName: latestItem.authorName || currentUser.name,
+            replyToEmail: latestItem.authorEmail || currentUser.email,
+          },
+        );
+      }
+    },
+    [
+      creatorEmail,
+      enqueueNotificationForEmail,
+      handleUpdateWritingProject,
+      upsertPublishedChapterToCatalog,
+    ],
+  );
+
+  const checkDueScheduledReleases = useCallback(() => {
+    const nowMs = Date.now();
+    const list = scheduleRef.current;
+    if (!Array.isArray(list) || list.length === 0) return;
+    for (const item of list) {
+      if (isScheduledReleaseDue(item, nowMs)) {
+        executeScheduledRelease(item, { isAutomatic: true });
+      }
+    }
+  }, [executeScheduledRelease]);
+
+  // Verificación automática al cargar la app y ante cambios en el cronograma
+  useEffect(() => {
+    checkDueScheduledReleases();
+  }, [checkDueScheduledReleases, schedule]);
+
+  // Verificación automática periódica cada 15 segundos para publicar estrenos al instante
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      checkDueScheduledReleases();
+    }, 15000);
+    return () => window.clearInterval(intervalId);
+  }, [checkDueScheduledReleases]);
+
+  const handlePublishScheduledNow = useCallback(
+    (scheduleId: string) => {
+      const target = scheduleRef.current.find((s) => s.id === scheduleId);
+      if (!target) return;
+      executeScheduledRelease(target, { isAutomatic: false });
+    },
+    [executeScheduledRelease],
+  );
 
   const handleUnpublishChapter = useCallback(
     (params: {
@@ -5316,17 +5693,42 @@ export default function App() {
             onPublishChapter={handlePublishChapter}
             onUnpublishChapter={handleUnpublishChapter}
             onDeleteChapter={handleDeleteChapter}
+            scheduledReleases={schedule}
+            onPublishScheduledNow={handlePublishScheduledNow}
             onScheduleRelease={(rel) => {
-              setSchedule((prev) => [rel, ...prev]);
-              saveDocToFirestore(
-                COLLECTIONS.SCHEDULES,
-                rel.id,
-                rel as unknown as Record<string, unknown>,
-              ).catch(() => {});
+              setSchedule((prev) => {
+                const existingIdx = prev.findIndex(
+                  (item) =>
+                    item.id === rel.id ||
+                    (String(item.status || '').trim().toLowerCase() === 'programado' &&
+                      ((rel.chapterId && item.chapterId === rel.chapterId) ||
+                        (item.novelTitle.trim().toLowerCase() ===
+                          rel.novelTitle.trim().toLowerCase() &&
+                          item.chapterTitle.trim().toLowerCase() ===
+                            rel.chapterTitle.trim().toLowerCase()))),
+                );
+                const nextRel: ScheduledRelease =
+                  existingIdx >= 0 ? { ...rel, id: prev[existingIdx].id } : rel;
+                const nextList =
+                  existingIdx >= 0
+                    ? prev.map((item, idx) => (idx === existingIdx ? nextRel : item))
+                    : [nextRel, ...prev];
+                saveSchedulesCacheToStorage(nextList);
+                saveDocToFirestore(
+                  COLLECTIONS.SCHEDULES,
+                  nextRel.id,
+                  nextRel as unknown as Record<string, unknown>,
+                ).catch(() => {});
+                return nextList;
+              });
+              const formattedWhen = formatScheduledDateTimeEs(
+                rel.scheduledFor,
+                rel.scheduledAtIso,
+              );
               pushNotification({
                 type: 'chapter',
                 title: 'Estreno programado',
-                detail: `${rel.chapterTitle} se estrenará el ${rel.scheduledFor}.`,
+                detail: `${rel.chapterTitle} se estrenará el ${formattedWhen}.`,
               });
             }}
             onAccountSuspended={handleAccountSuspended}
@@ -5383,6 +5785,7 @@ export default function App() {
             publishedNovels={novels}
             chapterReactions={chapterReactions}
             schedule={schedule}
+            onPublishScheduledNow={handlePublishScheduledNow}
             fanClubPosts={fanClubPosts}
             readingStreak={readingStreak}
             library={library}

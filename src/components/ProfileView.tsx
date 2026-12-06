@@ -85,6 +85,7 @@ import {
   type AchievementCategory,
   type AchievementIconKey,
 } from '../utils/achievements';
+import { formatScheduledDateTimeEs } from '../utils/scheduledPublishing';
 
 interface ProfileViewProps {
   user: UserAccount;
@@ -94,6 +95,7 @@ interface ProfileViewProps {
   publishedNovels: Novel[];
   chapterReactions?: ChapterReactionsMap;
   schedule: ScheduledRelease[];
+  onPublishScheduledNow?: (scheduleId: string) => void;
   fanClubPosts: FanClubPost[];
   onUpdateUser: (updated: UserAccount) => void;
   onOpenReader: (novelId: string, chapterIndex?: number) => void;
@@ -151,6 +153,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   publishedNovels,
   chapterReactions = {},
   schedule,
+  onPublishScheduledNow,
   fanClubPosts,
   onUpdateUser,
   onOpenReader,
@@ -1816,7 +1819,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
               <div className="min-w-0">
                 <p className="text-[11px] uppercase tracking-widest text-[#D4AF37]">
-                  Estrenos · {schedule.length} programado(s)
+                  Estrenos ·{' '}
+                  {
+                    schedule.filter(
+                      (s) => String(s.status || '').trim().toLowerCase() === 'programado',
+                    ).length
+                  }{' '}
+                  programado(s) · {schedule.length} total
                 </p>
                 <h3 className="font-display text-xl sm:text-2xl font-semibold text-[#F5EFE6] truncate">
                   Cronograma de Publicación
@@ -1837,15 +1846,69 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   No tenés estrenos programados todavía. Podés programarlos desde la pestaña Escribir → Publicar / Estreno.
                 </p>
               ) : (
-                schedule.map((item) => (
-                  <div key={item.id} className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs mb-1">
-                      <span className="font-semibold text-[#D4AF37]">{item.novelTitle}</span>
-                      <span className="font-mono-tabular text-[#C9BFAF]">{item.scheduledFor}</span>
+                schedule.map((item) => {
+                  const isPublishedItem =
+                    String(item.status || '').trim().toLowerCase() === 'publicado';
+                  const formattedWhen = formatScheduledDateTimeEs(
+                    item.scheduledFor,
+                    item.scheduledAtIso,
+                  );
+                  const canPublishThisItem =
+                    !isPublishedItem &&
+                    Boolean(onPublishScheduledNow) &&
+                    (canAccessCreatorPanel ||
+                      (Boolean(item.authorId) && item.authorId === user.id) ||
+                      (Boolean(item.authorEmail) &&
+                        Boolean(user.email) &&
+                        item.authorEmail!.trim().toLowerCase() ===
+                          user.email.trim().toLowerCase()) ||
+                      (typeof item.authorName === 'string' &&
+                        item.authorName.trim().toLowerCase() ===
+                          user.name.trim().toLowerCase()) ||
+                      (!item.authorId && !item.authorEmail && !item.authorName));
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-semibold text-[#D4AF37]">
+                            {item.novelTitle}
+                          </span>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                              isPublishedItem
+                                ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                                : 'border-[#D4AF37]/45 bg-[#5C1624]/60 text-[#FAF3E0]'
+                            }`}
+                          >
+                            {isPublishedItem ? '✓ Completado · Publicado' : 'Programado'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-medium text-[#F5EFE6]">{item.chapterTitle}</p>
+                        <p className="text-xs font-mono-tabular text-[#C9BFAF]">
+                          {isPublishedItem
+                            ? `Publicado · Programado para el ${formattedWhen}`
+                            : `Programado para el ${formattedWhen}`}
+                        </p>
+                      </div>
+
+                      {canPublishThisItem && onPublishScheduledNow && (
+                        <button
+                          type="button"
+                          onClick={() => onPublishScheduledNow(item.id)}
+                          title="Publicar ahora mismo"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors shrink-0 whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>Publicar ya</span>
+                        </button>
+                      )}
                     </div>
-                    <p className="text-xs text-[#F5EFE6]">{item.chapterTitle}</p>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}

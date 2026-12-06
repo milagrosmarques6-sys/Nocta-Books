@@ -86,6 +86,10 @@ import {
   stripEditorialMarkupToPlainText,
   type EditorAestheticPrefs,
 } from '../utils/richEditorial';
+import {
+  formatScheduledDateTimeEs,
+  getDefaultScheduleInputValue,
+} from '../utils/scheduledPublishing';
 import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CoverEditorModal } from './CoverEditorModal';
 import { PaginatedChapterEditor } from './PaginatedChapterEditor';
@@ -162,7 +166,9 @@ interface WriteViewProps {
     relations: CharacterRelation[];
   }) => void;
   onOpenCharacterStudio?: (novelId: string) => void;
+  scheduledReleases?: ScheduledRelease[];
   onScheduleRelease: (release: ScheduledRelease) => void;
+  onPublishScheduledNow?: (scheduleId: string) => void;
   onAccountSuspended: (law: string, reason: string) => void;
 }
 
@@ -270,7 +276,9 @@ export const WriteView: React.FC<WriteViewProps> = ({
   onSendIdeaToNovel,
   onSyncCharactersAndRelations,
   onOpenCharacterStudio,
+  scheduledReleases = [],
   onScheduleRelease,
+  onPublishScheduledNow,
   onAccountSuspended,
 }) => {
   const [subTab, setSubTab] = useState<WriteSubTab>(
@@ -314,7 +322,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
   const [importFeedback, setImportFeedback] = useState<string | null>(null);
 
   // Moderation & Publish state
-  const [publishDate, setPublishDate] = useState('2026-12-01T21:00');
+  const [publishDate, setPublishDate] = useState(() => getDefaultScheduleInputValue(60));
   const [moderating, setModerating] = useState(false);
   const [moderationMessage, setModerationMessage] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [quickPublishFeedback, setQuickPublishFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
@@ -376,6 +384,37 @@ export const WriteView: React.FC<WriteViewProps> = ({
     const cleanTitle = project.title.trim().toLowerCase();
     return myPublishedNovels.find((n) => n.title.trim().toLowerCase() === cleanTitle);
   }, [myPublishedNovels, project.title]);
+
+  const myScheduledReleases = useMemo(() => {
+    const cleanProjectTitle = project.title.trim().toLowerCase();
+    const cleanEmail = authorEmail.trim().toLowerCase();
+    const cleanName = authorName.trim().toLowerCase();
+    return scheduledReleases.filter((rel) => {
+      if (canAccessCreatorPanel) return true;
+      if (rel.authorId && authorId && rel.authorId === authorId) return true;
+      if (rel.authorEmail && cleanEmail && rel.authorEmail.trim().toLowerCase() === cleanEmail) {
+        return true;
+      }
+      if (rel.authorName && cleanName && rel.authorName.trim().toLowerCase() === cleanName) {
+        return true;
+      }
+      if (rel.novelTitle.trim().toLowerCase() === cleanProjectTitle) return true;
+      return false;
+    });
+  }, [authorEmail, authorId, authorName, canAccessCreatorPanel, project.title, scheduledReleases]);
+
+  const findPendingScheduleForChapter = (chapter: { id: string; title: string }) =>
+    myScheduledReleases.find(
+      (rel) =>
+        String(rel.status || '').trim().toLowerCase() === 'programado' &&
+        ((rel.chapterId && rel.chapterId === chapter.id) ||
+          (rel.novelTitle.trim().toLowerCase() === project.title.trim().toLowerCase() &&
+            rel.chapterTitle.trim().toLowerCase() === chapter.title.trim().toLowerCase())),
+    );
+
+  const activeChapterSchedule = activeChapter
+    ? findPendingScheduleForChapter(activeChapter)
+    : undefined;
 
   const treeNovelId = matchedPublishedNovel?.id ?? project.id;
 
@@ -1051,16 +1090,44 @@ export const WriteView: React.FC<WriteViewProps> = ({
         setQuickPublishFeedback((prev) => (prev?.text === okMsg ? null : prev));
       }, 4500);
     } else {
+      const parsedLocalDate = new Date(publishDate);
+      if (!Number.isFinite(parsedLocalDate.getTime())) {
+        setModerationMessage({
+          type: 'error',
+          text: 'Elegí una fecha y hora válidas para programar el estreno.',
+        });
+        setModerating(false);
+        return;
+      }
+      const scheduledAtIso = parsedLocalDate.toISOString();
+      const readableSchedule = publishDate.replace('T', ' ');
+      const existingPending = findPendingScheduleForChapter(activeChapter);
       onScheduleRelease({
-        id: `sch_${Date.now()}`,
-        novelTitle: project.title,
-        chapterTitle: activeChapter.title,
-        scheduledFor: publishDate.replace('T', ' '),
+        id: existingPending?.id || `sch_${Date.now()}`,
+        novelTitle: project.title.trim() || 'Obra sin título',
+        chapterTitle: activeChapter.title.trim() || 'Capítulo',
+        scheduledFor: readableSchedule,
+        scheduledAtIso,
         status: 'Programado',
+        novelId: matchedPublishedNovel?.id,
+        chapterId: activeChapter.id,
+        chapterContent: activeChapter.content,
+        category: project.category,
+        authorId: authorId || undefined,
+        authorName,
+        authorEmail,
+        coAuthorName: project.coAuthorName?.trim() || undefined,
+        coAuthorEmail: project.coAuthorEmail?.trim() || undefined,
+        soundtrack: activeChapter.soundtrack,
+        sceneDivider: project.sceneDivider || 'luna',
+        tropes: project.tropes ?? [],
+        triggerWarnings: project.triggerWarnings ?? [],
+        coverUrl: project.coverUrl,
+        synopsis: currentSynopsis,
       });
       setModerationMessage({
         type: 'ok',
-        text: `Estreno programado para el ${publishDate.replace('T', ' ')} y sincronizado en tu Cronograma.`,
+        text: `Estreno programado para el ${formatScheduledDateTimeEs(readableSchedule, scheduledAtIso)} y sincronizado en tu Cronograma.`,
       });
     }
 
@@ -1376,16 +1443,33 @@ export const WriteView: React.FC<WriteViewProps> = ({
                             )}
                             <span>Capítulo {idx + 1}</span>
                           </span>
-                          {ch.isPublished && (
+                          {ch.isPublished ? (
                             <span className="text-[10px] text-[#D4AF37] font-sans font-semibold">
                               ✓ Publicado
                             </span>
-                          )}
+                          ) : findPendingScheduleForChapter(ch) ? (
+                            <span className="text-[10px] text-amber-300 font-sans font-semibold inline-flex items-center gap-1">
+                              <CalendarClock className="w-3 h-3" />
+                              <span>Programado</span>
+                            </span>
+                          ) : null}
                         </div>
                         <p className="font-medium truncate text-[#F5EFE6]">{ch.title}</p>
-                        <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5">
-                          {countProseWords(ch.content)} palabras
-                        </p>
+                        {(() => {
+                          const pendingRel = !ch.isPublished ? findPendingScheduleForChapter(ch) : undefined;
+                          if (pendingRel) {
+                            return (
+                              <p className="text-[10px] text-amber-200/90 mt-0.5 truncate">
+                                Estreno: {formatScheduledDateTimeEs(pendingRel.scheduledFor, pendingRel.scheduledAtIso)}
+                              </p>
+                            );
+                          }
+                          return (
+                            <p className="text-[11px] text-[#9C8D80] font-mono-tabular mt-0.5">
+                              {countProseWords(ch.content)} palabras
+                            </p>
+                          );
+                        })()}
                       </button>
 
                       {project.chapters.length > 1 && (
@@ -1616,6 +1700,38 @@ export const WriteView: React.FC<WriteViewProps> = ({
                       </button>
                     </div>
                   </div>
+
+                  {activeChapterSchedule && !activeChapter.isPublished && (
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#D4AF37]/45 bg-[#241016] px-3.5 py-2 text-xs">
+                      <div className="flex items-center gap-2 text-[#FAF3E0]">
+                        <CalendarClock className="w-4 h-4 text-[#D4AF37] shrink-0" />
+                        <span>
+                          Programado para el{' '}
+                          <strong className="text-[#D4AF37]">
+                            {formatScheduledDateTimeEs(
+                              activeChapterSchedule.scheduledFor,
+                              activeChapterSchedule.scheduledAtIso,
+                            )}
+                          </strong>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onPublishScheduledNow) {
+                            onPublishScheduledNow(activeChapterSchedule.id);
+                          } else {
+                            handleModerateAndPublish('now', { skipCheckboxCheck: true });
+                          }
+                        }}
+                        title="Publicar ahora mismo"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 font-sans text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors whitespace-nowrap"
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>Publicar ya</span>
+                      </button>
+                    </div>
+                  )}
 
                   {/* Interruptor opcional de autocorrección segura (desactivado por defecto) */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#251116]">
@@ -2793,6 +2909,87 @@ export const WriteView: React.FC<WriteViewProps> = ({
               {moderationMessage.text}
             </div>
           )}
+
+          {/* Lista de capítulos programados y Cronograma dentro de Escribir */}
+          <div className="pt-3 border-t border-[#2B141A] space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="font-display text-lg font-semibold text-[#F5EFE6] flex items-center gap-2">
+                <CalendarClock className="w-4 h-4 text-[#D4AF37]" />
+                <span>Capítulos programados ({myScheduledReleases.length})</span>
+              </h4>
+              <span className="text-[11px] text-[#A89A8E]">
+                Se estrenan automáticamente al llegar la hora
+              </span>
+            </div>
+
+            {myScheduledReleases.length === 0 ? (
+              <p className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-3.5 text-xs text-[#A89A8E]">
+                Todavía no tenés capítulos programados. Elegí fecha y hora arriba para agendar un estreno automático.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {myScheduledReleases.map((rel) => {
+                  const isPublishedRel =
+                    String(rel.status || '').trim().toLowerCase() === 'publicado';
+                  const formattedWhen = formatScheduledDateTimeEs(
+                    rel.scheduledFor,
+                    rel.scheduledAtIso,
+                  );
+                  return (
+                    <div
+                      key={rel.id}
+                      className="rounded-xl border border-[#3B161E] bg-[#0B090A] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-[#D4AF37]">
+                            {rel.novelTitle}
+                          </span>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                              isPublishedRel
+                                ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                                : 'border-[#D4AF37]/45 bg-[#5C1624]/60 text-[#FAF3E0]'
+                            }`}
+                          >
+                            {isPublishedRel ? '✓ Publicado' : 'Programado'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-medium text-[#F5EFE6] truncate">
+                          {rel.chapterTitle}
+                        </p>
+                        <p className="text-xs font-mono-tabular text-[#C9BFAF]">
+                          {isPublishedRel
+                            ? `Estrenado · Programado para el ${formattedWhen}`
+                            : `Programado para el ${formattedWhen}`}
+                        </p>
+                      </div>
+
+                      {!isPublishedRel && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onPublishScheduledNow) {
+                              onPublishScheduledNow(rel.id);
+                              setModerationMessage({
+                                type: 'ok',
+                                text: `"${rel.chapterTitle}" se publicó al instante en Inicio y en el Cronograma.`,
+                              });
+                            }
+                          }}
+                          title="Publicar ahora mismo"
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors shrink-0 whitespace-nowrap"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Publicar ya</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

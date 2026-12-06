@@ -334,12 +334,35 @@ service cloud.firestore {
 
     function isValidScheduledRelease(data) {
       return data.keys().hasAll(['id', 'novelTitle', 'chapterTitle', 'scheduledFor', 'status'])
-        && data.keys().hasOnly(['id', 'novelTitle', 'chapterTitle', 'scheduledFor', 'status'])
+        && data.keys().hasOnly([
+          'id', 'novelTitle', 'chapterTitle', 'scheduledFor', 'scheduledAtIso',
+          'publishedAtIso', 'status', 'novelId', 'chapterId', 'chapterContent',
+          'category', 'authorId', 'authorName', 'authorEmail', 'coAuthorName',
+          'coAuthorEmail', 'soundtrack', 'sceneDivider', 'tropes',
+          'triggerWarnings', 'coverUrl', 'synopsis'
+        ])
         && isValidId(data.id)
         && isNonEmptyStr(data.novelTitle, 240)
         && isNonEmptyStr(data.chapterTitle, 240)
         && isNonEmptyStr(data.scheduledFor, 120)
-        && data.status is string && data.status in ['Programado', 'Publicado'];
+        && isOptionalStr(data, 'scheduledAtIso', 64)
+        && isOptionalStr(data, 'publishedAtIso', 64)
+        && data.status is string && data.status in ['Programado', 'Publicado']
+        && isOptionalStr(data, 'novelId', 256)
+        && isOptionalStr(data, 'chapterId', 256)
+        && isOptionalStr(data, 'chapterContent', 500000)
+        && isOptionalStr(data, 'category', 64)
+        && isOptionalStr(data, 'authorId', 256)
+        && isOptionalStr(data, 'authorName', 160)
+        && isOptionalStr(data, 'authorEmail', 320)
+        && isOptionalStr(data, 'coAuthorName', 160)
+        && isOptionalStr(data, 'coAuthorEmail', 320)
+        && isOptionalStr(data, 'soundtrack', 500)
+        && isOptionalStr(data, 'sceneDivider', 32)
+        && isOptionalList(data, 'tropes', 30)
+        && isOptionalList(data, 'triggerWarnings', 30)
+        && isOptionalStr(data, 'coverUrl', 500000)
+        && isOptionalStr(data, 'synopsis', 20000);
     }
 
     function isValidChapterReaction(data) {
@@ -692,7 +715,13 @@ service cloud.firestore {
       allow update: if isValidId(scheduleId)
         && isValidScheduledRelease(incoming())
         && incoming().id == existing().id
-        && incoming().diff(existing()).affectedKeys().hasOnly(['novelTitle', 'chapterTitle', 'scheduledFor', 'status']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'novelTitle', 'chapterTitle', 'scheduledFor', 'scheduledAtIso',
+          'publishedAtIso', 'status', 'novelId', 'chapterId', 'chapterContent',
+          'category', 'authorId', 'authorName', 'authorEmail', 'coAuthorName',
+          'coAuthorEmail', 'soundtrack', 'sceneDivider', 'tropes',
+          'triggerWarnings', 'coverUrl', 'synopsis'
+        ]);
       allow delete: if isValidId(scheduleId);
     }
 

@@ -385,7 +385,24 @@ export interface ScheduledRelease {
   novelTitle: string;
   chapterTitle: string;
   scheduledFor: string;
+  scheduledAtIso?: string;
+  publishedAtIso?: string;
   status: 'Programado' | 'Publicado';
+  novelId?: string;
+  chapterId?: string;
+  chapterContent?: string;
+  category?: Exclude<NovelCategory, 'Todas'>;
+  authorId?: string;
+  authorName?: string;
+  authorEmail?: string;
+  coAuthorName?: string;
+  coAuthorEmail?: string;
+  soundtrack?: string;
+  sceneDivider?: SceneDividerStyle;
+  tropes?: string[];
+  triggerWarnings?: string[];
+  coverUrl?: string;
+  synopsis?: string;
 }
 
 export type PrivateIdeaTag =
