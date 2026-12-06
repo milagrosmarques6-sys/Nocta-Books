@@ -159,15 +159,24 @@ import {
   readCachedSchedulesFromStorage,
   saveSchedulesCacheToStorage,
 } from './utils/scheduledPublishing';
+import {
+  buildMasterCreatorAccount,
+  CACHED_USER_KEY,
+  isMasterCreatorEmail,
+  LEGACY_PLACEHOLDER_CREATOR_EMAILS,
+  LEGACY_SESSION_EMAIL_KEYS,
+  MASTER_CREATOR_EMAIL,
+  mergeUsersDirectoryLists,
+  migrateAndLoadUsersDirectory,
+  normalizeEmail,
+  readAndMigrateSessionEmail,
+  saveUsersDirectoryToStorage,
+  SESSION_EMAIL_KEY,
+  USERS_DIRECTORY_OFFLINE_KEY,
+} from './utils/accountPersistence';
 
-const DEFAULT_CREATOR_EMAIL = 'noctabooks160@gmail.com';
-const PRIMARY_CREATOR_EMAILS = new Set([
-  DEFAULT_CREATOR_EMAIL,
-  'evelincazanda@gmail.com',
-  'milagrosmarques6@gmail.com',
-]);
-const SESSION_EMAIL_KEY = 'noctabooks_session_email_v3';
-const CACHED_USER_KEY = 'noctabooks_cached_session_user_v1';
+const DEFAULT_CREATOR_EMAIL = MASTER_CREATOR_EMAIL;
+const PRIMARY_CREATOR_EMAILS = new Set([MASTER_CREATOR_EMAIL]);
 const ACTIVE_NAV_KEY = 'noctabooks_active_nav_v1';
 const OPEN_READER_KEY = 'noctabooks_open_reader_v1';
 const NOVELS_CACHE_KEY = 'noctabooks_novels_cache_v1';
@@ -187,13 +196,7 @@ const VALID_NAV_SECTIONS: ReadonlySet<NavSection> = new Set<NavSection>([
 ]);
 
 function readInitialSessionEmail(): string | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const saved = window.localStorage.getItem(SESSION_EMAIL_KEY);
-    return saved && saved.includes('@') ? saved.trim().toLowerCase() : null;
-  } catch {
-    return null;
-  }
+  return readAndMigrateSessionEmail();
 }
 
 function readCachedSessionUser(email: string | null): UserAccount | null {
@@ -595,12 +598,7 @@ function isCreatorEmailMatch(
   email?: string | null,
   configuredCreatorEmail = DEFAULT_CREATOR_EMAIL,
 ): boolean {
-  const clean = (email || '').trim().toLowerCase();
-  if (!clean) return false;
-  return (
-    clean === configuredCreatorEmail.trim().toLowerCase() ||
-    PRIMARY_CREATOR_EMAILS.has(clean)
-  );
+  return isMasterCreatorEmail(email, configuredCreatorEmail);
 }
 
 const DEFAULT_NOTIFICATION_PREFERENCES = {
@@ -630,8 +628,17 @@ const GUEST_USER: UserAccount = {
 };
 
 function buildProvisionalSessionUser(email: string): UserAccount {
-  const cleanEmail = email.trim().toLowerCase();
-  const isCreatorAccount = isCreatorEmailMatch(cleanEmail, DEFAULT_CREATOR_EMAIL);
+  const cleanEmail = normalizeEmail(email);
+  const migratedMatch = migrateAndLoadUsersDirectory(
+    INITIAL_USERS_DIRECTORY,
+    DEFAULT_CREATOR_EMAIL,
+  ).find((u) => u.email === cleanEmail);
+  if (migratedMatch) {
+    return migratedMatch;
+  }
+  if (isCreatorEmailMatch(cleanEmail, DEFAULT_CREATOR_EMAIL)) {
+    return buildMasterCreatorAccount({ email: cleanEmail });
+  }
   return {
     ...GUEST_USER,
     id: `usr_${emailToDocId(cleanEmail)}`,
@@ -639,11 +646,11 @@ function buildProvisionalSessionUser(email: string): UserAccount {
     email: cleanEmail,
     acceptedLaws: true,
     acceptedCopyrightDeclaration: true,
-    isCreator: isCreatorAccount,
-    isFounder: isCreatorAccount,
-    hasPlus: isCreatorAccount,
-    hasAdminDelegation: isCreatorAccount,
-    role: isCreatorAccount ? 'Creador/a de Noctabooks' : 'Lector/a y Escritor/a',
+    isCreator: false,
+    isFounder: false,
+    hasPlus: false,
+    hasAdminDelegation: false,
+    role: 'Lector/a y Escritor/a',
     referralCode: generateReferralCode(cleanEmail.split('@')[0] || 'Nocta'),
   };
 }
@@ -706,7 +713,13 @@ export default function App() {
   const [userNotificationsMap, setUserNotificationsMap] = useState<Record<string, AppNotification[]>>({});
   const [creatorNotifications, setCreatorNotifications] = useState<AppNotification[]>(INITIAL_NOTIFICATIONS);
   const [creatorEmail, setCreatorEmail] = useState<string>(DEFAULT_CREATOR_EMAIL);
-  const [usersDirectory, setUsersDirectory] = useState<UserAccount[]>(INITIAL_USERS_DIRECTORY);
+  const [usersDirectory, setUsersDirectory] = useState<UserAccount[]>(() =>
+    migrateAndLoadUsersDirectory(INITIAL_USERS_DIRECTORY, DEFAULT_CREATOR_EMAIL),
+  );
+  useEffect(() => {
+    saveUsersDirectoryToStorage(usersDirectory);
+    saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, usersDirectory);
+  }, [usersDirectory]);
   const [founderCodes, setFounderCodes] = useState<FounderCode[]>(INITIAL_FOUNDER_CODES);
   const [reports, setReports] = useState<ModerationReport[]>(INITIAL_REPORTS);
   const [platformConfig, setPlatformConfig] = useState<PlatformConfig>(INITIAL_PLATFORM_CONFIG);
@@ -863,9 +876,15 @@ export default function App() {
     Promise.all([
       loadOfflineState<string[]>('downloaded_ids', []),
       loadOfflineState<SwPushNotificationRecord[]>(PENDING_SW_PUSH_KEY, []),
-    ]).then(([savedDownloaded]) => {
+      loadOfflineState<UserAccount[]>(USERS_DIRECTORY_OFFLINE_KEY, []),
+    ]).then(([savedDownloaded, _pendingPush, savedOfflineUsers]) => {
       if (!active) return;
       setDownloadedNovelIds(savedDownloaded);
+      if (Array.isArray(savedOfflineUsers) && savedOfflineUsers.length > 0) {
+        setUsersDirectory((prev) =>
+          mergeUsersDirectoryLists(prev, savedOfflineUsers, creatorEmail),
+        );
+      }
 
       const urlParams = new URLSearchParams(window.location.search);
       const refParam = urlParams.get('ref');
@@ -901,7 +920,19 @@ export default function App() {
         if (data) {
           launchCleanedRef.current = Boolean(data.launchCleaned);
           if (data.config) setPlatformConfig(data.config);
-          if (data.creatorEmail) setCreatorEmail(data.creatorEmail.trim().toLowerCase());
+          if (data.creatorEmail) {
+            const cleanCloudCreator = normalizeEmail(data.creatorEmail);
+            if (cleanCloudCreator && !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanCloudCreator)) {
+              setCreatorEmail(cleanCloudCreator);
+            } else {
+              setCreatorEmail(DEFAULT_CREATOR_EMAIL);
+              saveDocToFirestore(COLLECTIONS.PLATFORM, 'config', {
+                config: data.config || INITIAL_PLATFORM_CONFIG,
+                creatorEmail: DEFAULT_CREATOR_EMAIL,
+                launchCleaned: Boolean(data.launchCleaned),
+              }).catch(() => {});
+            }
+          }
         } else {
           saveDocToFirestore(COLLECTIONS.PLATFORM, 'config', {
             config: INITIAL_PLATFORM_CONFIG,
@@ -1057,7 +1088,7 @@ export default function App() {
         const seenEmails = new Set<string>();
         const synced: UserAccount[] = [];
         for (const u of items) {
-          const emailKey = (u.email || '').trim().toLowerCase();
+          const emailKey = normalizeEmail(u.email);
           if (!emailKey || seenEmails.has(emailKey)) continue;
           seenEmails.add(emailKey);
           const isCreatorAccount = isCreatorEmailMatch(emailKey, creatorEmail);
@@ -1068,6 +1099,7 @@ export default function App() {
             isFounder: isCreatorAccount || Boolean(u.isFounder),
             hasPlus: isCreatorAccount || Boolean(u.hasPlus),
             hasAdminDelegation: isCreatorAccount || Boolean(u.hasAdminDelegation),
+            suspended: isCreatorAccount ? false : Boolean(u.suspended),
             role: isCreatorAccount
               ? 'Creador/a de Noctabooks'
               : u.role === 'Creador/a de Noctabooks'
@@ -1077,7 +1109,20 @@ export default function App() {
             referredEmails: u.referredEmails ?? [],
           });
         }
-        setUsersDirectory(synced);
+
+        // Merge instead of overwriting so localStorage/migrated accounts and Master Creator are NEVER lost
+        setUsersDirectory((prev) => {
+          const merged = mergeUsersDirectoryLists(prev, synced, creatorEmail);
+          const masterAccount = merged.find((u) => u.email === MASTER_CREATOR_EMAIL);
+          if (masterAccount && !seenEmails.has(MASTER_CREATOR_EMAIL)) {
+            saveDocToFirestore(
+              COLLECTIONS.USERS,
+              emailToDocId(MASTER_CREATOR_EMAIL),
+              masterAccount as unknown as Record<string, unknown>,
+            ).catch(() => {});
+          }
+          return merged;
+        });
       },
       onPermErr,
     );
@@ -1636,15 +1681,13 @@ export default function App() {
     isPrimaryCreator || (isAuthenticated && Boolean(user.hasAdminDelegation));
 
   const handleLogout = () => {
-    const prevEmail = user.email || sessionEmail;
     try {
-      window.localStorage.removeItem(SESSION_EMAIL_KEY);
+      for (const sessionKey of LEGACY_SESSION_EMAIL_KEYS) {
+        window.localStorage.removeItem(sessionKey);
+      }
       window.localStorage.removeItem(CACHED_USER_KEY);
       window.localStorage.removeItem(ACTIVE_NAV_KEY);
       window.localStorage.removeItem(OPEN_READER_KEY);
-      if (prevEmail) {
-        window.localStorage.removeItem(getWritingDraftStorageKey(prevEmail));
-      }
     } catch {
       // ignore
     }
@@ -4932,28 +4975,17 @@ export default function App() {
 
     const creatorEntry = usersDirectory.find(
       (u) =>
-        u.email.toLowerCase() === user.email.toLowerCase() ||
+        u.email.toLowerCase() === MASTER_CREATOR_EMAIL ||
         isCreatorEmailMatch(u.email, creatorEmail),
     );
-    const baseCreator: UserAccount = creatorEntry
-      ? {
-          ...creatorEntry,
-          isCreator: true,
-          isFounder: true,
-          hasAdminDelegation: true,
-          hasPlus: true,
-          referredEmails: [],
-        }
-      : {
-          ...user,
-          isCreator: true,
-          isFounder: true,
-          hasAdminDelegation: true,
-          hasPlus: true,
-          referredEmails: [],
-        };
+    const baseCreator: UserAccount = buildMasterCreatorAccount({
+      ...(creatorEntry ?? user),
+      email: MASTER_CREATOR_EMAIL,
+      referredEmails: [],
+    });
 
     setUsersDirectory([baseCreator]);
+    saveUsersDirectoryToStorage([baseCreator]);
     setUser((prev) => ({ ...prev, referredEmails: [] }));
 
     saveDocToFirestore(COLLECTIONS.PLATFORM, 'config', {
@@ -6274,6 +6306,16 @@ export default function App() {
                   })
                 : updatedDirWithNew;
 
+            const normalizedFinalDirectory = mergeUsersDirectoryLists(
+              finalDirectory,
+              [enrichedUser],
+              creatorEmail,
+            );
+            const protectedCurrentUser =
+              normalizedFinalDirectory.find(
+                (u) => u.email === cleanNewEmail,
+              ) ?? enrichedUser;
+
             try {
               window.localStorage.setItem(SESSION_EMAIL_KEY, cleanNewEmail);
             } catch {
@@ -6281,8 +6323,10 @@ export default function App() {
             }
             setFirestoreErrorSessionEmail(cleanNewEmail);
             setSessionEmail(cleanNewEmail);
-            setUsersDirectory(finalDirectory);
-            setUser(enrichedUser);
+            setUsersDirectory(normalizedFinalDirectory);
+            saveUsersDirectoryToStorage(normalizedFinalDirectory);
+            setUser(protectedCurrentUser);
+            writeCachedSessionUser(protectedCurrentUser);
             setIsAuthenticated(true);
             setShowAuthModal(false);
 

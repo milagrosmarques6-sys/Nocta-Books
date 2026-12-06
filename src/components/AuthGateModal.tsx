@@ -27,8 +27,17 @@ import {
   COLLECTIONS,
   emailToDocId,
   fetchUserByEmail,
-  updateDocInFirestore,
+  saveDocToFirestore,
 } from '../utils/firestoreSync';
+import {
+  buildMasterCreatorAccount,
+  isMasterCreatorEmail,
+  MASTER_CREATOR_EMAIL,
+  mergeUserAccountRecords,
+  migrateAndLoadUsersDirectory,
+  normalizeEmail,
+  upsertUserInStorage,
+} from '../utils/accountPersistence';
 import { sendVerificationCodeViaFormSubmitIframe } from '../utils/formSubmitNotifier';
 import { RichLegalText } from '../utils/richText';
 import { getSuspendedRecordLocal, markSuspendedLocal } from '../utils/storage';
@@ -120,7 +129,7 @@ function savePendingOtp(challenge: PendingOtpChallenge | null, email?: string, p
 export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   suspendedInfo,
   platformConfig = INITIAL_PLATFORM_CONFIG,
-  creatorEmail = 'noctabooks160@gmail.com',
+  creatorEmail = MASTER_CREATOR_EMAIL,
   usersDirectory = [],
   onAuthenticated,
   onClose,
@@ -174,14 +183,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   }, [cooldownSec]);
 
   const isAuthorizedCreatorEmail = (candidate: string) => {
-    const clean = candidate.trim().toLowerCase();
-    if (!clean) return false;
-    return (
-      clean === creatorEmail.trim().toLowerCase() ||
-      clean === 'evelincazanda@gmail.com' ||
-      clean === 'milagrosmarques6@gmail.com' ||
-      clean === 'noctabooks160@gmail.com'
-    );
+    return isMasterCreatorEmail(candidate, creatorEmail);
   };
 
   const isMaintenanceBlocked =
@@ -207,14 +209,44 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     pendingChallengeRef.current = null;
   };
 
-  const resolveAccountLookup = async (cleanEmail: string): Promise<UserAccount | null> => {
+  const resolveAccountLookup = async (rawEmail: string): Promise<UserAccount | null> => {
+    const cleanEmail = normalizeEmail(rawEmail);
+    if (!cleanEmail) return null;
+
+    let cloud: UserAccount | null = null;
     try {
-      const cloud = await fetchUserByEmail(cleanEmail);
-      if (cloud) return cloud;
+      cloud = await fetchUserByEmail(cleanEmail);
     } catch {
-      // Fall back to synchronized directory when offline
+      // Fall back to synchronized and migrated local directory when offline
     }
-    return usersDirectory.find((u) => u.email.trim().toLowerCase() === cleanEmail) ?? null;
+
+    const dirMatch =
+      usersDirectory.find((u) => normalizeEmail(u.email) === cleanEmail) ?? null;
+    const localMigrated =
+      migrateAndLoadUsersDirectory([], creatorEmail).find(
+        (u) => normalizeEmail(u.email) === cleanEmail,
+      ) ?? null;
+
+    const candidates = [localMigrated, dirMatch, cloud].filter(
+      (c): c is UserAccount => Boolean(c),
+    );
+
+    if (candidates.length === 0) {
+      return isAuthorizedCreatorEmail(cleanEmail)
+        ? buildMasterCreatorAccount()
+        : null;
+    }
+
+    let merged = candidates[0];
+    for (let i = 1; i < candidates.length; i++) {
+      merged = mergeUserAccountRecords(merged, candidates[i], creatorEmail);
+    }
+
+    if (isAuthorizedCreatorEmail(cleanEmail) && cleanEmail === MASTER_CREATOR_EMAIL) {
+      merged = buildMasterCreatorAccount(merged);
+    }
+
+    return merged;
   };
 
   const getActiveChallenge = (
@@ -434,13 +466,14 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     overrideLegalFirstName?: string,
     overrideLegalLastName?: string,
   ): UserAccount => {
-    const isCreatorMatch = isAuthorizedCreatorEmail(cleanEmail);
-    return {
+    const normalizedEmail = normalizeEmail(cleanEmail);
+    const isCreatorMatch = isAuthorizedCreatorEmail(normalizedEmail);
+    const enriched: UserAccount = {
       ...base,
       name: overrideName?.trim() || base.name,
       legalFirstName: overrideLegalFirstName?.trim() || base.legalFirstName,
       legalLastName: overrideLegalLastName?.trim() || base.legalLastName,
-      email: cleanEmail,
+      email: normalizedEmail,
       gmailVerified: true,
       passwordHash: overridePasswordHash || base.passwordHash,
       acceptedLaws: true,
@@ -449,12 +482,16 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       isFounder: isCreatorMatch || base.isFounder,
       hasPlus: isCreatorMatch || base.hasPlus,
       hasAdminDelegation: isCreatorMatch || Boolean(base.hasAdminDelegation),
+      suspended: isCreatorMatch ? false : base.suspended,
       role: isCreatorMatch
         ? 'Creador/a de Noctabooks'
         : base.role === 'Creador/a de Noctabooks'
           ? 'Lector/a y Escritor/a'
           : base.role || 'Lector/a y Escritor/a',
     };
+    return isCreatorMatch && normalizedEmail === MASTER_CREATOR_EMAIL
+      ? buildMasterCreatorAccount(enriched)
+      : enriched;
   };
 
   const handleResendCode = async (purpose: 'register' | 'recover') => {
@@ -641,12 +678,14 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         savePendingOtp(null, cleanEmail, 'recover');
 
         const nextHash = await hashPasswordForEmail(cleanEmail, password);
-        updateDocInFirestore(COLLECTIONS.USERS, emailToDocId(cleanEmail), {
-          passwordHash: nextHash,
-          gmailVerified: true,
-        }).catch(() => {});
-
         const recoveredUser = enrichExistingAccount(existing, cleanEmail, undefined, nextHash);
+        upsertUserInStorage(recoveredUser, creatorEmail);
+        saveDocToFirestore(
+          COLLECTIONS.USERS,
+          emailToDocId(cleanEmail),
+          recoveredUser as unknown as Record<string, unknown>,
+        ).catch(() => {});
+
         setSuccessMsg('Contraseña actualizada correctamente. Ingresando a Noctabooks...');
         onAuthenticated(recoveredUser);
       } finally {
@@ -670,10 +709,12 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       try {
         const existing = await resolveAccountLookup(cleanEmail);
         if (!existing) {
-          setError('No existe una cuenta registrada con ese correo. Usá la pestaña «Crear cuenta».');
+          setError(
+            'No encontramos una cuenta con ese correo. Usá «Crear cuenta» o revisá si escribiste bien tu Gmail.',
+          );
           return;
         }
-        if (existing.suspended) {
+        if (existing.suspended && !isAuthorizedCreatorEmail(cleanEmail)) {
           markSuspendedLocal(
             cleanEmail,
             'Cuenta suspendida por incumplimiento de las Leyes de Noctabooks.',
@@ -683,20 +724,32 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           return;
         }
 
+        // Si es una cuenta recuperada/migrada sin passwordHash o la Cuenta Maestra pre-registrada en su primer ingreso,
+        // vinculamos la contraseña ingresada de forma segura sin bloquear ni perder datos.
         if (!existing.passwordHash) {
-          setError(
-            'Tu cuenta aún no tiene contraseña configurada. Tocá «¿Olvidaste tu contraseña?» abajo para definir tu clave segura.',
-          );
+          const nextHash = await hashPasswordForEmail(cleanEmail, password);
+          const hydratedUser = enrichExistingAccount(existing, cleanEmail, undefined, nextHash);
+          upsertUserInStorage(hydratedUser, creatorEmail);
+          saveDocToFirestore(
+            COLLECTIONS.USERS,
+            emailToDocId(cleanEmail),
+            hydratedUser as unknown as Record<string, unknown>,
+          ).catch(() => {});
+          onAuthenticated(hydratedUser);
           return;
         }
 
         const valid = await verifyPasswordForEmail(cleanEmail, password, existing.passwordHash);
         if (!valid) {
-          setError('Contraseña incorrecta. Verificala o usá «¿Olvidaste tu contraseña?».');
+          setError(
+            'Contraseña incorrecta. Verificala o tocá «¿Olvidaste tu contraseña?» para recuperar el acceso sin perder tus obras.',
+          );
           return;
         }
 
-        onAuthenticated(enrichExistingAccount(existing, cleanEmail));
+        const authenticatedUser = enrichExistingAccount(existing, cleanEmail);
+        upsertUserInStorage(authenticatedUser, creatorEmail);
+        onAuthenticated(authenticatedUser);
       } finally {
         setLoading(false);
       }
@@ -767,7 +820,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           return;
         }
 
-        if (cloudProfile?.passwordHash) {
+        if (cloudProfile?.passwordHash && !isAuthorizedCreatorEmail(cleanEmail)) {
           const matchesExisting = await verifyPasswordForEmail(
             cleanEmail,
             password,
@@ -881,10 +934,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       pendingChallengeRef.current = null;
       savePendingOtp(null, cleanEmail, 'register');
 
-      const passwordHash =
-        cloudProfile?.passwordHash || (await hashPasswordForEmail(cleanEmail, password));
-      const cleanReferral = referralInput.trim().toUpperCase() || undefined;
       const isCreatorMatch = isAuthorizedCreatorEmail(cleanEmail);
+      const passwordHash = isCreatorMatch
+        ? await hashPasswordForEmail(cleanEmail, password)
+        : cloudProfile?.passwordHash || (await hashPasswordForEmail(cleanEmail, password));
+      const cleanReferral = referralInput.trim().toUpperCase() || undefined;
 
       const resolvedAccount: UserAccount = cloudProfile
         ? enrichExistingAccount(
@@ -896,7 +950,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
             cleanLastName,
           )
         : {
-            id: `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            id: isCreatorMatch
+              ? 'usr_creator_milagros'
+              : `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             name: cleanName,
             legalFirstName: cleanFirstName,
             legalLastName: cleanLastName,
@@ -911,7 +967,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
             hasPlus: isCreatorMatch,
             hasAdminDelegation: isCreatorMatch,
             bio: isCreatorMatch
-              ? 'Creador/a y Administrador/a de Noctabooks. Curador/a del catálogo nocturno y responsable de la comunidad literaria.'
+              ? 'Creadora y Administradora principal de Noctabooks. Curadora del catálogo nocturno y responsable de la comunidad literaria.'
               : 'Lector/a nocturno/a y escritor/a en Noctabooks. Amante del misterio, el terciopelo y los manuscritos sin tregua.',
             role: isCreatorMatch ? 'Creador/a de Noctabooks' : 'Lector/a y Escritor/a',
             createdAt: new Date().toISOString(),
@@ -926,6 +982,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
             referredEmails: [],
           };
 
+      upsertUserInStorage(resolvedAccount, creatorEmail);
       onAuthenticated(resolvedAccount, cleanReferral);
     } finally {
       setLoading(false);
@@ -1147,6 +1204,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    onBlur={() => setEmail((prev) => prev.trim().toLowerCase())}
+                    autoCapitalize="none"
+                    autoCorrect="off"
                     placeholder="tunombre@gmail.com"
                     className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none"
                     required
@@ -1359,6 +1419,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  onBlur={() => setEmail((prev) => prev.trim().toLowerCase())}
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   placeholder="tunombre@gmail.com"
                   className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none"
                   required
@@ -1432,6 +1495,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  onBlur={() => setEmail((prev) => prev.trim().toLowerCase())}
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   placeholder="tunombre@gmail.com"
                   className="w-full rounded-lg border border-[#3B161E] bg-[#140F11] px-3.5 py-2.5 text-sm text-[#F5EFE6] placeholder-[#6E625B] focus:border-[#D4AF37] focus:outline-none"
                   required
