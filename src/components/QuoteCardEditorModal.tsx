@@ -59,6 +59,7 @@ export interface QuoteCardDraftInput {
 
 interface QuoteCardEditorModalProps {
   initialDraft: QuoteCardDraftInput;
+  autoSaveToLibraryOnExport?: boolean;
   onClose: () => void;
   onSaveCard: (card: SavedQuoteCard) => void;
   onCardSharedOrSaved?: () => void;
@@ -70,6 +71,10 @@ interface EditorSnapshot {
 }
 
 const FORMAT_OPTIONS: QuoteCardFormat[] = ['1:1', '4:5', '9:16', '16:9'];
+const PROMO_LABEL_PRESETS = [
+  'ADELANTO DEL CAPÍTULO',
+  'PRÓXIMAMENTE EN NOCTABOOKS',
+] as const;
 const FRAME_OPTIONS: Array<{ id: QuoteCardFrameStyle; label: string }> = [
   { id: 'editorial', label: 'Dorado Fino' },
   { id: 'doble', label: 'Marco Doble' },
@@ -91,24 +96,33 @@ const TEXT_COLOR_SWATCHES = [
 
 export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   initialDraft,
+  autoSaveToLibraryOnExport = false,
   onClose,
   onSaveCard,
   onCardSharedOrSaved,
 }) => {
   const countedMetricRef = useRef(false);
+  const sessionCardIdRef = useRef(
+    initialDraft.id || `qcard_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+  );
+  const createdAtRef = useRef(initialDraft.createdAt || new Date().toISOString());
   const notifyMetricOnce = () => {
     if (countedMetricRef.current) return;
     countedMetricRef.current = true;
     onCardSharedOrSaved?.();
   };
   const [quoteText, setQuoteText] = useState(initialDraft.quoteText);
+  const [novelTitle, setNovelTitle] = useState(initialDraft.novelTitle);
+  const [authorName, setAuthorName] = useState(initialDraft.authorName);
   const [design, setDesign] = useState<QuoteCardDesignConfig>(
     initialDraft.design
       ? { ...DEFAULT_QUOTE_CARD_DESIGN, ...initialDraft.design }
       : { ...DEFAULT_QUOTE_CARD_DESIGN },
   );
   const [history, setHistory] = useState<EditorSnapshot[]>([]);
-  const [activeTab, setActiveTab] = useState<'texto' | 'aesthetic' | 'fondo' | 'plantillas' | 'imagen'>('aesthetic');
+  const [activeTab, setActiveTab] = useState<'texto' | 'aesthetic' | 'fondo' | 'plantillas' | 'imagen'>(
+    autoSaveToLibraryOnExport ? 'plantillas' : 'aesthetic',
+  );
   const [bakedExportBgUrl, setBakedExportBgUrl] = useState<string | null>(null);
   const [exportingKind, setExportingKind] = useState<'png' | 'jpg' | 'share' | 'whatsapp' | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
@@ -182,7 +196,14 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   const handleResetDesign = () => {
     pushHistorySnapshot();
     setQuoteText(initialDraft.quoteText);
-    setDesign({ ...DEFAULT_QUOTE_CARD_DESIGN, format: design.format });
+    setNovelTitle(initialDraft.novelTitle);
+    setAuthorName(initialDraft.authorName);
+    setDesign({
+      ...DEFAULT_QUOTE_CARD_DESIGN,
+      format: design.format,
+      showPromoLabel: initialDraft.design?.showPromoLabel ?? false,
+      promoLabelText: initialDraft.design?.promoLabelText ?? 'ADELANTO DEL CAPÍTULO',
+    });
     setSavedConfirmed(false);
     setFeedbackMsg('Diseño restablecido al estilo editorial Noctabooks.');
   };
@@ -275,6 +296,16 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     ctx.textAlign = 'right';
     ctx.fillText('☾', dims.width - innerPad, innerPad + 10);
 
+    if (design.showPromoLabel) {
+      const badgeLabel = (
+        design.promoLabelText || 'ADELANTO DEL CAPÍTULO'
+      ).toUpperCase();
+      ctx.font = '700 9px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = design.accentColor || '#D4AF37';
+      ctx.fillText(badgeLabel, dims.width / 2, innerPad + 28);
+    }
+
     // Quote text word-wrap
     const fontStack = QUOTE_CARD_FONT_STACKS[design.fontFamily]?.stack ?? 'Lora, Georgia, serif';
     const fontSize = Math.min(Number.isFinite(design.fontSize) ? design.fontSize : 20, 28);
@@ -296,7 +327,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
 
     const lh = fontSize * (design.lineHeight ?? 1.65);
     const totalTextH = lines.length * lh;
-    const topBound = innerPad + 36;
+    const topBound = innerPad + (design.showPromoLabel ? 52 : 36);
     const bottomBound = dims.height - innerPad - 60;
     const startY =
       design.verticalPosition === 'top'
@@ -325,7 +356,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     ctx.textAlign = 'left';
     ctx.fillStyle = design.textColor || '#F5EFE6';
     ctx.font = '700 13px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(initialDraft.novelTitle, innerPad, footerY);
+    ctx.fillText(novelTitle.trim() || initialDraft.novelTitle, innerPad, footerY);
     if (design.showChapter && initialDraft.chapterTitle) {
       ctx.fillStyle = design.accentColor || '#D4AF37';
       ctx.font = '500 11px "Plus Jakarta Sans", sans-serif';
@@ -333,7 +364,11 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     }
     ctx.fillStyle = design.textColor || '#F5EFE6';
     ctx.font = '400 11px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(`Por ${initialDraft.authorName}`, innerPad, footerY + (design.showChapter ? 30 : 16));
+    ctx.fillText(
+      `Por ${authorName.trim() || initialDraft.authorName}`,
+      innerPad,
+      footerY + (design.showChapter ? 30 : 16),
+    );
 
     return canvas;
   };
@@ -413,16 +448,43 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
     const dataUrl = canvas.toDataURL(mime, ext === 'jpg' ? 0.94 : 1);
     const link = document.createElement('a');
     link.href = dataUrl;
-    link.download = `noctabooks-${safeSlug(initialDraft.novelTitle)}-${design.format.replace(':', 'x')}.${ext}`;
+    link.download = `noctabooks-${safeSlug(novelTitle || initialDraft.novelTitle)}-${design.format.replace(':', 'x')}.${ext}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  const buildShareCaption = () =>
-    `“${(quoteText.trim() || initialDraft.quoteText).trim()}”\n— ${initialDraft.novelTitle} (${initialDraft.authorName}) · Noctabooks`;
+  const buildShareCaption = () => {
+    const promoPrefix =
+      design.showPromoLabel && design.promoLabelText?.trim()
+        ? `${design.promoLabelText.trim()} · `
+        : '';
+    return `${promoPrefix}“${(quoteText.trim() || initialDraft.quoteText).trim()}”\n— ${novelTitle.trim() || initialDraft.novelTitle} (${authorName.trim() || initialDraft.authorName}) · Noctabooks`;
+  };
 
   const whatsappShareUrl = `https://wa.me/?text=${encodeURIComponent(buildShareCaption())}`;
+
+  const saveCardSnapshot = (showMessage = true) => {
+    const now = new Date().toISOString();
+    const card: SavedQuoteCard = {
+      id: sessionCardIdRef.current,
+      novelId: initialDraft.novelId,
+      chapterId: initialDraft.chapterId,
+      quoteText: quoteText.trim() || initialDraft.quoteText,
+      novelTitle: novelTitle.trim() || initialDraft.novelTitle,
+      chapterTitle: initialDraft.chapterTitle,
+      authorName: authorName.trim() || initialDraft.authorName,
+      design: { ...design },
+      createdAt: createdAtRef.current,
+      updatedAt: now,
+    };
+    onSaveCard(card);
+    notifyMetricOnce();
+    setSavedConfirmed(true);
+    if (showMessage) {
+      setFeedbackMsg('Tarjeta guardada en «Mis Tarjetas» dentro de Mi Biblioteca.');
+    }
+  };
 
   const handleDownload = async (ext: 'png' | 'jpg') => {
     setExportingKind(ext);
@@ -431,8 +493,14 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       const canvas = await renderExportCanvas();
       if (!canvas) throw new Error('No se pudo preparar el lienzo de exportación.');
       triggerCanvasDownload(canvas, ext);
-      notifyMetricOnce();
-      setFeedbackMsg(`Tarjeta descargada en ${ext.toUpperCase()} (${dims.width * dims.exportScale}×${dims.height * dims.exportScale}px).`);
+      if (autoSaveToLibraryOnExport) {
+        saveCardSnapshot(false);
+      } else {
+        notifyMetricOnce();
+      }
+      setFeedbackMsg(
+        `Foto descargada en ${ext.toUpperCase()} (${dims.width * dims.exportScale}×${dims.height * dims.exportScale}px)${autoSaveToLibraryOnExport ? ' y guardada en «Tarjetas» de Mi Biblioteca.' : '.'}`,
+      );
     } catch {
       setFeedbackMsg('No se pudo generar la imagen. Intentá nuevamente.');
     } finally {
@@ -452,7 +520,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       if (!blob) throw new Error('No se pudo generar el archivo PNG.');
       const file = new File(
         [blob],
-        `noctabooks-${safeSlug(initialDraft.novelTitle)}-${design.format.replace(':', 'x')}.png`,
+        `noctabooks-${safeSlug(novelTitle || initialDraft.novelTitle)}-${design.format.replace(':', 'x')}.png`,
         { type: 'image/png' },
       );
 
@@ -464,18 +532,30 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
       if (nav.share && (!nav.canShare || nav.canShare({ files: [file] }))) {
         await nav.share({
           files: [file],
-          title: `${initialDraft.novelTitle} — ${initialDraft.authorName}`,
+          title: `${novelTitle.trim() || initialDraft.novelTitle} — ${authorName.trim() || initialDraft.authorName}`,
           text: buildShareCaption(),
         });
-        notifyMetricOnce();
-        setFeedbackMsg('Tarjeta lista y compartida desde tu dispositivo.');
+        if (autoSaveToLibraryOnExport) {
+          saveCardSnapshot(false);
+        } else {
+          notifyMetricOnce();
+        }
+        setFeedbackMsg(
+          autoSaveToLibraryOnExport
+            ? 'Tarjeta lista para TikTok, Reels o WhatsApp y guardada en «Tarjetas» de Mi Biblioteca.'
+            : 'Tarjeta lista y compartida desde tu dispositivo.',
+        );
       } else {
         triggerCanvasDownload(canvas, 'png');
-        notifyMetricOnce();
+        if (autoSaveToLibraryOnExport) {
+          saveCardSnapshot(false);
+        } else {
+          notifyMetricOnce();
+        }
         setFeedbackMsg(
           mode === 'whatsapp'
             ? 'Tarjeta descargada en PNG. Subila a tu Estado de WhatsApp o Historia, o tocá "Abrir WhatsApp" para enviar la cita.'
-            : 'Tarjeta descargada en PNG lista para subir a Historias, Estados de WhatsApp u otras apps.',
+            : 'Tarjeta descargada en PNG lista para subir a TikTok, Reels, Historias o WhatsApp.',
         );
       }
     } catch (err: unknown) {
@@ -485,13 +565,17 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
         try {
           const fallbackCanvas = await renderFallbackQuoteCanvas();
           triggerCanvasDownload(fallbackCanvas, 'png');
-          notifyMetricOnce();
+          if (autoSaveToLibraryOnExport) {
+            saveCardSnapshot(false);
+          } else {
+            notifyMetricOnce();
+          }
           setFeedbackMsg(
-            'Tarjeta descargada en PNG para compartir en WhatsApp, Instagram Stories u otras apps.',
+            'Tarjeta descargada en PNG para compartir en WhatsApp, TikTok, Reels u otras apps.',
           );
         } catch {
           setFeedbackMsg(
-            'No se pudo abrir el menú de compartir. Usá Descargar PNG o JPG.',
+            'No se pudo abrir el menú de compartir. Usá Descargar Foto (PNG) o JPG.',
           );
         }
       }
@@ -513,23 +597,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
   };
 
   const handleSaveToLibrary = () => {
-    const now = new Date().toISOString();
-    const card: SavedQuoteCard = {
-      id: initialDraft.id || `qcard_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      novelId: initialDraft.novelId,
-      chapterId: initialDraft.chapterId,
-      quoteText: quoteText.trim() || initialDraft.quoteText,
-      novelTitle: initialDraft.novelTitle,
-      chapterTitle: initialDraft.chapterTitle,
-      authorName: initialDraft.authorName,
-      design: { ...design },
-      createdAt: initialDraft.createdAt || now,
-      updatedAt: now,
-    };
-    onSaveCard(card);
-    notifyMetricOnce();
-    setSavedConfirmed(true);
-    setFeedbackMsg('Tarjeta guardada en «Mis Tarjetas» dentro de Mi Biblioteca.');
+    saveCardSnapshot(true);
   };
 
   return (
@@ -609,7 +677,11 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                           : 'text-[#C9BFAF] hover:text-[#F5EFE6]'
                       }`}
                     >
-                      {fmt === '9:16' ? 'Historia / Estado (9:16)' : QUOTE_CARD_DIMENSIONS[fmt].label}
+                      {fmt === '9:16'
+                        ? 'Historia (9:16)'
+                        : fmt === '4:5'
+                          ? 'Post (4:5)'
+                          : QUOTE_CARD_DIMENSIONS[fmt].label}
                     </button>
                   ))}
                 </div>
@@ -650,9 +722,9 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   >
                     <QuoteCardCanvas
                       quoteText={quoteText}
-                      novelTitle={initialDraft.novelTitle}
+                      novelTitle={novelTitle}
                       chapterTitle={initialDraft.chapterTitle}
-                      authorName={initialDraft.authorName}
+                      authorName={authorName}
                       design={design}
                     />
                   </div>
@@ -674,9 +746,9 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
             <div className="order-3 lg:order-none p-4 pt-3 pb-5 border-t border-[#3B161E] bg-[#0B090A] lg:p-0 lg:border-t-0 lg:bg-transparent space-y-3">
               <div className="rounded-xl border border-[#3B161E] bg-[#140F11] px-3.5 py-2 text-[11px] text-[#C9BFAF] flex flex-wrap items-center justify-between gap-2">
                 <span>
-                  Autoría preservada: <strong className="text-[#D4AF37]">{initialDraft.authorName}</strong> · {initialDraft.novelTitle}
+                  Autoría preservada: <strong className="text-[#D4AF37]">{authorName || initialDraft.authorName}</strong> · {novelTitle || initialDraft.novelTitle}
                 </span>
-                <span className="text-[#9C8D80]">El capítulo original no se modifica</span>
+                <span className="text-[#9C8D80]">El texto original no se modifica</span>
               </div>
 
               {feedbackMsg && (
@@ -688,10 +760,10 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   type="button"
                   disabled={exportingKind !== null}
                   onClick={() => handleDownload('png')}
-                  className="flex items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-50 min-h-[40px]"
+                  className="col-span-2 sm:col-span-1 flex items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-2.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] disabled:opacity-50 min-h-[40px]"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{exportingKind === 'png' ? 'Exportando...' : 'PNG'}</span>
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>{exportingKind === 'png' ? 'Exportando...' : 'Descargar Foto (PNG)'}</span>
                 </button>
 
                 <button
@@ -709,7 +781,7 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   disabled={exportingKind !== null}
                   onClick={() => handleNativeShare('share')}
                   className="flex items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/45 bg-[#140F11] px-3 py-2.5 text-xs font-semibold text-[#E3D8CA] hover:border-[#D4AF37] disabled:opacity-50 min-h-[40px]"
-                  title="Compartir imagen en Historias de Instagram, WhatsApp u otras apps"
+                  title="Compartir imagen en TikTok, Reels, Historias de Instagram, WhatsApp u otras apps"
                 >
                   <Share2 className="w-3.5 h-3.5 text-[#D4AF37]" />
                   <span>{exportingKind === 'share' ? 'Preparando...' : 'Compartir Apps'}</span>
@@ -805,6 +877,52 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Etiqueta promocional superior opcional (adelantos / lanzamientos) */}
+            <div className="shrink-0 rounded-xl border border-[#3B161E] bg-[#0B090A] px-3 py-2.5 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(design.showPromoLabel)}
+                    onChange={(e) =>
+                      updateDesign({
+                        showPromoLabel: e.target.checked,
+                        promoLabelText: design.promoLabelText || 'ADELANTO DEL CAPÍTULO',
+                      })
+                    }
+                    className="h-3.5 w-3.5 accent-[#D4AF37]"
+                  />
+                  <span className="font-medium text-[#D4AF37]">
+                    Etiqueta superior de adelanto
+                  </span>
+                </label>
+                {design.showPromoLabel && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {PROMO_LABEL_PRESETS.map((preset) => {
+                      const active =
+                        (design.promoLabelText || 'ADELANTO DEL CAPÍTULO') === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() =>
+                            updateDesign({ showPromoLabel: true, promoLabelText: preset })
+                          }
+                          className={`rounded-md border px-2 py-1 text-[10px] font-semibold tracking-wider transition-colors ${
+                            active
+                              ? 'border-[#D4AF37] bg-[#5C1624] text-[#D4AF37]'
+                              : 'border-[#3B161E] bg-[#140F11] text-[#C9BFAF] hover:border-[#D4AF37]/50'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* TAB 0: Fondos Aesthetic Ilustrados (100% internos y offline) */}
@@ -921,6 +1039,37 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
                     className="w-full rounded-xl border border-[#3B161E] bg-[#0B090A] p-3 text-xs leading-relaxed text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
                     placeholder="Fragmento seleccionado..."
                   />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] text-[#C9BFAF] font-medium mb-1">
+                      Título de la novela
+                    </label>
+                    <input
+                      type="text"
+                      value={novelTitle}
+                      onChange={(e) => {
+                        setSavedConfirmed(false);
+                        setNovelTitle(e.target.value);
+                      }}
+                      className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-[#C9BFAF] font-medium mb-1">
+                      Nombre de pluma / Autor/a
+                    </label>
+                    <input
+                      type="text"
+                      value={authorName}
+                      onChange={(e) => {
+                        setSavedConfirmed(false);
+                        setAuthorName(e.target.value);
+                      }}
+                      className="w-full rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 text-xs text-[#F5EFE6] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
                 </div>
 
                 {/* Editorial Font */}
@@ -1508,9 +1657,9 @@ export const QuoteCardEditorModal: React.FC<QuoteCardEditorModalProps> = ({
         <QuoteCardCanvas
           innerRef={exportStageRef}
           quoteText={quoteText}
-          novelTitle={initialDraft.novelTitle}
+          novelTitle={novelTitle}
           chapterTitle={initialDraft.chapterTitle}
-          authorName={initialDraft.authorName}
+          authorName={authorName}
           design={design}
           bakedExportBgUrl={bakedExportBgUrl}
         />

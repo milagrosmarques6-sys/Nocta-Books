@@ -10,6 +10,7 @@ import {
   Bold,
   Highlighter,
   Italic,
+  Sparkles,
   Strikethrough,
   Underline,
   X,
@@ -17,9 +18,10 @@ import {
 import {
   EDITOR_HIGHLIGHT_SWATCHES,
   EDITOR_TEXT_COLOR_OPTIONS,
-  ORNAMENTAL_DIVIDERS,
   buildChecklistBlockHtml,
+  buildOrnamentalDividerBlockHtml,
   editorDomToStoredText,
+  findOrnamentalDivider,
   getPlainCursorOffsetsInElement,
   setPlainCursorOffsetsInElement,
   storedTextToEditorHtml,
@@ -44,6 +46,7 @@ export interface RichEditableSurfaceHandle {
   focusAtPlainOffset: (offset: number, scrollIntoView?: boolean) => void;
   getElement: () => HTMLDivElement | null;
   getPlainCursorOffsets: () => { start: number; end: number } | null;
+  getSelectedPlainText: () => string;
   toggleFormat: (cmd: InlineFormatCommand) => void;
   applyHighlight: (colorId: EditorHighlightColorId) => void;
   removeHighlight: () => void;
@@ -68,6 +71,7 @@ interface RichEditableSurfaceProps {
   onFocus?: () => void;
   onActiveFormatChange?: (state: ActiveFormattingState) => void;
   onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+  onCreatePromoQuote?: (selectedText: string) => void;
 }
 
 const DEFAULT_ACTIVE_FORMAT: ActiveFormattingState = {
@@ -110,6 +114,7 @@ export const RichEditableSurface = forwardRef<
       onFocus,
       onActiveFormatChange,
       onKeyDown,
+      onCreatePromoQuote,
     },
     ref,
   ) => {
@@ -533,19 +538,29 @@ export const RichEditableSurface = forwardRef<
           root.appendChild(newEl);
         }
 
-        // Ensure trailing paragraph if divider was inserted at the very end so user can keep typing easily
-        if (newEl.hasAttribute('data-nb-divider') && !newEl.nextElementSibling) {
+        // Ensure editable paragraph right after a divider so author can keep typing without scroll jump
+        if (
+          newEl.hasAttribute('data-nb-divider') &&
+          (!newEl.nextElementSibling ||
+            (newEl.nextElementSibling instanceof HTMLElement &&
+              newEl.nextElementSibling.hasAttribute('data-nb-divider')))
+        ) {
           const trailingP = document.createElement('p');
           trailingP.appendChild(document.createElement('br'));
           newEl.after(trailingP);
           focusInsideTarget = trailingP;
+        } else if (newEl.hasAttribute('data-nb-divider') && !focusInsideTarget && newEl.nextElementSibling instanceof HTMLElement) {
+          focusInsideTarget = newEl.nextElementSibling;
         }
 
         const sel = window.getSelection();
         if (sel && focusInsideTarget) {
           const nextRange = document.createRange();
-          nextRange.selectNodeContents(focusInsideTarget);
-          nextRange.collapse(false);
+          const targetEl =
+            (focusInsideTarget.querySelector('[data-nb-check-text]') as HTMLElement | null) ??
+            focusInsideTarget;
+          nextRange.selectNodeContents(targetEl);
+          nextRange.collapse(newEl.hasAttribute('data-nb-divider'));
           sel.removeAllRanges();
           sel.addRange(nextRange);
           savedRangeRef.current = nextRange.cloneRange();
@@ -559,11 +574,10 @@ export const RichEditableSurface = forwardRef<
 
     const insertOrnamentalDivider = useCallback(
       (symbol: OrnamentalDividerSymbol) => {
-        const divInfo = ORNAMENTAL_DIVIDERS.find((d) => d.symbol === symbol) ?? ORNAMENTAL_DIVIDERS[0];
-        const el = document.createElement('div');
-        el.setAttribute('data-nb-divider', divInfo.symbol);
-        el.setAttribute('contenteditable', 'false');
-        el.textContent = divInfo.text;
+        const divInfo = findOrnamentalDivider(symbol);
+        const tpl = document.createElement('template');
+        tpl.innerHTML = buildOrnamentalDividerBlockHtml(divInfo.symbol, divInfo.text);
+        const el = tpl.content.firstElementChild as HTMLElement;
         insertBlockAfterCursor(el, null);
       },
       [insertBlockAfterCursor],
@@ -638,6 +652,22 @@ export const RichEditableSurface = forwardRef<
         getElement: () => editorRef.current,
         getPlainCursorOffsets: () =>
           editorRef.current ? getPlainCursorOffsetsInElement(editorRef.current) : null,
+        getSelectedPlainText: () => {
+          const root = editorRef.current;
+          if (!root || typeof window === 'undefined') return '';
+          const sel = window.getSelection();
+          if (sel && sel.rangeCount > 0) {
+            const range = sel.getRangeAt(0);
+            if (root.contains(range.commonAncestorContainer)) {
+              const liveText = sel.toString().trim();
+              if (liveText) return liveText;
+            }
+          }
+          if (savedRangeRef.current && root.contains(savedRangeRef.current.commonAncestorContainer)) {
+            return savedRangeRef.current.toString().trim();
+          }
+          return '';
+        },
         toggleFormat,
         applyHighlight,
         removeHighlight,
@@ -659,8 +689,115 @@ export const RichEditableSurface = forwardRef<
       ],
     );
 
-    const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const removeDividerElementCleanly = useCallback(
+      (dividerEl: HTMLElement) => {
+        const root = editorRef.current;
+        if (!root || !root.contains(dividerEl)) return;
+
+        const winX = window.scrollX;
+        const winY = window.scrollY;
+
+        const nextSib = dividerEl.nextElementSibling;
+        const prevSib = dividerEl.previousElementSibling;
+        dividerEl.remove();
+
+        let caretHost: HTMLElement | null = null;
+        let collapseToStart = true;
+
+        if (nextSib instanceof HTMLElement && !nextSib.hasAttribute('data-nb-divider')) {
+          caretHost = nextSib;
+          collapseToStart = true;
+        } else if (prevSib instanceof HTMLElement && !prevSib.hasAttribute('data-nb-divider')) {
+          caretHost = prevSib;
+          collapseToStart = false;
+        } else {
+          const fallbackP = document.createElement('p');
+          fallbackP.appendChild(document.createElement('br'));
+          if (nextSib && root.contains(nextSib)) {
+            root.insertBefore(fallbackP, nextSib);
+          } else {
+            root.appendChild(fallbackP);
+          }
+          caretHost = fallbackP;
+          collapseToStart = true;
+        }
+
+        if (root.children.length === 0) {
+          const p = document.createElement('p');
+          p.appendChild(document.createElement('br'));
+          root.appendChild(p);
+          caretHost = p;
+          collapseToStart = true;
+        }
+
+        if (document.activeElement !== root) {
+          root.focus({ preventScroll: true });
+        }
+
+        const sel = window.getSelection();
+        if (sel && caretHost) {
+          const editableTarget =
+            (caretHost.querySelector('[data-nb-check-text]') as HTMLElement | null) ??
+            caretHost;
+          const r = document.createRange();
+          r.selectNodeContents(editableTarget);
+          r.collapse(collapseToStart);
+          sel.removeAllRanges();
+          sel.addRange(r);
+          savedRangeRef.current = r.cloneRange();
+        }
+
+        emitCurrentContent();
+        inspectActiveFormat();
+
+        if (window.scrollX !== winX || window.scrollY !== winY) {
+          window.scrollTo(winX, winY);
+        }
+        window.requestAnimationFrame(() => {
+          if (window.scrollX !== winX || window.scrollY !== winY) {
+            window.scrollTo(winX, winY);
+          }
+        });
+      },
+      [emitCurrentContent, inspectActiveFormat],
+    );
+
+    const handleEditorMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
       const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-nb-divider-remove]')) {
+        // Prevent focus theft and browser scroll jump when deleting a divider
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const handleEditorClick = (e: React.MouseEvent<HTMLDivElement>) => {
+      const root = editorRef.current;
+      const target = e.target as HTMLElement | null;
+
+      const removeDividerBtn = target?.closest('[data-nb-divider-remove]') as HTMLElement | null;
+      if (removeDividerBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dividerEl = removeDividerBtn.closest('[data-nb-divider]') as HTMLElement | null;
+        if (dividerEl) {
+          removeDividerElementCleanly(dividerEl);
+        }
+        return;
+      }
+
+      const clickedDivider = target?.closest('[data-nb-divider]') as HTMLElement | null;
+      if (root) {
+        root.querySelectorAll('[data-nb-divider].nb-divider-active').forEach((el) => {
+          if (el !== clickedDivider) el.classList.remove('nb-divider-active');
+        });
+      }
+      if (clickedDivider) {
+        e.preventDefault();
+        clickedDivider.classList.toggle('nb-divider-active');
+        return;
+      }
+
       const toggleBtn = target?.closest('[data-nb-check-toggle]') as HTMLElement | null;
       if (toggleBtn) {
         e.preventDefault();
@@ -703,6 +840,42 @@ export const RichEditableSurface = forwardRef<
           e.preventDefault();
           toggleFormat('underline');
           return;
+        }
+      }
+
+      // Allow deleting ornamental dividers cleanly by placing cursor below and pressing Backspace
+      if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const sel = window.getSelection();
+        if (sel && sel.isCollapsed && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          const block = findBlockElement(range.startContainer);
+          if (block && block.previousElementSibling instanceof HTMLElement && block.previousElementSibling.hasAttribute('data-nb-divider')) {
+            const pre = document.createRange();
+            const editableStartRoot =
+              (block.querySelector('[data-nb-check-text]') as HTMLElement | null) ?? block;
+            if (editableStartRoot.contains(range.startContainer)) {
+              pre.selectNodeContents(editableStartRoot);
+              pre.setEnd(range.startContainer, range.startOffset);
+              if (pre.toString().length === 0) {
+                e.preventDefault();
+                const winX = window.scrollX;
+                const winY = window.scrollY;
+                block.previousElementSibling.remove();
+                const r = document.createRange();
+                r.selectNodeContents(editableStartRoot);
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+                savedRangeRef.current = r.cloneRange();
+                emitCurrentContent();
+                inspectActiveFormat();
+                if (window.scrollX !== winX || window.scrollY !== winY) {
+                  window.scrollTo(winX, winY);
+                }
+                return;
+              }
+            }
+          }
         }
       }
 
@@ -799,6 +972,7 @@ export const RichEditableSurface = forwardRef<
             inspectActiveFormat();
           }}
           onMouseUp={() => inspectActiveFormat()}
+          onMouseDown={handleEditorMouseDown}
           onKeyUp={() => inspectActiveFormat()}
           onKeyDown={handleEditorKeyDown}
           onClick={handleEditorClick}
@@ -879,6 +1053,32 @@ export const RichEditableSurface = forwardRef<
                 <Highlighter className="w-3 h-3 text-[#D4AF37]" />
                 <span>🖍️ Subrayar</span>
               </button>
+
+              {onCreatePromoQuote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const root = editorRef.current;
+                    let text = '';
+                    const sel = window.getSelection();
+                    if (sel && sel.rangeCount > 0 && root?.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+                      text = sel.toString().trim();
+                    }
+                    if (!text && savedRangeRef.current) {
+                      text = savedRangeRef.current.toString().trim();
+                    }
+                    setFloatingBar(null);
+                    if (text) {
+                      onCreatePromoQuote(text);
+                    }
+                  }}
+                  title="Crear tarjeta promocional / adelanto con el fragmento seleccionado"
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#D4AF37] px-2 py-1 text-[11px] font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors whitespace-nowrap"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>✨ Crear Cita / Adelanto</span>
+                </button>
+              )}
 
               <button
                 type="button"

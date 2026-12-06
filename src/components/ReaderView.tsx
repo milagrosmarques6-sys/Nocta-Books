@@ -2980,7 +2980,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       key={pIdx}
                       data-paragraph-index={pIdx}
                       data-chapter-id={chapter.id}
-                      className="py-3 text-center select-none font-display font-semibold tracking-[0.14em] text-[#D4AF37]"
+                      className="nb-ornamental-divider-gold py-3 text-center select-none font-display font-semibold tracking-[0.14em] text-[#D4AF37]"
                       aria-label="Separador ornamental"
                     >
                       {parsedBlock.dividerText || '─── ✦ ───'}

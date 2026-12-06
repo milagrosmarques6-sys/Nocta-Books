@@ -55,6 +55,7 @@ import type {
   Novel,
   NovelCategory,
   PrivateIdeaNote,
+  SavedQuoteCard,
   SceneCard,
   SceneDividerStyle,
   ScheduledRelease,
@@ -90,10 +91,18 @@ import {
   formatScheduledDateTimeEs,
   getDefaultScheduleInputValue,
 } from '../utils/scheduledPublishing';
+import { DEFAULT_QUOTE_CARD_DESIGN } from '../utils/quoteCardPresets';
 import { ChapterStatsPanel } from './ChapterStatsPanel';
 import { CoverEditorModal } from './CoverEditorModal';
-import { PaginatedChapterEditor } from './PaginatedChapterEditor';
+import {
+  PaginatedChapterEditor,
+  type PaginatedChapterEditorHandle,
+} from './PaginatedChapterEditor';
 import { PrivateIdeasStudio } from './PrivateIdeasStudio';
+import {
+  QuoteCardEditorModal,
+  type QuoteCardDraftInput,
+} from './QuoteCardEditorModal';
 import { SpellcheckPanelModal } from './SpellcheckPanelModal';
 import { WriterCharacterTreeTab } from './WriterCharacterTreeTab';
 
@@ -169,6 +178,7 @@ interface WriteViewProps {
   scheduledReleases?: ScheduledRelease[];
   onScheduleRelease: (release: ScheduledRelease) => void;
   onPublishScheduledNow?: (scheduleId: string) => void;
+  onSaveQuoteCard?: (card: SavedQuoteCard) => void;
   onAccountSuspended: (law: string, reason: string) => void;
 }
 
@@ -279,6 +289,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
   scheduledReleases = [],
   onScheduleRelease,
   onPublishScheduledNow,
+  onSaveQuoteCard,
   onAccountSuspended,
 }) => {
   const [subTab, setSubTab] = useState<WriteSubTab>(
@@ -349,6 +360,8 @@ export const WriteView: React.FC<WriteViewProps> = ({
     chapterId: string;
     content: string;
   } | null>(null);
+  const [promoQuoteDraft, setPromoQuoteDraft] = useState<QuoteCardDraftInput | null>(null);
+  const paginatedChapterEditorRef = useRef<PaginatedChapterEditorHandle | null>(null);
   const autoCorrectBackedUpChapterRef = useRef<string | null>(null);
   const [dragChapterIdx, setDragChapterIdx] = useState<number | null>(null);
   const [dragOverChapterIdx, setDragOverChapterIdx] = useState<number | null>(null);
@@ -944,6 +957,61 @@ export const WriteView: React.FC<WriteViewProps> = ({
     window.setTimeout(() => {
       setQuickPublishFeedback((prev) => (prev?.text === msg ? null : prev));
     }, 4500);
+  };
+
+  const handleOpenPromoQuoteEditor = (params: {
+    quoteText?: string;
+    chapterTitle?: string;
+    chapterId?: string;
+  }) => {
+    const cleanExplicit = params.quoteText?.trim() || '';
+    const displayPenName = project.coAuthorName?.trim()
+      ? `${authorName || 'Autor/a Noctabooks'} & ${project.coAuthorName.trim()}`
+      : authorName || 'Autor/a Noctabooks';
+    setPromoQuoteDraft({
+      novelId: matchedPublishedNovel?.id ?? project.id,
+      chapterId: params.chapterId,
+      quoteText: cleanExplicit,
+      novelTitle: project.title.trim() || 'Obra sin título',
+      chapterTitle: params.chapterTitle?.trim() || 'Adelanto',
+      authorName: displayPenName,
+      design: {
+        ...DEFAULT_QUOTE_CARD_DESIGN,
+        showPromoLabel: true,
+        promoLabelText: 'ADELANTO DEL CAPÍTULO',
+      },
+    });
+  };
+
+  const handleOpenPromoFromActiveChapter = (explicitSelectedText?: string) => {
+    if (!activeChapter) return;
+    const selectedFromEditor =
+      explicitSelectedText?.trim() ||
+      paginatedChapterEditorRef.current?.getSelectedText().trim() ||
+      '';
+    let fallbackExcerpt = '';
+    if (!selectedFromEditor) {
+      const plain = stripEditorialMarkupToPlainText(activeChapter.content || '')
+        .replace(/===\s*PAGINA\s*===/gi, '\n')
+        .trim();
+      const firstPara =
+        plain
+          .split(/\n+/)
+          .map((p) => p.trim())
+          .find((p) => p && !/^───.*───$/.test(p)) || plain;
+      if (firstPara.length <= 240) {
+        fallbackExcerpt = firstPara;
+      } else {
+        const sliced = firstPara.slice(0, 240);
+        const lastSpace = sliced.lastIndexOf(' ');
+        fallbackExcerpt = `${(lastSpace > 120 ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
+      }
+    }
+    handleOpenPromoQuoteEditor({
+      quoteText: selectedFromEditor || fallbackExcerpt,
+      chapterTitle: activeChapter.title,
+      chapterId: activeChapter.id,
+    });
   };
 
   const handleImportBook = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1604,6 +1672,16 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
                       <button
                         type="button"
+                        onClick={() => handleOpenPromoFromActiveChapter()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 font-sans text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors whitespace-nowrap shadow-sm"
+                        title="Abrir el Editor Visual de Tarjetas para crear adelantos o citas promocionales"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>✨ Crear Cita / Adelanto</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={handleDownloadBackupTxt}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
                         title="Descargar copia de todos tus borradores en archivo .txt"
@@ -1843,6 +1921,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
 
                 {/* Hojas paginadas estilo documento con barra editorial completa */}
                 <PaginatedChapterEditor
+                  ref={paginatedChapterEditorRef}
                   chapterId={activeChapter.id}
                   chapterTitle={activeChapter.title}
                   content={activeChapter.content}
@@ -1861,6 +1940,9 @@ export const WriteView: React.FC<WriteViewProps> = ({
                     });
                   }}
                   onContentChange={handlePaginatedContentChange}
+                  onCreatePromoQuote={(selectedText) =>
+                    handleOpenPromoFromActiveChapter(selectedText)
+                  }
                 />
               </div>
             ) : (
@@ -2368,9 +2450,15 @@ export const WriteView: React.FC<WriteViewProps> = ({
         <PrivateIdeasStudio
           ideas={project.privateIdeas ?? []}
           currentProjectTitle={project.title}
+          authorName={
+            project.coAuthorName?.trim()
+              ? `${authorName || 'Autor/a Noctabooks'} & ${project.coAuthorName.trim()}`
+              : authorName || 'Autor/a Noctabooks'
+          }
           myPublishedNovels={myPublishedNovels}
           paperMode={paperMode}
           editorPrefs={editorPrefs}
+          protectedGlossaryTerms={protectedGlossaryTerms}
           onUpdateEditorPrefs={handleUpdateEditorPrefs}
           onChangePaperMode={(mode) => handleUpdateEditorPrefs({ paper: mode })}
           onUpdateIdeas={(nextIdeas) =>
@@ -2379,6 +2467,7 @@ export const WriteView: React.FC<WriteViewProps> = ({
               privateIdeas: nextIdeas,
             })
           }
+          onCreatePromoQuote={(params) => handleOpenPromoQuoteEditor(params)}
           onConvertToChapter={({
             idea,
             targetType,
@@ -3193,6 +3282,17 @@ export const WriteView: React.FC<WriteViewProps> = ({
           onUndoLastCorrection={handleUndoLastSpellCorrection}
           onOpenVersionHistory={() => setSubTab('versiones')}
           onClose={() => setShowSpellcheckPanel(false)}
+        />
+      )}
+
+      {promoQuoteDraft && (
+        <QuoteCardEditorModal
+          initialDraft={promoQuoteDraft}
+          autoSaveToLibraryOnExport={true}
+          onClose={() => setPromoQuoteDraft(null)}
+          onSaveCard={(card) => {
+            onSaveQuoteCard?.(card);
+          }}
         />
       )}
     </div>

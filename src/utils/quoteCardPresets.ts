@@ -314,6 +314,23 @@ export interface GenreTemplatePreset {
 
 export const GENRE_TEMPLATES: GenreTemplatePreset[] = [
   {
+    id: 'tpl_dark_romance',
+    genre: 'Dark Romance',
+    subtitle: 'Obsidiana, sangre borgoña y oro intenso',
+    patch: {
+      backgroundType: 'template',
+      templateId: 'tpl_dark_romance',
+      backgroundColor: '#160509',
+      backgroundGradient: 'linear-gradient(155deg, #5C1624 0%, #1F070D 52%, #070506 100%)',
+      textColor: '#FAF3E0',
+      accentColor: '#D4AF37',
+      frameColor: '#D4AF37',
+      frameStyle: 'doble',
+      fontFamily: 'cormorant',
+      overlayOpacity: 0,
+    },
+  },
+  {
     id: 'tpl_romance',
     genre: 'Romance',
     subtitle: 'Vino aterciopelado y oro rosa',
@@ -506,6 +523,8 @@ export const DEFAULT_QUOTE_CARD_DESIGN: QuoteCardDesignConfig = {
   overlayOpacity: 0.45,
   imageContrast: 100,
   showChapter: true,
+  showPromoLabel: false,
+  promoLabelText: 'ADELANTO DEL CAPÍTULO',
 };
 
 export function hexToRgba(hex: string, alpha: number): string {

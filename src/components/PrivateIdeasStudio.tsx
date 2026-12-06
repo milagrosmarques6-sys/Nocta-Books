@@ -3,32 +3,45 @@ import {
   ArrowRightCircle,
   BookPlus,
   Check,
+  Download,
   FileText,
+  History,
   Lightbulb,
   Lock,
   Moon,
   Plus,
   Search,
   Sparkles,
+  SpellCheck,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
-import type { Novel, PrivateIdeaNote, PrivateIdeaTag } from '../types';
+import type {
+  Novel,
+  PrivateIdeaNote,
+  PrivateIdeaTag,
+  VersionSnapshot,
+} from '../types';
 import { countProseWords } from '../utils/chapterPagination';
 import {
-  EDITOR_FONT_OPTIONS,
+  analyzeSpanishText,
+  applyAllSpellSuggestionsIteratively,
+  applySpellSuggestionsBatch,
+  type SpellSuggestion,
+} from '../utils/spanishSpellcheck';
+import {
+  applySpellReplacementsPreservingMarkup,
   loadEditorAestheticPrefs,
   saveEditorAestheticPrefs,
   stripEditorialMarkupToPlainText,
   type EditorAestheticPrefs,
 } from '../utils/richEditorial';
 import {
-  DEFAULT_ACTIVE_FORMAT,
-  RichEditableSurface,
-  type ActiveFormattingState,
-  type RichEditableSurfaceHandle,
-} from './RichEditableSurface';
-import { RichEditorialToolbar } from './RichEditorialToolbar';
+  PaginatedChapterEditor,
+  type PaginatedChapterEditorHandle,
+} from './PaginatedChapterEditor';
+import { SpellcheckPanelModal } from './SpellcheckPanelModal';
 
 export const PRIVATE_IDEA_TAGS: PrivateIdeaTag[] = [
   'Idea de historia',
@@ -46,15 +59,38 @@ const TAG_STYLE_MAP: Record<PrivateIdeaTag, string> = {
   Personaje: 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200',
 };
 
+function extractDefaultPromoExcerpt(rawRichContent: string): string {
+  const plain = stripEditorialMarkupToPlainText(rawRichContent || '')
+    .replace(/===\s*PAGINA\s*===/gi, '\n')
+    .trim();
+  if (!plain) return '';
+  const paragraphs = plain
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter((p) => p && !/^───.*───$/.test(p));
+  const candidate = paragraphs[0] || plain;
+  if (candidate.length <= 240) return candidate;
+  const sliced = candidate.slice(0, 240);
+  const lastSpace = sliced.lastIndexOf(' ');
+  return `${(lastSpace > 120 ? sliced.slice(0, lastSpace) : sliced).trim()}…`;
+}
+
 interface PrivateIdeasStudioProps {
   ideas: PrivateIdeaNote[];
   currentProjectTitle: string;
+  authorName: string;
   myPublishedNovels: Novel[];
   paperMode: 'blanca' | 'nocturna';
   editorPrefs?: EditorAestheticPrefs;
+  protectedGlossaryTerms?: string[];
   onUpdateEditorPrefs?: (patch: Partial<EditorAestheticPrefs>) => void;
   onChangePaperMode: (mode: 'blanca' | 'nocturna') => void;
   onUpdateIdeas: (nextIdeas: PrivateIdeaNote[]) => void;
+  onCreatePromoQuote?: (params: {
+    quoteText: string;
+    chapterTitle: string;
+    chapterId?: string;
+  }) => void;
   onConvertToChapter: (params: {
     idea: PrivateIdeaNote;
     targetType: 'current' | 'published_novel' | 'new_story';
@@ -67,12 +103,15 @@ interface PrivateIdeasStudioProps {
 export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
   ideas,
   currentProjectTitle,
+  authorName,
   myPublishedNovels,
   paperMode,
   editorPrefs: controlledPrefs,
+  protectedGlossaryTerms = [],
   onUpdateEditorPrefs,
   onChangePaperMode,
   onUpdateIdeas,
+  onCreatePromoQuote,
   onConvertToChapter,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -86,7 +125,17 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
   const [keepIdeaCopy, setKeepIdeaCopy] = useState(true);
   const [convertError, setConvertError] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
-  const [activeFormat, setActiveFormat] = useState<ActiveFormattingState>(DEFAULT_ACTIVE_FORMAT);
+
+  // Herramientas editoriales compartidas con Escribir (corrector, historial y respaldo)
+  const [autoCorrectTyping, setAutoCorrectTyping] = useState(false);
+  const [showSpellcheckPanel, setShowSpellcheckPanel] = useState(false);
+  const [showVersionHistoryModal, setShowVersionHistoryModal] = useState(false);
+  const [ignoredSpellKeys, setIgnoredSpellKeys] = useState<Record<string, boolean>>({});
+  const [preCorrectionBackup, setPreCorrectionBackup] = useState<{
+    ideaId: string;
+    content: string;
+  } | null>(null);
+  const autoCorrectBackedUpIdeaRef = useRef<string | null>(null);
 
   const [localPrefs, setLocalPrefs] = useState<EditorAestheticPrefs>(() =>
     loadEditorAestheticPrefs(paperMode),
@@ -111,8 +160,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
     [onChangePaperMode, onUpdateEditorPrefs],
   );
 
-  const surfaceRef = useRef<RichEditableSurfaceHandle | null>(null);
-  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const paginatedEditorRef = useRef<PaginatedChapterEditorHandle | null>(null);
 
   useEffect(() => {
     if (ideas.length > 0 && !ideas.some((item) => item.id === activeIdeaId)) {
@@ -121,6 +169,13 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
       setActiveIdeaId('');
     }
   }, [activeIdeaId, ideas]);
+
+  const showToast = useCallback((msg: string) => {
+    setFeedbackMsg(msg);
+    window.setTimeout(() => {
+      setFeedbackMsg((prev) => (prev === msg ? null : prev));
+    }, 4200);
+  }, []);
 
   const filteredIdeas = useMemo(() => {
     const q = searchQuery
@@ -152,6 +207,38 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
     );
   }, [activeIdeaId, filteredIdeas, ideas]);
 
+  const makeSpellIgnoreKey = (ideaId: string, s: SpellSuggestion): string =>
+    `${ideaId}:${s.category}:${s.original.toLowerCase()}@${s.paragraphIndex}`;
+
+  const spellSuggestions = useMemo(() => {
+    if (!activeIdea) return [];
+    const plainText = stripEditorialMarkupToPlainText(activeIdea.content);
+    if (!plainText.trim()) return [];
+    const raw = analyzeSpanishText(plainText, {
+      protectedTerms: protectedGlossaryTerms,
+    });
+    return raw.filter((item) => !ignoredSpellKeys[makeSpellIgnoreKey(activeIdea.id, item)]);
+  }, [activeIdea, ignoredSpellKeys, protectedGlossaryTerms]);
+
+  const buildIdeaBackupSnapshot = (
+    idea: PrivateIdeaNote,
+    labelPrefix = 'Respaldo previo a corrección',
+  ): VersionSnapshot => {
+    const words = countProseWords(idea.content);
+    const plainExcerpt = stripEditorialMarkupToPlainText(idea.content).trim();
+    return {
+      id: `ver_idea_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      chapterId: idea.id,
+      chapterTitle: `${labelPrefix} · ${idea.title || 'Nota sin título'}`,
+      wordCount: words,
+      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      authorshipHash: `IDEA-${Date.now().toString(16).toUpperCase().slice(-8)}`,
+      excerpt:
+        plainExcerpt.slice(0, 120) + (plainExcerpt.length > 120 ? '...' : ''),
+      fullContent: idea.content,
+    };
+  };
+
   const handleCreateIdea = (overrideTag?: PrivateIdeaTag) => {
     const tagToUse =
       overrideTag ??
@@ -169,6 +256,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
       content: '',
       createdAt: nowLabel,
       updatedAt: nowLabel,
+      versions: [],
     };
     onUpdateIdeas([newIdea, ...ideas]);
     setActiveIdeaId(newIdea.id);
@@ -176,14 +264,13 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
       setSelectedTagFilter('Todas');
     }
     window.setTimeout(() => {
-      titleInputRef.current?.focus();
-      titleInputRef.current?.select();
+      paginatedEditorRef.current?.focusTitle(true);
     }, 30);
   };
 
   const handleUpdateActiveIdea = (
     ideaId: string,
-    patch: Partial<Pick<PrivateIdeaNote, 'title' | 'tag' | 'content'>>,
+    patch: Partial<Pick<PrivateIdeaNote, 'title' | 'tag' | 'content' | 'versions'>>,
   ) => {
     const nowLabel = new Date().toLocaleString('es-AR', {
       day: '2-digit',
@@ -204,6 +291,216 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
     );
   };
 
+  const handlePaginatedIdeaChange = (nextText: string, didAutoCorrect: boolean) => {
+    if (!activeIdea) return;
+    if (!didAutoCorrect) {
+      handleUpdateActiveIdea(activeIdea.id, { content: nextText });
+      return;
+    }
+
+    let nextVersions = activeIdea.versions ?? [];
+    if (autoCorrectBackedUpIdeaRef.current !== activeIdea.id) {
+      autoCorrectBackedUpIdeaRef.current = activeIdea.id;
+      const snap = buildIdeaBackupSnapshot(
+        activeIdea,
+        'Respaldo previo a autocorrección',
+      );
+      nextVersions = [snap, ...nextVersions];
+      setPreCorrectionBackup({
+        ideaId: activeIdea.id,
+        content: activeIdea.content,
+      });
+    }
+
+    handleUpdateActiveIdea(activeIdea.id, {
+      content: nextText,
+      versions: nextVersions,
+    });
+  };
+
+  const applyIdeaSpellSuggestionsSafely = (
+    itemsToApply: SpellSuggestion[],
+    feedbackLabel: string,
+  ) => {
+    if (!activeIdea || itemsToApply.length === 0) return;
+    const itemIdSet = new Set(itemsToApply.map((s) => s.id));
+    const { nextRichContent } = applySpellReplacementsPreservingMarkup(
+      activeIdea.content,
+      (plain) => analyzeSpanishText(plain, { protectedTerms: protectedGlossaryTerms }),
+      applySpellSuggestionsBatch,
+      (item) =>
+        itemIdSet.has(item.id) ||
+        itemsToApply.some(
+          (t) =>
+            t.original === item.original &&
+            t.replacement === item.replacement &&
+            t.category === item.category,
+        ),
+    );
+    if (nextRichContent === activeIdea.content) return;
+
+    setPreCorrectionBackup({
+      ideaId: activeIdea.id,
+      content: activeIdea.content,
+    });
+
+    const existingVersions = activeIdea.versions ?? [];
+    const alreadyBackedUpExact = existingVersions.some(
+      (v) => v.fullContent === activeIdea.content,
+    );
+    const nextVersions = alreadyBackedUpExact
+      ? existingVersions
+      : [buildIdeaBackupSnapshot(activeIdea), ...existingVersions];
+
+    handleUpdateActiveIdea(activeIdea.id, {
+      content: nextRichContent,
+      versions: nextVersions,
+    });
+    showToast(feedbackLabel);
+  };
+
+  const applyAllIdeaSpellSuggestionsSafely = (
+    predicate: (s: SpellSuggestion) => boolean,
+    buildFeedbackLabel: (count: number) => string,
+  ) => {
+    if (!activeIdea) return;
+    const ideaId = activeIdea.id;
+    const hasMarkup = activeIdea.content.includes('<');
+
+    let nextText = activeIdea.content;
+    let totalApplied = 0;
+
+    if (!hasMarkup) {
+      const res = applyAllSpellSuggestionsIteratively(
+        activeIdea.content,
+        { protectedTerms: protectedGlossaryTerms },
+        (item) => !ignoredSpellKeys[makeSpellIgnoreKey(ideaId, item)] && predicate(item),
+      );
+      nextText = res.text;
+      totalApplied = res.totalApplied;
+    } else {
+      const res = applySpellReplacementsPreservingMarkup(
+        activeIdea.content,
+        (plain) => analyzeSpanishText(plain, { protectedTerms: protectedGlossaryTerms }),
+        applySpellSuggestionsBatch,
+        (item) => !ignoredSpellKeys[makeSpellIgnoreKey(ideaId, item)] && predicate(item),
+      );
+      nextText = res.nextRichContent;
+      totalApplied = res.appliedCount;
+    }
+
+    if (totalApplied === 0 || nextText === activeIdea.content) return;
+
+    setPreCorrectionBackup({
+      ideaId,
+      content: activeIdea.content,
+    });
+
+    const existingVersions = activeIdea.versions ?? [];
+    const alreadyBackedUpExact = existingVersions.some(
+      (v) => v.fullContent === activeIdea.content,
+    );
+    const nextVersions = alreadyBackedUpExact
+      ? existingVersions
+      : [buildIdeaBackupSnapshot(activeIdea), ...existingVersions];
+
+    handleUpdateActiveIdea(ideaId, {
+      content: nextText,
+      versions: nextVersions,
+    });
+    showToast(buildFeedbackLabel(totalApplied));
+  };
+
+  const handleUndoLastIdeaCorrection = () => {
+    if (!activeIdea || !preCorrectionBackup || preCorrectionBackup.ideaId !== activeIdea.id) {
+      return;
+    }
+    const restored = preCorrectionBackup.content;
+    setPreCorrectionBackup(null);
+    handleUpdateActiveIdea(activeIdea.id, { content: restored });
+    showToast(`Se restauró el texto anterior de «${activeIdea.title}».`);
+  };
+
+  const handleSaveManualIdeaSnapshot = () => {
+    if (!activeIdea) return;
+    const snap = buildIdeaBackupSnapshot(activeIdea, 'Versión guardada');
+    handleUpdateActiveIdea(activeIdea.id, {
+      versions: [snap, ...(activeIdea.versions ?? [])],
+    });
+    showToast(`Versión registrada en el historial de «${activeIdea.title}».`);
+  };
+
+  const handleDownloadIdeasBackupTxt = () => {
+    const cleanTitle = (currentProjectTitle || 'Borradores_Noctabooks').trim();
+    const safeFilenameBase =
+      cleanTitle
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'Borradores_Noctabooks';
+    const dateStamp = new Date().toISOString().slice(0, 10);
+
+    const orderedIdeas = activeIdea
+      ? [activeIdea, ...ideas.filter((item) => item.id !== activeIdea.id)]
+      : ideas;
+
+    const ideasBlock =
+      orderedIdeas.length > 0
+        ? orderedIdeas
+            .map((item, idx) => {
+              const header = `============================================================\nNOTA ${idx + 1}: ${item.title || 'Sin título'} [${item.tag}]\nÚltimo guardado: ${item.updatedAt}\n============================================================`;
+              const plainBody = stripEditorialMarkupToPlainText(item.content || '');
+              const formattedBody = (plainBody || '(Borrador sin texto)').replace(
+                /^[ \t]*===\s*PAGINA\s*===[ \t]*$/gim,
+                '--- [Salto de página] ---',
+              );
+              return `${header}\n\n${formattedBody}`;
+            })
+            .join('\n\n\n')
+        : '(Sin borradores e ideas registrados todavía)';
+
+    const backupContent = [
+      `NOCTABOOKS — COPIA DE RESPALDO DE BORRADORES E IDEAS`,
+      `Obra asociada: ${cleanTitle}`,
+      `Autor/a: ${authorName || 'Autor/a Noctabooks'}`,
+      `Fecha de respaldo: ${new Date().toLocaleString('es-AR')}`,
+      `Total de notas privadas: ${ideas.length}`,
+      ``,
+      ideasBlock,
+      ``,
+    ].join('\n');
+
+    const blob = new Blob([`\uFEFF${backupContent}`], {
+      type: 'text/plain;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${safeFilenameBase}_borradores_ideas_${dateStamp}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+    showToast(
+      `Copia de respaldo descargada (${ideas.length} ${ideas.length === 1 ? 'borrador' : 'borradores'}) en formato .txt.`,
+    );
+  };
+
+  const handleOpenPromoFromActiveIdea = (explicitSelectedText?: string) => {
+    if (!activeIdea || !onCreatePromoQuote) return;
+    const selectedFromEditor =
+      explicitSelectedText?.trim() ||
+      paginatedEditorRef.current?.getSelectedText().trim() ||
+      '';
+    const fallbackExcerpt = extractDefaultPromoExcerpt(activeIdea.content);
+    onCreatePromoQuote({
+      quoteText: selectedFromEditor || fallbackExcerpt,
+      chapterTitle: activeIdea.title || 'Borrador / Adelanto',
+      chapterId: activeIdea.id,
+    });
+  };
+
   const handleConfirmDeleteIdea = () => {
     if (!ideaPendingDelete) return;
     const deletedTitle = ideaPendingDelete.title || 'Sin título';
@@ -213,11 +510,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
     if (activeIdeaId === ideaPendingDelete.id) {
       setActiveIdeaId(nextIdeas[0]?.id ?? '');
     }
-    const msg = `Se eliminó la nota privada «${deletedTitle}».`;
-    setFeedbackMsg(msg);
-    window.setTimeout(() => {
-      setFeedbackMsg((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    showToast(`Se eliminó la nota privada «${deletedTitle}».`);
   };
 
   const openConvertModal = (idea: PrivateIdeaNote) => {
@@ -258,16 +551,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
     return myPublishedNovels.filter((n) => n.title.trim().toLowerCase() !== cleanCurrent);
   }, [currentProjectTitle, myPublishedNovels]);
 
-  const fontOption =
-    EDITOR_FONT_OPTIONS.find((f) => f.id === prefs.font) ?? EDITOR_FONT_OPTIONS[0];
-  const isLightPaper = prefs.paper === 'blanca' || prefs.paper === 'crema';
-
-  const paperSheetClass =
-    prefs.paper === 'blanca'
-      ? 'write-paper-sheet-white border-[#E5DED3] bg-[#FFFFFF] text-[#1A1A1A] shadow-[0_14px_40px_rgba(0,0,0,0.45)]'
-      : prefs.paper === 'crema'
-        ? 'write-paper-sheet-cream border-[#DFD2B8] bg-[#F8F3E6] text-[#241C16] shadow-[0_14px_40px_rgba(0,0,0,0.4)]'
-        : 'write-paper-sheet-burgundy border-[#5C1624] bg-[#17090D] text-[#F5EFE6] shadow-xl';
+  const activeIdeaVersions = activeIdea?.versions ?? [];
 
   return (
     <div className="space-y-5">
@@ -284,7 +568,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
               <span>Borradores e Ideas</span>
             </h3>
             <p className="text-xs text-[#C9BFAF]">
-              Guardá escenas sueltas, diálogos, checklists de escenas o cartas con resaltado en colores suaves y autoguardado real.
+              Estudio completo con formato editorial, páginas, separadores dorados, corrector inteligente, historial de versiones, copia .txt y tarjetas promocionales.
             </p>
           </div>
 
@@ -368,7 +652,7 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
         )}
       </section>
 
-      {/* Cuaderno de 2 columnas: Tarjetas a la izquierda + Hoja aesthetic de escritura a la derecha */}
+      {/* Cuaderno de 2 columnas: Tarjetas a la izquierda + Editor paginado completo a la derecha */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Lista de Tarjetas / Notas Privadas */}
         <aside className="lg:col-span-4 rounded-2xl border border-[#3B161E] bg-[#140F11] p-4 space-y-3">
@@ -490,10 +774,10 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
           )}
         </aside>
 
-        {/* Área de escritura amplia con barra editorial completa + Checklist interactivo */}
+        {/* Área de escritura amplia con todas las herramientas de Escribir */}
         <div className="lg:col-span-8">
           {activeIdea ? (
-            <div className="space-y-3">
+            <div className="space-y-4">
               {/* Barra superior de la nota en borgoña y dorado */}
               <div className="rounded-2xl border border-[#5C1624] bg-[#140F11] p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -549,10 +833,62 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => openConvertModal(activeIdea)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-1.5 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors whitespace-nowrap"
+                      onClick={() => setShowSpellcheckPanel(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#5C1624] px-3 py-1.5 font-sans text-xs font-semibold text-[#FAF3E0] hover:bg-[#701B2D] transition-colors whitespace-nowrap shadow-xs"
+                      title="Revisar ortografía, tildes y puntuación editorial sin alterar nombres propios ni modismos"
                     >
-                      <BookPlus className="w-3.5 h-3.5" />
+                      <SpellCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Revisar ortografía y acentos</span>
+                      {spellSuggestions.length > 0 && (
+                        <span className="ml-0.5 rounded bg-[#D4AF37] px-1.5 py-0.2 text-[10px] font-bold text-[#0B090A]">
+                          {spellSuggestions.length}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowVersionHistoryModal(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
+                      title="Ver y restaurar versiones anteriores de esta idea o borrador"
+                    >
+                      <History className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Historial de versiones</span>
+                      {activeIdeaVersions.length > 0 && (
+                        <span className="ml-0.5 rounded bg-[#5C1624] border border-[#D4AF37]/40 px-1.5 py-0.2 text-[10px] font-semibold text-[#D4AF37]">
+                          {activeIdeaVersions.length}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadIdeasBackupTxt}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] px-2.5 py-1.5 font-sans text-xs font-medium text-[#C9BFAF] hover:border-[#D4AF37]/50 hover:text-[#F5EFE6] transition-colors whitespace-nowrap"
+                      title="Descargar copia de respaldo de tus borradores e ideas en archivo .txt"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>Descargar copia (.txt / respaldo)</span>
+                    </button>
+
+                    {onCreatePromoQuote && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenPromoFromActiveIdea()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 font-sans text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C] transition-colors whitespace-nowrap shadow-sm"
+                        title="Abrir el Editor Visual de Tarjetas para crear adelantos o citas promocionales"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>✨ Crear Cita / Adelanto</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => openConvertModal(activeIdea)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37] bg-[#5C1624] px-3.5 py-1.5 text-xs font-semibold text-[#FAF3E0] hover:bg-[#701B2D] transition-colors whitespace-nowrap"
+                    >
+                      <BookPlus className="w-3.5 h-3.5 text-[#D4AF37]" />
                       <span>Pasar a Capítulo de novela</span>
                     </button>
 
@@ -589,70 +925,67 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
                     );
                   })}
                 </div>
-              </div>
 
-              {/* Barra editorial completa con Checklist para Borradores e Ideas */}
-              <div className="sticky top-2 z-30">
-                <RichEditorialToolbar
-                  prefs={prefs}
-                  activeFormat={activeFormat}
-                  showChecklistButton={true}
-                  onUpdatePrefs={updatePrefs}
-                  onToggleFormat={(cmd) => surfaceRef.current?.toggleFormat(cmd)}
-                  onApplyHighlight={(colorId) => surfaceRef.current?.applyHighlight(colorId)}
-                  onRemoveHighlight={() => surfaceRef.current?.removeHighlight()}
-                  onApplyTextColor={(hex) => surfaceRef.current?.applyTextColor(hex)}
-                  onSetAlignment={(align) => surfaceRef.current?.setAlignment(align)}
-                  onInsertDivider={(sym) => surfaceRef.current?.insertOrnamentalDivider(sym)}
-                  onInsertBox={(box) => surfaceRef.current?.insertBox(box)}
-                  onInsertChecklist={() => surfaceRef.current?.insertChecklist()}
-                />
-              </div>
+                {/* Interruptor opcional de autocorrección segura (idéntico al de Capítulos) */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#251116]">
+                  <label className="inline-flex items-center gap-2.5 cursor-pointer select-none">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoCorrectTyping}
+                      onClick={() => setAutoCorrectTyping((prev) => !prev)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        autoCorrectTyping
+                          ? 'bg-[#D4AF37]'
+                          : 'bg-[#2B141A] border border-[#3B161E]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full transition-transform ${
+                          autoCorrectTyping
+                            ? 'translate-x-4.5 bg-[#0B090A]'
+                            : 'translate-x-1 bg-[#9C8D80]'
+                        }`}
+                      />
+                    </button>
+                    <span className="text-[11px] text-[#C9BFAF]">
+                      Corregir tildes y puntos automáticamente al escribir
+                    </span>
+                  </label>
 
-              {/* Hoja limpia tipo documento */}
-              <div className={`rounded-2xl border transition-colors ${paperSheetClass}`}>
-                <div
-                  className={`px-6 sm:px-14 pt-8 pb-4 border-b ${
-                    isLightPaper ? 'border-[#E6DFD3]' : 'border-[#34141D]'
-                  }`}
-                >
-                  <input
-                    ref={titleInputRef}
-                    key={`idea_title_${activeIdea.id}`}
-                    type="text"
-                    value={activeIdea.title}
-                    onChange={(e) =>
-                      handleUpdateActiveIdea(activeIdea.id, { title: e.target.value })
-                    }
-                    placeholder="Título de tu idea, escena o diálogo..."
-                    aria-label="Título de la idea o borrador"
-                    className={`w-full font-display text-2xl sm:text-3xl font-semibold bg-transparent focus:outline-none ${
-                      isLightPaper
-                        ? 'text-[#1F1915] placeholder-[#9B9489]'
-                        : 'text-[#F5EFE6] placeholder-[#7D6A6B]'
-                    }`}
-                  />
-                </div>
-
-                <div className="px-6 sm:px-14 py-6">
-                  <RichEditableSurface
-                    ref={surfaceRef}
-                    docKey={`idea_${activeIdea.id}`}
-                    value={activeIdea.content}
-                    placeholder="Escribí libremente tu escena suelta, diálogo, checklist o giro de trama... Seleccioná texto para subrayar con colores suaves o aplicar formato."
-                    isLightPaper={isLightPaper}
-                    fontClass={fontOption.className}
-                    fontSize={prefs.fontSize}
-                    ruledLines={prefs.ruledLines}
-                    minHeightPx={420}
-                    ariaLabel="Contenido de la idea o borrador"
-                    onActiveFormatChange={setActiveFormat}
-                    onChange={(nextContent) =>
-                      handleUpdateActiveIdea(activeIdea.id, { content: nextContent })
-                    }
-                  />
+                  <span className="text-[11px] text-[#9C8D80]">
+                    No altera nombres propios, modismos ni términos del Glosario ({protectedGlossaryTerms.length})
+                  </span>
                 </div>
               </div>
+
+              {/* Editor paginado completo idéntico a Escribir (con barra estética, 12 separadores, + Agregar página nueva, Checklist y Cita Promocional flotante) */}
+              <PaginatedChapterEditor
+                ref={paginatedEditorRef}
+                chapterId={`idea_${activeIdea.id}`}
+                chapterTitle={activeIdea.title}
+                content={activeIdea.content}
+                paperMode={paperMode}
+                editorPrefs={prefs}
+                onUpdateEditorPrefs={updatePrefs}
+                distractionFree={false}
+                autoCorrectTyping={autoCorrectTyping}
+                protectedGlossaryTerms={protectedGlossaryTerms}
+                showChecklistButton={true}
+                titlePlaceholder="Título de tu idea, escena o diálogo..."
+                untitledLabel="Nota sin título"
+                firstPagePlaceholder="Escribí libremente tu escena suelta, diálogo, checklist o giro de trama... Seleccioná texto para subrayar, dar formato o crear una Cita / Adelanto."
+                maxWidthClass="max-w-none"
+                onTitleChange={(nextTitle) =>
+                  handleUpdateActiveIdea(activeIdea.id, { title: nextTitle })
+                }
+                onContentChange={handlePaginatedIdeaChange}
+                onCreatePromoQuote={
+                  onCreatePromoQuote
+                    ? (selectedText) => handleOpenPromoFromActiveIdea(selectedText)
+                    : undefined
+                }
+              />
             </div>
           ) : (
             <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] p-10 text-center space-y-4">
@@ -677,6 +1010,148 @@ export const PrivateIdeasStudio: React.FC<PrivateIdeasStudioProps> = ({
           )}
         </div>
       </div>
+
+      {/* Modal: Historial de versiones del borrador / idea */}
+      {showVersionHistoryModal && activeIdea && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Historial de versiones del borrador"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 overflow-y-auto"
+        >
+          <div className="w-full max-w-2xl rounded-2xl border border-[#D4AF37]/45 bg-[#140F11] p-6 shadow-2xl space-y-4 my-auto max-h-[88vh] flex flex-col">
+            <div className="flex items-start justify-between gap-3 shrink-0">
+              <div>
+                <p className="text-[11px] uppercase tracking-widest text-[#D4AF37] font-semibold">
+                  Historial de Versiones · Borradores e Ideas
+                </p>
+                <h3 className="font-display text-2xl font-semibold text-[#F5EFE6] mt-0.5">
+                  {activeIdea.title || 'Nota sin título'}
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSaveManualIdeaSnapshot}
+                  className="rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#0B090A] hover:bg-[#E0BE4C]"
+                >
+                  Registrar versión actual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowVersionHistoryModal(false)}
+                  className="p-1.5 rounded-lg border border-[#3B161E] bg-[#0B090A] text-[#C9BFAF] hover:border-[#D4AF37]"
+                  aria-label="Cerrar historial"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+              {activeIdeaVersions.length === 0 ? (
+                <div className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-6 text-center space-y-2">
+                  <History className="w-7 h-7 text-[#D4AF37] mx-auto opacity-80" />
+                  <p className="text-xs font-medium text-[#F5EFE6]">
+                    Todavía no guardaste versiones de esta nota
+                  </p>
+                  <p className="text-[11px] text-[#9C8D80]">
+                    Tocá «Registrar versión actual» o usá el corrector ortográfico para respaldar copias automáticamente.
+                  </p>
+                </div>
+              ) : (
+                activeIdeaVersions.map((v) => (
+                  <div
+                    key={v.id}
+                    className="rounded-xl border border-[#2B141A] bg-[#0B090A] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-[#F5EFE6]">{v.chapterTitle}</p>
+                      <p className="text-xs text-[#A89A8E] mt-0.5 italic break-words">
+                        «{v.excerpt}»
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap sm:flex-col items-end gap-2 shrink-0 font-mono-tabular text-xs">
+                      <div className="text-right">
+                        <p className="text-[#D4AF37]">{v.timestamp}</p>
+                        <p className="text-[#9C8D80] mt-0.5">
+                          {v.wordCount} pal. · {v.authorshipHash}
+                        </p>
+                      </div>
+                      {typeof v.fullContent === 'string' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleUpdateActiveIdea(activeIdea.id, {
+                              content: v.fullContent!,
+                            });
+                            setShowVersionHistoryModal(false);
+                            showToast(`Versión restaurada en «${activeIdea.title}».`);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-2.5 py-1 font-sans text-[11px] font-medium text-[#FAF3E0] hover:bg-[#701B2D]"
+                        >
+                          <Undo2 className="w-3 h-3 text-[#D4AF37]" />
+                          <span>Restaurar versión</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Corrector Ortográfico y de Puntuación para Borradores e Ideas */}
+      {showSpellcheckPanel && activeIdea && (
+        <SpellcheckPanelModal
+          chapterTitle={activeIdea.title || 'Borrador privado'}
+          suggestions={spellSuggestions}
+          protectedTermsCount={protectedGlossaryTerms.length}
+          autoCorrectEnabled={autoCorrectTyping}
+          canUndoLastCorrection={Boolean(
+            preCorrectionBackup && preCorrectionBackup.ideaId === activeIdea.id,
+          )}
+          onToggleAutoCorrect={(next) => setAutoCorrectTyping(next)}
+          onApplyOne={(item) =>
+            applyIdeaSpellSuggestionsSafely(
+              [item],
+              `Corrección aplicada: «${item.original}» → «${item.replacement}».`,
+            )
+          }
+          onIgnoreOne={(item) => {
+            setIgnoredSpellKeys((prev) => ({
+              ...prev,
+              [makeSpellIgnoreKey(activeIdea.id, item)]: true,
+            }));
+          }}
+          onApplyAll={() => {
+            applyAllIdeaSpellSuggestionsSafely(
+              () => true,
+              (count) =>
+                `Se aplicaron ${count} correcciones de tildes, puntuación y ortografía. Tu borrador previo quedó guardado en Historial de versiones.`,
+            );
+          }}
+          onApplyAllTildesAndPunct={() => {
+            applyAllIdeaSpellSuggestionsSafely(
+              (s) => s.category === 'tilde' || s.category === 'puntuacion',
+              (count) =>
+                `Se aplicaron ${count} correcciones de tildes y puntuación. Tu borrador previo quedó guardado en Historial de versiones.`,
+            );
+          }}
+          onApplyAllOrthography={() => {
+            applyAllIdeaSpellSuggestionsSafely(
+              (s) => s.category === 'ortografia',
+              (count) =>
+                `Se aplicaron ${count} correcciones ortográficas evidentes. Tu borrador previo quedó guardado en Historial de versiones.`,
+            );
+          }}
+          onUndoLastCorrection={handleUndoLastIdeaCorrection}
+          onOpenVersionHistory={() => setShowVersionHistoryModal(true)}
+          onClose={() => setShowSpellcheckPanel(false)}
+        />
+      )}
 
       {/* Modal: Pasar a Capítulo de novela */}
       {ideaToConvert && (

@@ -276,33 +276,70 @@ export const QuoteCardCanvas: React.FC<QuoteCardCanvasProps> = ({
               style={{
                 flexShrink: 0,
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
+                flexDirection: 'column',
+                gap: '8px',
                 fontFamily: '"Plus Jakarta Sans", sans-serif',
-                paddingBottom: '8px',
+                paddingBottom: '6px',
               }}
             >
-              <span
+              <div
                 style={{
-                  fontSize: '10px',
-                  letterSpacing: '0.24em',
-                  textTransform: 'uppercase',
-                  color: design.accentColor || '#D4AF37',
-                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
                 }}
               >
-                NOCTABOOKS
-              </span>
-              <span
-                style={{
-                  color: design.accentColor || '#D4AF37',
-                  fontSize: '14px',
-                  lineHeight: 1,
-                }}
-              >
-                ☾
-              </span>
+                <span
+                  style={{
+                    fontSize: '10px',
+                    letterSpacing: '0.24em',
+                    textTransform: 'uppercase',
+                    color: design.accentColor || '#D4AF37',
+                    fontWeight: 700,
+                  }}
+                >
+                  NOCTABOOKS
+                </span>
+                <span
+                  style={{
+                    color: design.accentColor || '#D4AF37',
+                    fontSize: '14px',
+                    lineHeight: 1,
+                  }}
+                >
+                  ☾
+                </span>
+              </div>
+
+              {design.showPromoLabel && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      padding: '4px 12px',
+                      borderRadius: '9999px',
+                      border: `1px solid ${hexToRgba(design.accentColor || '#D4AF37', 0.6)}`,
+                      backgroundColor: hexToRgba(design.accentColor || '#D4AF37', 0.14),
+                      color: design.accentColor || '#D4AF37',
+                      fontSize: isHorizontal ? '9px' : '9.5px',
+                      fontWeight: 700,
+                      letterSpacing: '0.18em',
+                      textTransform: 'uppercase',
+                      lineHeight: 1.25,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {(design.promoLabelText || 'ADELANTO DEL CAPÍTULO').trim() ||
+                      'ADELANTO DEL CAPÍTULO'}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Quote Text Body */}

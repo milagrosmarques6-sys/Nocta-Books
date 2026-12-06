@@ -349,26 +349,36 @@ export const RichEditorialToolbar: React.FC<RichEditorialToolbarProps> = ({
           </button>
 
           {openMenu === 'dividers' && (
-            <div className="absolute left-0 top-full mt-1.5 z-50 w-56 rounded-xl border border-[#D4AF37]/50 bg-[#140F11] p-2.5 shadow-2xl space-y-1.5">
-              <p className="text-[11px] font-semibold text-[#D4AF37] px-1">
-                Separadores ornamentales
-              </p>
-              {ORNAMENTAL_DIVIDERS.map((div) => (
-                <button
-                  key={div.symbol}
-                  type="button"
-                  onClick={() => {
-                    onInsertDivider(div.symbol);
-                    setOpenMenu(null);
-                  }}
-                  className="w-full flex items-center justify-between rounded-lg border border-[#2B141A] bg-[#0B090A] px-3 py-2 text-xs text-[#FAF3E0] hover:border-[#D4AF37]"
-                >
-                  <span className="font-display text-[#D4AF37] font-semibold">
-                    {div.text}
-                  </span>
-                  <span className="text-[10px] text-[#9C8D80]">{div.label}</span>
-                </button>
-              ))}
+            <div className="absolute left-0 top-full mt-1.5 z-50 w-[min(92vw,440px)] max-h-[65vh] overflow-y-auto rounded-xl border border-[#D4AF37]/55 bg-[#140F11] p-3 shadow-2xl space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <p className="text-[11px] font-semibold text-[#D4AF37]">
+                  Separadores ornamentales ({ORNAMENTAL_DIVIDERS.length})
+                </p>
+                <span className="text-[10px] text-[#9C8D80]">Dorado #D4AF37</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {ORNAMENTAL_DIVIDERS.map((div) => (
+                  <button
+                    key={div.symbol}
+                    type="button"
+                    onClick={() => {
+                      onInsertDivider(div.symbol);
+                      setOpenMenu(null);
+                    }}
+                    className="w-full flex flex-col items-center justify-center gap-0.5 rounded-lg border border-[#2B141A] bg-[#0B090A] px-2.5 py-2 text-center hover:border-[#D4AF37] hover:bg-[#1E0F14] transition-colors"
+                  >
+                    <span className="font-display text-sm text-[#D4AF37] font-semibold tracking-wider whitespace-nowrap">
+                      {div.text}
+                    </span>
+                    <span className="text-[10px] text-[#C9BFAF] leading-tight">
+                      {div.label}
+                      {div.hint ? (
+                        <span className="text-[#9C8D80]"> · {div.hint}</span>
+                      ) : null}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>

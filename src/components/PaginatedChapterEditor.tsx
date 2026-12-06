@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { FilePlus2, Scissors, Trash2, X } from 'lucide-react';
 import {
   deleteChapterPage,
@@ -25,6 +34,11 @@ import {
 } from './RichEditableSurface';
 import { RichEditorialToolbar } from './RichEditorialToolbar';
 
+export interface PaginatedChapterEditorHandle {
+  getSelectedText: () => string;
+  focusTitle: (selectAll?: boolean) => void;
+}
+
 interface PaginatedChapterEditorProps {
   chapterId: string;
   chapterTitle: string;
@@ -35,8 +49,14 @@ interface PaginatedChapterEditorProps {
   distractionFree: boolean;
   autoCorrectTyping: boolean;
   protectedGlossaryTerms: string[];
+  showChecklistButton?: boolean;
+  titlePlaceholder?: string;
+  untitledLabel?: string;
+  firstPagePlaceholder?: string;
+  maxWidthClass?: string;
   onTitleChange: (nextTitle: string) => void;
   onContentChange: (nextContent: string, didAutoCorrect: boolean) => void;
+  onCreatePromoQuote?: (selectedText: string) => void;
 }
 
 interface PendingSelection {
@@ -83,22 +103,36 @@ function splicePageEdit(
   return { rawGlobalText, rawGlobalCursor };
 }
 
-export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
-  chapterId,
-  chapterTitle,
-  content,
-  paperMode,
-  editorPrefs: controlledPrefs,
-  onUpdateEditorPrefs,
-  distractionFree,
-  autoCorrectTyping,
-  protectedGlossaryTerms,
-  onTitleChange,
-  onContentChange,
-}) => {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const surfaceRefs = useRef<Array<RichEditableSurfaceHandle | null>>([]);
-  const pendingSelectionRef = useRef<PendingSelection | null>(null);
+export const PaginatedChapterEditor = forwardRef<
+  PaginatedChapterEditorHandle,
+  PaginatedChapterEditorProps
+>(
+  (
+    {
+      chapterId,
+      chapterTitle,
+      content,
+      paperMode,
+      editorPrefs: controlledPrefs,
+      onUpdateEditorPrefs,
+      distractionFree,
+      autoCorrectTyping,
+      protectedGlossaryTerms,
+      showChecklistButton = false,
+      titlePlaceholder = 'Título del capítulo...',
+      untitledLabel = 'Capítulo sin título',
+      firstPagePlaceholder = 'Comenzá a escribir aquí... Seleccioná cualquier frase para darle formato, resaltarla con colores suaves o insertar cartas y separadores.',
+      maxWidthClass = 'max-w-3xl',
+      onTitleChange,
+      onContentChange,
+      onCreatePromoQuote,
+    },
+    ref,
+  ) => {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const titleInputRef = useRef<HTMLInputElement | null>(null);
+    const surfaceRefs = useRef<Array<RichEditableSurfaceHandle | null>>([]);
+    const pendingSelectionRef = useRef<PendingSelection | null>(null);
 
   const [localPrefs, setLocalPrefs] = useState<EditorAestheticPrefs>(() =>
     loadEditorAestheticPrefs(paperMode),
@@ -424,6 +458,26 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
   const activeSurface =
     surfaceRefs.current[focusedPageIndex] ?? surfaceRefs.current[0] ?? null;
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      getSelectedText: () => {
+        for (const handle of surfaceRefs.current) {
+          const text = handle?.getSelectedPlainText().trim();
+          if (text) return text;
+        }
+        return '';
+      },
+      focusTitle: (selectAll = false) => {
+        titleInputRef.current?.focus();
+        if (selectAll) {
+          titleInputRef.current?.select();
+        }
+      },
+    }),
+    [],
+  );
+
   const fontOption =
     EDITOR_FONT_OPTIONS.find((f) => f.id === prefs.font) ?? EDITOR_FONT_OPTIONS[0];
   const isLightPaper = prefs.paper === 'blanca' || prefs.paper === 'crema';
@@ -445,13 +499,13 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="mx-auto max-w-3xl space-y-4">
+    <div ref={containerRef} className={`mx-auto ${maxWidthClass} space-y-4`}>
       {/* Barra editorial completa (Negrita, Cursiva, Subrayado, Tachado, 🖍️ Subrayar, Color, Alineación, Tamaño, Tipografías, Papel aesthetic, Separadores y Citas/Cartas) */}
       <div className="sticky top-2 z-30">
         <RichEditorialToolbar
           prefs={prefs}
           activeFormat={activeFormat}
-          showChecklistButton={false}
+          showChecklistButton={showChecklistButton}
           onUpdatePrefs={updatePrefs}
           onToggleFormat={(cmd) => activeSurface?.toggleFormat(cmd)}
           onApplyHighlight={(colorId) => activeSurface?.applyHighlight(colorId)}
@@ -460,6 +514,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
           onSetAlignment={(align) => activeSurface?.setAlignment(align)}
           onInsertDivider={(sym) => activeSurface?.insertOrnamentalDivider(sym)}
           onInsertBox={(box) => activeSurface?.insertBox(box)}
+          onInsertChecklist={() => activeSurface?.insertChecklist()}
         />
       </div>
 
@@ -526,10 +581,11 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
                     }`}
                   >
                     <input
+                      ref={titleInputRef}
                       type="text"
                       value={chapterTitle}
                       onChange={(e) => onTitleChange(e.target.value)}
-                      placeholder="Título del capítulo..."
+                      placeholder={titlePlaceholder}
                       className={`w-full font-display text-2xl sm:text-3xl font-semibold bg-transparent focus:outline-none ${
                         isLightPaper
                           ? 'text-[#1F1915] placeholder-[#7A726B]'
@@ -545,7 +601,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
                         : 'border-[#34141D] text-[#9C8D80]'
                     }`}
                   >
-                    <span className="truncate">{chapterTitle || 'Capítulo sin título'}</span>
+                    <span className="truncate">{chapterTitle || untitledLabel}</span>
                     <div className="flex items-center gap-2.5 shrink-0">
                       <span className="font-mono-tabular">
                         Página {pageIdx + 1} de {pages.length}
@@ -575,7 +631,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
                   value={page.text}
                   placeholder={
                     isFirst
-                      ? 'Comenzá a escribir aquí... Seleccioná cualquier frase para darle formato, resaltarla con colores suaves o insertar cartas y separadores.'
+                      ? firstPagePlaceholder
                       : 'Continuá escribiendo en esta página...'
                   }
                   isLightPaper={isLightPaper}
@@ -596,6 +652,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
                   onActiveFormatChange={setActiveFormat}
                   onChange={(nextLocal) => handleSurfaceChange(pageIdx, nextLocal)}
                   onKeyDown={(e) => handlePageKeyDown(pageIdx, e)}
+                  onCreatePromoQuote={onCreatePromoQuote}
                 />
 
                 <div
@@ -712,4 +769,7 @@ export const PaginatedChapterEditor: React.FC<PaginatedChapterEditorProps> = ({
       )}
     </div>
   );
-};
+  },
+);
+
+PaginatedChapterEditor.displayName = 'PaginatedChapterEditor';

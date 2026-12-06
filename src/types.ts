@@ -419,6 +419,7 @@ export interface PrivateIdeaNote {
   content: string;
   createdAt: string;
   updatedAt: string;
+  versions?: VersionSnapshot[];
 }
 
 export interface WritingProject {
@@ -585,6 +586,8 @@ export interface QuoteCardDesignConfig {
   overlayOpacity: number;
   imageContrast: number;
   showChapter: boolean;
+  showPromoLabel?: boolean;
+  promoLabelText?: string;
 }
 
 export interface SavedQuoteCard {

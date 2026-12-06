@@ -4,7 +4,19 @@ export type EditorFontStyle = 'serif' | 'sans' | 'typewriter' | 'handwriting';
 export type EditorPaperStyle = 'blanca' | 'crema' | 'nocturna';
 export type EditorHighlightColorId = 'amarillo' | 'dorado' | 'rosa' | 'celeste' | 'menta';
 export type EditorAlign = 'left' | 'center' | 'justify';
-export type OrnamentalDividerSymbol = '✦' | '🥀' | '🌙';
+export type OrnamentalDividerSymbol =
+  | '✦'
+  | '🥀'
+  | '🌸'
+  | '🌙'
+  | '🗡️'
+  | '👑'
+  | '🦋'
+  | '🔥'
+  | '🖤'
+  | '⚜️'
+  | '✧ ✦ ✧'
+  | '• • •';
 
 export interface EditorAestheticPrefs {
   font: EditorFontStyle;
@@ -99,11 +111,47 @@ export const ORNAMENTAL_DIVIDERS: Array<{
   symbol: OrnamentalDividerSymbol;
   text: string;
   label: string;
+  hint?: string;
 }> = [
-  { symbol: '✦', text: '─── ✦ ───', label: 'Estrella dorada' },
-  { symbol: '🥀', text: '─── 🥀 ───', label: 'Rosa marchita' },
-  { symbol: '🌙', text: '─── 🌙 ───', label: 'Luna nocturna' },
+  { symbol: '✦', text: '─── ✦ ───', label: 'Estrella clásica' },
+  { symbol: '🥀', text: '─── 🥀 ───', label: 'Rosa marchita', hint: 'Dark Romance' },
+  { symbol: '🌸', text: '─── 🌸 ───', label: 'Flor delicada' },
+  { symbol: '🌙', text: '─── 🌙 ───', label: 'Luna creciente' },
+  { symbol: '🗡️', text: '─── 🗡️ ───', label: 'Daga', hint: 'Fantasía / Suspenso' },
+  { symbol: '👑', text: '─── 👑 ───', label: 'Corona' },
+  { symbol: '🦋', text: '─── 🦋 ───', label: 'Mariposa' },
+  { symbol: '🔥', text: '─── 🔥 ───', label: 'Llama / Fuego' },
+  { symbol: '🖤', text: '─── 🖤 ───', label: 'Corazón oscuro' },
+  { symbol: '⚜️', text: '─── ⚜️ ───', label: 'Flor de lis' },
+  { symbol: '✧ ✦ ✧', text: '─── ✧ ✦ ✧ ───', label: 'Trío de destellos' },
+  { symbol: '• • •', text: '─── • • • ───', label: 'Tres puntos minimalistas' },
 ];
+
+function stripVariationSelectors(str: string): string {
+  return str.replace(/\uFE0F/g, '').trim();
+}
+
+export function findOrnamentalDivider(symbolOrText: string) {
+  const clean = stripVariationSelectors(symbolOrText);
+  return (
+    ORNAMENTAL_DIVIDERS.find(
+      (d) =>
+        d.symbol === symbolOrText ||
+        d.text === symbolOrText ||
+        stripVariationSelectors(d.symbol) === clean ||
+        stripVariationSelectors(d.text) === clean,
+    ) ?? ORNAMENTAL_DIVIDERS[0]
+  );
+}
+
+export function buildOrnamentalDividerBlockHtml(
+  symbol: OrnamentalDividerSymbol | string,
+  customText?: string,
+): string {
+  const info = findOrnamentalDivider(symbol);
+  const displayText = customText || info.text;
+  return `<div data-nb-divider="${escapeHtmlText(info.symbol)}" contenteditable="false"><span data-nb-divider-text="1">${escapeHtmlText(displayText)}</span><button type="button" data-nb-divider-remove="1" contenteditable="false" title="Eliminar separador" aria-label="Eliminar separador"><span aria-hidden="true">×</span><span class="nb-divider-remove-label">Eliminar</span></button></div>`;
+}
 
 export function loadEditorAestheticPrefs(fallbackPaper?: 'blanca' | 'nocturna'): EditorAestheticPrefs {
   if (typeof window === 'undefined') {
@@ -263,14 +311,18 @@ export function storedTextToEditorHtml(storedText: string): string {
     const divMatch = trimmed.match(/^<div\b[^>]*data-nb-divider="([^"]*)"[^>]*>[\s\S]*<\/div>$/i);
     if (divMatch) {
       const sym = divMatch[1] || '✦';
-      const divInfo = ORNAMENTAL_DIVIDERS.find((d) => d.symbol === sym) ?? ORNAMENTAL_DIVIDERS[0];
-      return `<div data-nb-divider="${divInfo.symbol}" contenteditable="false">${divInfo.text}</div>`;
+      const divInfo = findOrnamentalDivider(sym);
+      return buildOrnamentalDividerBlockHtml(divInfo.symbol, divInfo.text);
     }
 
     // Also accept plain ornamental divider text line
-    const plainDiv = ORNAMENTAL_DIVIDERS.find((d) => d.text === trimmed);
+    const plainDiv = ORNAMENTAL_DIVIDERS.find(
+      (d) =>
+        d.text === trimmed ||
+        stripVariationSelectors(d.text) === stripVariationSelectors(trimmed),
+    );
     if (plainDiv) {
-      return `<div data-nb-divider="${plainDiv.symbol}" contenteditable="false">${plainDiv.text}</div>`;
+      return buildOrnamentalDividerBlockHtml(plainDiv.symbol, plainDiv.text);
     }
 
     // Check checklist block
@@ -455,10 +507,10 @@ export function editorDomToStoredText(rootEl: HTMLElement): string {
 
     flushInlineAccumulator();
 
-    // Ornamental divider
+    // Ornamental divider (stores clean editorial HTML without editor-only remove button)
     if (el.hasAttribute('data-nb-divider')) {
       const sym = el.getAttribute('data-nb-divider') || '✦';
-      const divInfo = ORNAMENTAL_DIVIDERS.find((d) => d.symbol === sym) ?? ORNAMENTAL_DIVIDERS[0];
+      const divInfo = findOrnamentalDivider(sym);
       blocks.push(`<div data-nb-divider="${divInfo.symbol}">${divInfo.text}</div>`);
       continue;
     }
@@ -556,17 +608,21 @@ export function parseStoredParagraphBlock(rawPara: string): ParsedRichParagraph 
   const divMatch = trimmed.match(/^<div\b[^>]*data-nb-divider="([^"]*)"[^>]*>([\s\S]*)<\/div>$/i);
   if (divMatch) {
     const sym = divMatch[1] || '✦';
-    const info = ORNAMENTAL_DIVIDERS.find((d) => d.symbol === sym);
+    const info = findOrnamentalDivider(sym);
     return {
       kind: 'divider',
       align: 'center',
-      dividerSymbol: sym,
-      dividerText: info?.text ?? (stripEditorialMarkupToPlainText(divMatch[2]) || `─── ${sym} ───`),
+      dividerSymbol: info.symbol,
+      dividerText: info.text || (stripEditorialMarkupToPlainText(divMatch[2]) || `─── ${sym} ───`),
       innerHtml: '',
     };
   }
 
-  const plainDiv = ORNAMENTAL_DIVIDERS.find((d) => d.text === trimmed);
+  const plainDiv = ORNAMENTAL_DIVIDERS.find(
+    (d) =>
+      d.text === trimmed ||
+      stripVariationSelectors(d.text) === stripVariationSelectors(trimmed),
+  );
   if (plainDiv) {
     return {
       kind: 'divider',

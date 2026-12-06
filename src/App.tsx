@@ -5731,6 +5731,12 @@ export default function App() {
                 detail: `${rel.chapterTitle} se estrenará el ${formattedWhen}.`,
               });
             }}
+            onSaveQuoteCard={(card) => {
+              setSavedQuoteCards((prev) => {
+                const exists = prev.some((c) => c.id === card.id);
+                return exists ? prev.map((c) => (c.id === card.id ? card : c)) : [card, ...prev];
+              });
+            }}
             onAccountSuspended={handleAccountSuspended}
           />
         )}
