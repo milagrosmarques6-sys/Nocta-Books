@@ -141,9 +141,7 @@ function getGeminiClient(): GoogleGenAI | null {
 const suspendedAccounts = new Map<string, { email: string; reason: string; law: string; suspendedAt: string }>();
 const delegatedAdminEmails = new Set<string>();
 const PRIMARY_CREATOR_EMAILS = new Set([
-  'evelincazanda@gmail.com',
   'milagrosmarques6@gmail.com',
-  'noctabooks160@gmail.com',
 ]);
 let platformSettings = {
   creatorEmail: 'milagrosmarques6@gmail.com',
@@ -277,6 +275,153 @@ function saveChallengesToDisk() {
 function getChallengeKey(email: string, purpose: VerificationPurpose): string {
   return `${purpose}:${email.trim().toLowerCase()}`;
 }
+
+const USERS_BACKUP_FILE = path.join(os.tmpdir(), 'noctabooks-users-directory.json');
+const registeredUsersMap = new Map<string, Record<string, unknown>>();
+
+function normalizeServerEmail(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+function canonicalServerGmail(raw: string): string {
+  const clean = raw.trim().toLowerCase();
+  const [local, domain] = clean.split('@');
+  if (!domain) return clean;
+  if (domain === 'gmail.com' || domain === 'googlemail.com') {
+    return `${local.split('+')[0].replace(/\./g, '')}@gmail.com`;
+  }
+  return clean;
+}
+
+function mergeServerUserRecord(incomingRaw: Record<string, unknown>): Record<string, unknown> | null {
+  const cleanEmail = normalizeServerEmail(incomingRaw.email);
+  if (!cleanEmail || !cleanEmail.includes('@')) return null;
+
+  const existing = registeredUsersMap.get(cleanEmail) ?? {};
+  const isCreator = isAuthorizedCreatorEmail(cleanEmail);
+  const merged: Record<string, unknown> = {
+    ...existing,
+    ...incomingRaw,
+    email: cleanEmail,
+    id:
+      (typeof incomingRaw.id === 'string' && incomingRaw.id && incomingRaw.id !== 'usr_guest'
+        ? incomingRaw.id
+        : typeof existing.id === 'string' && existing.id && existing.id !== 'usr_guest'
+          ? existing.id
+          : `usr_${Buffer.from(cleanEmail).toString('hex').slice(0, 12)}`),
+    name:
+      (typeof incomingRaw.name === 'string' && incomingRaw.name.trim()
+        ? incomingRaw.name.trim()
+        : typeof existing.name === 'string' && existing.name.trim()
+          ? existing.name.trim()
+          : cleanEmail.split('@')[0]),
+    passwordHash:
+      (typeof incomingRaw.passwordHash === 'string' && incomingRaw.passwordHash) ||
+      (typeof existing.passwordHash === 'string' && existing.passwordHash) ||
+      undefined,
+    legalFirstName:
+      (typeof incomingRaw.legalFirstName === 'string' && incomingRaw.legalFirstName.trim()) ||
+      (typeof existing.legalFirstName === 'string' && existing.legalFirstName.trim()) ||
+      undefined,
+    legalLastName:
+      (typeof incomingRaw.legalLastName === 'string' && incomingRaw.legalLastName.trim()) ||
+      (typeof existing.legalLastName === 'string' && existing.legalLastName.trim()) ||
+      undefined,
+    dob:
+      (typeof incomingRaw.dob === 'string' && incomingRaw.dob) ||
+      (typeof existing.dob === 'string' && existing.dob) ||
+      '',
+    gmailVerified: Boolean(incomingRaw.gmailVerified ?? existing.gmailVerified ?? true),
+    acceptedLaws: Boolean(incomingRaw.acceptedLaws ?? existing.acceptedLaws ?? true),
+    acceptedCopyrightDeclaration: Boolean(
+      incomingRaw.acceptedCopyrightDeclaration ?? existing.acceptedCopyrightDeclaration ?? true,
+    ),
+    isCreator,
+    isFounder: isCreator || Boolean(incomingRaw.isFounder || existing.isFounder),
+    hasPlus: isCreator || Boolean(incomingRaw.hasPlus || existing.hasPlus),
+    hasAdminDelegation:
+      isCreator ||
+      delegatedAdminEmails.has(cleanEmail) ||
+      Boolean(incomingRaw.hasAdminDelegation || existing.hasAdminDelegation),
+    suspended: isCreator
+      ? false
+      : suspendedAccounts.has(cleanEmail) || Boolean(incomingRaw.suspended ?? existing.suspended),
+    role: isCreator
+      ? 'Creador/a de Noctabooks'
+      : (typeof incomingRaw.role === 'string' && incomingRaw.role !== 'Creador/a de Noctabooks'
+          ? incomingRaw.role
+          : typeof existing.role === 'string' && existing.role !== 'Creador/a de Noctabooks'
+            ? existing.role
+            : 'Lector/a y Escritor/a'),
+  };
+
+  for (const k of Object.keys(merged)) {
+    if (merged[k] === undefined || merged[k] === null) {
+      delete merged[k];
+    }
+  }
+  registeredUsersMap.set(cleanEmail, merged);
+  return merged;
+}
+
+function saveRegisteredUsersToDisk() {
+  try {
+    fs.writeFileSync(
+      USERS_BACKUP_FILE,
+      JSON.stringify(Array.from(registeredUsersMap.values())),
+      { mode: 0o600 },
+    );
+  } catch {
+    // Keep in memory if disk write fails
+  }
+}
+
+try {
+  if (fs.existsSync(USERS_BACKUP_FILE)) {
+    const rawUsers = JSON.parse(fs.readFileSync(USERS_BACKUP_FILE, 'utf8')) as unknown;
+    if (Array.isArray(rawUsers)) {
+      for (const item of rawUsers) {
+        if (item && typeof item === 'object') {
+          mergeServerUserRecord(item as Record<string, unknown>);
+        }
+      }
+    }
+  }
+} catch {
+  // Ignore corrupted backup file
+}
+
+// Recover any user emails from persisted Web Push subscriptions, verification challenges, delegated admins & reports
+for (const item of pushSubscriptions.values()) {
+  const em = normalizeServerEmail(item.userEmail);
+  if (em && em.includes('@')) {
+    mergeServerUserRecord({ email: em });
+  }
+}
+for (const key of emailVerificationChallenges.keys()) {
+  const idx = key.indexOf(':');
+  const em = idx >= 0 ? normalizeServerEmail(key.slice(idx + 1)) : '';
+  if (em && em.includes('@')) {
+    mergeServerUserRecord({ email: em });
+  }
+}
+for (const em of delegatedAdminEmails) {
+  mergeServerUserRecord({ email: em, hasAdminDelegation: true });
+}
+mergeServerUserRecord({
+  id: 'usr_creator_milagros',
+  name: 'Milagros Marqués',
+  legalFirstName: 'Milagros',
+  legalLastName: 'Marqués',
+  email: 'milagrosmarques6@gmail.com',
+  isCreator: true,
+  isFounder: true,
+  hasPlus: true,
+  hasAdminDelegation: true,
+  role: 'Creador/a de Noctabooks',
+  referralCode: 'NOCTA-MILAGROS',
+});
+saveRegisteredUsersToDisk();
 
 function hashVerificationCode(
   email: string,
@@ -503,6 +648,10 @@ async function startServer() {
       deviceLabel: resolvedLabel,
     });
     savePushSubscriptionsToDisk();
+    if (cleanEmail && cleanEmail.includes('@')) {
+      mergeServerUserRecord({ email: cleanEmail });
+      saveRegisteredUsersToDisk();
+    }
     return res.json({ ok: true, totalSubscriptions: pushSubscriptions.size });
   });
 
@@ -684,6 +833,70 @@ async function startServer() {
       return res.json({ suspended: true, reason: record.reason, law: record.law, suspendedAt: record.suspendedAt });
     }
     return res.json({ suspended: false });
+  });
+
+  // Persistent registered users backup endpoints (unbounded directory sync + lookup)
+  app.get('/api/auth/users', (_req, res) => {
+    return res.json({
+      ok: true,
+      count: registeredUsersMap.size,
+      users: Array.from(registeredUsersMap.values()),
+    });
+  });
+
+  app.post('/api/auth/users/sync', (req, res) => {
+    const { users, user } = req.body ?? {};
+    const incomingList: unknown[] = Array.isArray(users)
+      ? users
+      : user && typeof user === 'object'
+        ? [user]
+        : [];
+    for (const item of incomingList) {
+      if (item && typeof item === 'object') {
+        mergeServerUserRecord(item as Record<string, unknown>);
+      }
+    }
+    saveRegisteredUsersToDisk();
+    return res.json({
+      ok: true,
+      count: registeredUsersMap.size,
+      users: Array.from(registeredUsersMap.values()),
+    });
+  });
+
+  app.get('/api/auth/lookup', (req, res) => {
+    const clean = normalizeServerEmail(req.query.email);
+    if (!clean || !clean.includes('@')) {
+      return res.json({ ok: false, user: null });
+    }
+    const direct = registeredUsersMap.get(clean);
+    if (direct) {
+      return res.json({ ok: true, user: direct });
+    }
+    const targetCanonical = canonicalServerGmail(clean);
+    for (const [keyEmail, record] of registeredUsersMap.entries()) {
+      if (canonicalServerGmail(keyEmail) === targetCanonical) {
+        return res.json({ ok: true, user: record });
+      }
+    }
+    for (const item of pushSubscriptions.values()) {
+      const subEmail = normalizeServerEmail(item.userEmail);
+      if (subEmail && canonicalServerGmail(subEmail) === targetCanonical) {
+        const recovered = mergeServerUserRecord({ email: subEmail });
+        saveRegisteredUsersToDisk();
+        return res.json({ ok: true, user: recovered });
+      }
+    }
+    for (const challengeKey of emailVerificationChallenges.keys()) {
+      const idx = challengeKey.indexOf(':');
+      const chEmail = idx >= 0 ? normalizeServerEmail(challengeKey.slice(idx + 1)) : '';
+      if (chEmail && canonicalServerGmail(chEmail) === targetCanonical) {
+        const recovered = mergeServerUserRecord({ email: chEmail });
+        saveRegisteredUsersToDisk();
+        return res.json({ ok: true, user: recovered });
+      }
+    }
+    return res.json({ ok: false, user: null });
   });
 
   // Platform config (Creator Settings: Maintenance Mode & Noctabooks Laws — omit creatorEmail from public response)
@@ -915,23 +1128,29 @@ async function startServer() {
     emailVerificationChallenges.delete(getChallengeKey(cleanEmail, 'register'));
 
     const isPrimaryCreator = isAuthorizedCreatorEmail(cleanEmail);
+    const createdUser = {
+      id: `usr_${Buffer.from(cleanEmail).toString('hex').slice(0, 10)}`,
+      name: cleanName,
+      legalFirstName: cleanFirst,
+      legalLastName: cleanLast,
+      email: cleanEmail,
+      gmailVerified: true,
+      dob: String(dob),
+      acceptedLaws: true,
+      acceptedCopyrightDeclaration: true,
+      isCreator: isPrimaryCreator,
+      isFounder: isPrimaryCreator,
+      hasPlus: isPrimaryCreator,
+      hasAdminDelegation: delegatedAdminEmails.has(cleanEmail),
+      role: isPrimaryCreator ? 'Creador/a de Noctabooks' : 'Lector/a y Escritor/a',
+      createdAt: new Date().toISOString(),
+    };
+    mergeServerUserRecord(createdUser);
+    saveRegisteredUsersToDisk();
     return res.json({
       ok: true,
       gmailVerified: true,
-      user: {
-        id: `usr_${Buffer.from(cleanEmail).toString('hex').slice(0, 10)}`,
-        name: cleanName,
-        email: cleanEmail,
-        dob: String(dob),
-        acceptedLaws: true,
-        acceptedCopyrightDeclaration: true,
-        isCreator: isPrimaryCreator,
-        isFounder: isPrimaryCreator,
-        hasPlus: isPrimaryCreator,
-        hasAdminDelegation: delegatedAdminEmails.has(cleanEmail),
-        role: isPrimaryCreator ? 'Creador/a de Noctabooks' : 'Lector/a y Escritor/a',
-        createdAt: new Date().toISOString(),
-      },
+      user: createdUser,
     });
   });
 

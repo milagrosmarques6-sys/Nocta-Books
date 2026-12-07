@@ -351,11 +351,16 @@ export async function recoverAllAccountsFromFirestore(
     COLLECTIONS.LIVE_ROOMS,
     COLLECTIONS.REVIEWS,
     COLLECTIONS.FAN_CLUB,
+    COLLECTIONS.FOUNDERS,
+    COLLECTIONS.READING_LISTS,
+    COLLECTIONS.AWARDS,
+    COLLECTIONS.CREATOR_NOTIFICATIONS,
     COLLECTIONS.HELP_MESSAGES,
     COLLECTIONS.FOUNDER_CODES,
     COLLECTIONS.REPORTS,
     COLLECTIONS.READING_STATES,
     COLLECTIONS.USER_NOTIFICATIONS,
+    COLLECTIONS.PLATFORM,
   ];
 
   const [settledCollections, workspacesResult] = await Promise.all([
@@ -364,10 +369,49 @@ export async function recoverAllAccountsFromFirestore(
   ]);
 
   const collected: UserAccount[] = [];
-  for (const res of settledCollections) {
-    if (res.status !== 'fulfilled') continue;
+  const liveRoomIds: string[] = [];
+
+  for (let idx = 0; idx < collectionsToScan.length; idx++) {
+    const colName = collectionsToScan[idx];
+    const res = settledCollections[idx];
+    if (!res || res.status !== 'fulfilled') continue;
+
     res.value.forEach((docSnap) => {
-      collected.push(...extractAccountsFromUnknown(docSnap.data(), configuredCreatorEmail));
+      const data = docSnap.data();
+      collected.push(...extractAccountsFromUnknown(data, configuredCreatorEmail));
+
+      if (colName === COLLECTIONS.LIVE_ROOMS && docSnap.id) {
+        liveRoomIds.push(docSnap.id);
+      }
+
+      if (
+        colName === COLLECTIONS.USERS ||
+        colName === COLLECTIONS.USER_NOTIFICATIONS ||
+        colName === COLLECTIONS.READING_STATES
+      ) {
+        const candidateDocKey =
+          colName === COLLECTIONS.READING_STATES
+            ? docSnap.id.split('__')[0]
+            : docSnap.id;
+        const decodedEmail = docIdToEmail(candidateDocKey);
+        if (decodedEmail) {
+          const norm = normalizeUserAccountRecord(
+            {
+              id: `usr_${emailToDocId(decodedEmail)}`,
+              email: decodedEmail,
+              name:
+                typeof (data as { authorName?: unknown })?.authorName === 'string'
+                  ? String((data as { authorName?: string }).authorName)
+                  : decodedEmail.split('@')[0],
+              gmailVerified: true,
+              acceptedLaws: true,
+              acceptedCopyrightDeclaration: true,
+            },
+            configuredCreatorEmail,
+          );
+          if (norm) collected.push(norm);
+        }
+      }
     });
   }
 
@@ -396,6 +440,44 @@ export async function recoverAllAccountsFromFirestore(
         if (norm) collected.push(norm);
       }
     });
+  }
+
+  // Also scan liveRooms subcollections (messages, viewers, signaling) for any viewer/participant emails
+  if (liveRoomIds.length > 0) {
+    const subSettled = await Promise.allSettled(
+      liveRoomIds.flatMap((roomId) => [
+        getDocs(collection(db, COLLECTIONS.LIVE_ROOMS, roomId, 'messages')),
+        getDocs(collection(db, COLLECTIONS.LIVE_ROOMS, roomId, 'viewers')),
+        getDocs(collection(db, COLLECTIONS.LIVE_ROOMS, roomId, 'signaling')),
+      ]),
+    );
+    for (const subRes of subSettled) {
+      if (subRes.status !== 'fulfilled') continue;
+      subRes.value.forEach((subDoc) => {
+        const subData = subDoc.data() as Record<string, unknown>;
+        collected.push(...extractAccountsFromUnknown(subData, configuredCreatorEmail));
+        if (typeof subData.viewerDocId === 'string') {
+          const viewerEmail = docIdToEmail(subData.viewerDocId);
+          if (viewerEmail) {
+            const norm = normalizeUserAccountRecord(
+              {
+                id: `usr_${emailToDocId(viewerEmail)}`,
+                email: viewerEmail,
+                name:
+                  typeof subData.viewerName === 'string' && subData.viewerName.trim()
+                    ? subData.viewerName.trim()
+                    : viewerEmail.split('@')[0],
+                gmailVerified: true,
+                acceptedLaws: true,
+                acceptedCopyrightDeclaration: true,
+              },
+              configuredCreatorEmail,
+            );
+            if (norm) collected.push(norm);
+          }
+        }
+      });
+    }
   }
 
   return collected;

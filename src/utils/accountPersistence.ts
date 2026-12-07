@@ -460,14 +460,55 @@ const FIRESTORE_ALLOWED_USER_KEYS = new Set<string>([
   'recoveryCodeHash',
 ]);
 
+const FIRESTORE_STRING_MAX_LENGTHS: Record<string, number> = {
+  dob: 32,
+  bio: 2000,
+  role: 120,
+  createdAt: 64,
+  themePreference: 40,
+  referralCode: 64,
+  referredByCode: 64,
+  passwordHash: 256,
+  legalFirstName: 120,
+  legalLastName: 120,
+  securityQuestion: 256,
+  securityAnswerHash: 256,
+  recoveryCodeHash: 256,
+};
+
+const FIRESTORE_BOOLEAN_KEYS = new Set<string>([
+  'acceptedLaws',
+  'isFounder',
+  'isCreator',
+  'hasAdminDelegation',
+  'hasPlus',
+  'suspended',
+  'acceptedCopyrightDeclaration',
+  'plusWaitlistJoined',
+  'gmailVerified',
+]);
+
+function stripUndefinedDeep(obj: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'object' && !Array.isArray(v)) {
+      clean[k] = stripUndefinedDeep(v as Record<string, unknown>);
+    } else {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
 export function sanitizeUserForFirestore(
   account: UserAccount,
 ): Record<string, unknown> {
-  const cleanEmail = normalizeEmail(account.email);
+  const cleanEmail = normalizeEmail(account.email).slice(0, 320);
   const safeId =
     typeof account.id === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(account.id)
       ? account.id
-      : `usr_${emailToDocId(cleanEmail || 'guest')}`;
+      : `usr_${emailToDocId(cleanEmail || 'guest')}`.slice(0, 256);
   const safeName =
     (typeof account.name === 'string' && account.name.trim()) ||
     cleanEmail.split('@')[0] ||
@@ -476,15 +517,44 @@ export function sanitizeUserForFirestore(
   const sanitized: Record<string, unknown> = {
     id: safeId,
     name: safeName.slice(0, 120),
-    email: cleanEmail.slice(0, 320),
+    email: cleanEmail,
   };
 
   for (const key of Object.keys(account) as Array<keyof UserAccount>) {
     if (key === 'id' || key === 'name' || key === 'email') continue;
     if (!FIRESTORE_ALLOWED_USER_KEYS.has(key)) continue;
     const val = account[key];
-    if (val === undefined) continue;
-    sanitized[key] = val;
+    if (val === undefined || val === null) continue;
+
+    if (key in FIRESTORE_STRING_MAX_LENGTHS) {
+      if (typeof val === 'string') {
+        sanitized[key] = val.slice(0, FIRESTORE_STRING_MAX_LENGTHS[key]);
+      }
+      continue;
+    }
+
+    if (FIRESTORE_BOOLEAN_KEYS.has(key)) {
+      if (typeof val === 'boolean') {
+        sanitized[key] = val;
+      }
+      continue;
+    }
+
+    if (key === 'referredEmails') {
+      if (Array.isArray(val)) {
+        sanitized[key] = val
+          .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+          .map((item) => item.trim().toLowerCase().slice(0, 320))
+          .slice(0, 500);
+      }
+      continue;
+    }
+
+    if (key === 'notificationPreferences' || key === 'readingGoal') {
+      if (typeof val === 'object' && !Array.isArray(val)) {
+        sanitized[key] = stripUndefinedDeep(val as unknown as Record<string, unknown>);
+      }
+    }
   }
 
   return sanitized;
@@ -504,6 +574,9 @@ export function findUserByEmailInList(
 const NON_ACCOUNT_PLACEHOLDER_EMAILS = new Set([
   'anonima@noctabooks.app',
   'noctabooks@noctabooks.app',
+  'tunombre@gmail.com',
+  'ejemplo@gmail.com',
+  'example@gmail.com',
   'guest',
 ]);
 
@@ -557,8 +630,7 @@ function extractEmailsFromString(raw: string): string[] {
     .filter(
       (em) =>
         isLikelyEmail(em) &&
-        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(em) &&
-        !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(em),
+        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(em),
     );
 }
 
@@ -575,8 +647,7 @@ function buildRecoveredStub(
   const cleanEmail = normalizeEmail(params.email);
   if (
     !isLikelyEmail(cleanEmail) ||
-    NON_ACCOUNT_PLACEHOLDER_EMAILS.has(cleanEmail) ||
-    LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanEmail)
+    NON_ACCOUNT_PLACEHOLDER_EMAILS.has(cleanEmail)
   ) {
     return null;
   }
@@ -638,10 +709,7 @@ export function extractAccountsFromUnknown(
     const val = obj[field];
     if (typeof val === 'string' && isLikelyEmail(val)) {
       const clean = normalizeEmail(val);
-      if (
-        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(clean) &&
-        !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(clean)
-      ) {
+      if (!NON_ACCOUNT_PLACEHOLDER_EMAILS.has(clean)) {
         const norm = normalizeUserAccountRecord({ ...obj, email: clean }, configuredCreatorEmail);
         if (norm) results.push(norm);
       }
@@ -736,18 +804,18 @@ export function extractAccountsFromUnknown(
 
   // 5. Walk ALL object entries without artificial limits so nested users/accounts/comments/sessions/maps are never missed
   for (const [key, val] of Object.entries(obj)) {
-    if (isLikelyEmail(key)) {
-      const cleanKey = normalizeEmail(key);
-      if (
-        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(cleanKey) &&
-        !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanKey)
-      ) {
+    const decodedKeyEmail = isLikelyEmail(key)
+      ? normalizeEmail(key)
+      : docIdToEmail(key);
+
+    if (decodedKeyEmail) {
+      if (!NON_ACCOUNT_PLACEHOLDER_EMAILS.has(decodedKeyEmail)) {
         if (val && typeof val === 'object' && !Array.isArray(val)) {
           const valObj = val as Record<string, unknown>;
           const norm = normalizeUserAccountRecord(
             {
               ...valObj,
-              email: cleanKey,
+              email: decodedKeyEmail,
               suspended:
                 typeof valObj.reason === 'string' && typeof valObj.law === 'string'
                   ? true
@@ -757,13 +825,55 @@ export function extractAccountsFromUnknown(
           );
           if (norm) results.push(norm);
         } else {
-          const stub = buildRecoveredStub({ email: cleanKey }, configuredCreatorEmail);
+          const stub = buildRecoveredStub({ email: decodedKeyEmail }, configuredCreatorEmail);
           if (stub) results.push(stub);
         }
       }
     }
 
     if (SKIP_RECURSION_KEYS.has(key)) continue;
+
+    if (typeof val === 'string') {
+      const trimmedVal = val.trim();
+      if (
+        (trimmedVal.startsWith('{') || trimmedVal.startsWith('[') || trimmedVal.startsWith('"')) &&
+        depth < 14
+      ) {
+        try {
+          let nestedParsed: unknown = JSON.parse(trimmedVal);
+          let unwrap = 0;
+          while (typeof nestedParsed === 'string' && unwrap < 3) {
+            const innerTrimmed = nestedParsed.trim();
+            if (!innerTrimmed.startsWith('{') && !innerTrimmed.startsWith('[') && !innerTrimmed.startsWith('"')) {
+              break;
+            }
+            nestedParsed = JSON.parse(innerTrimmed);
+            unwrap++;
+          }
+          if (nestedParsed && typeof nestedParsed === 'object') {
+            results.push(
+              ...extractAccountsFromUnknown(
+                nestedParsed,
+                configuredCreatorEmail,
+                depth + 1,
+                visited,
+              ),
+            );
+            continue;
+          }
+        } catch {
+          // Fall through to plain email extraction below
+        }
+      }
+      if (trimmedVal.includes('@')) {
+        for (const em of extractEmailsFromString(trimmedVal)) {
+          const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+          if (stub) results.push(stub);
+        }
+      }
+      continue;
+    }
+
     if (val && typeof val === 'object') {
       results.push(
         ...extractAccountsFromUnknown(val, configuredCreatorEmail, depth + 1, visited),
@@ -809,17 +919,28 @@ function scanBrowserStorageForAllAccounts(
     if (!raw) return;
     const trimmed = raw.trim();
     if (!trimmed) return;
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) {
       try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        recovered.push(...extractAccountsFromUnknown(parsed, configuredCreatorEmail));
-        return;
+        let parsed: unknown = JSON.parse(trimmed);
+        let unwrap = 0;
+        while (typeof parsed === 'string' && unwrap < 3) {
+          const innerTrimmed = parsed.trim();
+          if (!innerTrimmed.startsWith('{') && !innerTrimmed.startsWith('[') && !innerTrimmed.startsWith('"')) {
+            break;
+          }
+          parsed = JSON.parse(innerTrimmed);
+          unwrap++;
+        }
+        if (parsed && typeof parsed === 'object') {
+          recovered.push(...extractAccountsFromUnknown(parsed, configuredCreatorEmail));
+          return;
+        }
       } catch {
         // Fall through to string email extraction below
       }
     }
-    // Extract plain email strings (e.g. session keys or comma/newline separated backups)
-    if (trimmed.includes('@') && trimmed.length <= 20000) {
+    // Extract plain email strings (e.g. session keys or serialized backups of any size)
+    if (trimmed.includes('@')) {
       for (const em of extractEmailsFromString(trimmed)) {
         const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
         if (stub) recovered.push(stub);
@@ -896,6 +1017,12 @@ function scanBrowserStorageForAllAccounts(
           const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
           if (stub) recovered.push(stub);
         }
+      } else {
+        const decodedKey = docIdToEmail(key);
+        if (decodedKey) {
+          const stub = buildRecoveredStub({ email: decodedKey }, configuredCreatorEmail);
+          if (stub) recovered.push(stub);
+        }
       }
 
       if (rawVal) {
@@ -913,8 +1040,28 @@ function scanBrowserStorageForAllAccounts(
             const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
             if (stub) recovered.push(stub);
           }
+        } else {
+          const decodedSKey = docIdToEmail(sKey);
+          if (decodedSKey) {
+            const stub = buildRecoveredStub({ email: decodedSKey }, configuredCreatorEmail);
+            if (stub) recovered.push(stub);
+          }
         }
         tryParseAndCollect(window.sessionStorage.getItem(sKey));
+      }
+    }
+
+    // Scan browser cookies in case any session/account email was stored there
+    if (typeof document !== 'undefined' && document.cookie) {
+      let decodedCookie = document.cookie;
+      try {
+        decodedCookie = decodeURIComponent(document.cookie);
+      } catch {
+        // Use raw cookie
+      }
+      for (const em of extractEmailsFromString(decodedCookie)) {
+        const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+        if (stub) recovered.push(stub);
       }
     }
   } catch {
@@ -971,39 +1118,124 @@ export async function scanIndexedDbForAccounts(
   configuredCreatorEmail?: string | null,
 ): Promise<UserAccount[]> {
   if (typeof indexedDB === 'undefined') return [];
+  const recovered: UserAccount[] = [];
+
   try {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('NoctabooksOfflineDB', 1);
-      req.onupgradeneeded = () => {
-        const database = req.result;
-        if (!database.objectStoreNames.contains('kv_store')) {
-          database.createObjectStore('kv_store');
+    const dbTargets: Array<{ name: string; version?: number }> = [
+      { name: 'NoctabooksOfflineDB', version: 1 },
+    ];
+    const seenDbNames = new Set<string>(['NoctabooksOfflineDB']);
+
+    const idbFactory = indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string; version?: number }>>;
+    };
+    if (typeof idbFactory.databases === 'function') {
+      try {
+        const listed = await idbFactory.databases();
+        for (const info of listed) {
+          if (info?.name && !seenDbNames.has(info.name)) {
+            seenDbNames.add(info.name);
+            dbTargets.push({ name: info.name, version: info.version });
+          }
         }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
-    });
-
-    const values = await new Promise<unknown[]>((resolve, reject) => {
-      const tx = db.transaction('kv_store', 'readonly');
-      const store = tx.objectStore('kv_store');
-      if (typeof store.getAll === 'function') {
-        const getAllReq = store.getAll();
-        getAllReq.onsuccess = () => resolve(Array.isArray(getAllReq.result) ? getAllReq.result : []);
-        getAllReq.onerror = () => reject(getAllReq.error);
-      } else {
-        resolve([]);
+      } catch {
+        // Ignore browsers blocking indexedDB.databases()
       }
-    });
-
-    const recovered: UserAccount[] = [];
-    for (const val of values) {
-      recovered.push(...extractAccountsFromUnknown(val, configuredCreatorEmail));
     }
-    return recovered;
+
+    for (const target of dbTargets) {
+      try {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req =
+            target.name === 'NoctabooksOfflineDB'
+              ? indexedDB.open(target.name, 1)
+              : indexedDB.open(target.name);
+          req.onupgradeneeded = () => {
+            if (target.name === 'NoctabooksOfflineDB') {
+              const database = req.result;
+              if (!database.objectStoreNames.contains('kv_store')) {
+                database.createObjectStore('kv_store');
+              }
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+
+        try {
+          const storeNames = Array.from(db.objectStoreNames);
+          for (const storeName of storeNames) {
+            try {
+              const { keys, values } = await new Promise<{
+                keys: unknown[];
+                values: unknown[];
+              }>((resolve) => {
+                const tx = db.transaction(storeName, 'readonly');
+                const store = tx.objectStore(storeName);
+                let resolvedKeys: unknown[] = [];
+                let resolvedVals: unknown[] = [];
+
+                const finish = () => resolve({ keys: resolvedKeys, values: resolvedVals });
+                tx.oncomplete = finish;
+                tx.onerror = finish;
+                tx.onabort = finish;
+
+                if (typeof store.getAll === 'function') {
+                  const valsReq = store.getAll();
+                  valsReq.onsuccess = () => {
+                    resolvedVals = Array.isArray(valsReq.result) ? valsReq.result : [];
+                  };
+                }
+                if (typeof store.getAllKeys === 'function') {
+                  const keysReq = store.getAllKeys();
+                  keysReq.onsuccess = () => {
+                    resolvedKeys = Array.isArray(keysReq.result) ? keysReq.result : [];
+                  };
+                }
+              });
+
+              for (const k of keys) {
+                if (typeof k === 'string') {
+                  for (const em of extractEmailsFromString(k)) {
+                    const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+                    if (stub) recovered.push(stub);
+                  }
+                  const decodedKey = docIdToEmail(k);
+                  if (decodedKey) {
+                    const stub = buildRecoveredStub({ email: decodedKey }, configuredCreatorEmail);
+                    if (stub) recovered.push(stub);
+                  }
+                } else if (k && typeof k === 'object') {
+                  recovered.push(...extractAccountsFromUnknown(k, configuredCreatorEmail));
+                }
+              }
+
+              for (const val of values) {
+                if (typeof val === 'string') {
+                  for (const em of extractEmailsFromString(val)) {
+                    const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+                    if (stub) recovered.push(stub);
+                  }
+                } else {
+                  recovered.push(...extractAccountsFromUnknown(val, configuredCreatorEmail));
+                }
+              }
+            } catch {
+              // Ignore unreadable store
+            }
+          }
+        } finally {
+          db.close();
+        }
+      } catch {
+        // Ignore unreadable IndexedDB database
+      }
+    }
   } catch {
-    return [];
+    // Ignore top-level IndexedDB failure
   }
+
+  return recovered;
 }
 
 export function readAndMigrateSessionEmail(): string | null {
@@ -1050,4 +1282,53 @@ export function upsertUserInStorage(
   );
   saveUsersDirectoryToStorage(next);
   return next;
+}
+
+export async function fetchUsersFromServer(
+  configuredCreatorEmail?: string | null,
+): Promise<UserAccount[]> {
+  if (typeof fetch === 'undefined') return [];
+  try {
+    const res = await fetch('/api/auth/users');
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { users?: unknown[] };
+    if (!Array.isArray(data.users)) return [];
+    return data.users
+      .map((u) => normalizeUserAccountRecord(u, configuredCreatorEmail))
+      .filter((u): u is UserAccount => Boolean(u));
+  } catch {
+    return [];
+  }
+}
+
+export async function lookupUserOnServer(
+  rawEmail: string,
+  configuredCreatorEmail?: string | null,
+): Promise<UserAccount | null> {
+  const clean = normalizeEmail(rawEmail);
+  if (!clean || typeof fetch === 'undefined') return null;
+  try {
+    const res = await fetch(`/api/auth/lookup?email=${encodeURIComponent(clean)}`);
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as { user?: unknown };
+    if (!data.user) return null;
+    return normalizeUserAccountRecord(data.user, configuredCreatorEmail);
+  } catch {
+    return null;
+  }
+}
+
+export async function syncUsersToServer(accounts: UserAccount[]): Promise<void> {
+  if (typeof fetch === 'undefined' || !Array.isArray(accounts) || accounts.length === 0) {
+    return;
+  }
+  try {
+    await fetch('/api/auth/users/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ users: accounts }),
+    });
+  } catch {
+    // Non-blocking fallback when offline or running without backend
+  }
 }

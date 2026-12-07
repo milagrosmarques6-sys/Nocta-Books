@@ -164,7 +164,9 @@ import {
 import {
   buildMasterCreatorAccount,
   CACHED_USER_KEY,
+  fetchUsersFromServer,
   findUserByEmailInList,
+  isLikelyEmail,
   isMasterCreatorEmail,
   LEGACY_PLACEHOLDER_CREATOR_EMAILS,
   LEGACY_SESSION_EMAIL_KEYS,
@@ -172,11 +174,13 @@ import {
   mergeUsersDirectoryLists,
   migrateAndLoadUsersDirectory,
   normalizeEmail,
+  normalizeUserAccountRecord,
   readAndMigrateSessionEmail,
   recoverAccountsFromDomainRecords,
   saveUsersDirectoryToStorage,
   scanIndexedDbForAccounts,
   SESSION_EMAIL_KEY,
+  syncUsersToServer,
   USERS_DIRECTORY_OFFLINE_KEY,
 } from './utils/accountPersistence';
 
@@ -726,6 +730,7 @@ export default function App() {
     saveUsersDirectoryToStorage(usersDirectory);
     if (offlineUsersHydratedRef.current) {
       saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, usersDirectory);
+      syncUsersToServer(usersDirectory).catch(() => {});
     }
   }, [usersDirectory]);
   const [founderCodes, setFounderCodes] = useState<FounderCode[]>(INITIAL_FOUNDER_CODES);
@@ -815,11 +820,7 @@ export default function App() {
       setUser((prev) => {
         const updated = { ...prev, themePreference: nextTheme };
         if (prev.email) {
-          saveDocToFirestore(
-            COLLECTIONS.USERS,
-            emailToDocId(prev.email),
-            updated as unknown as Record<string, unknown>,
-          ).catch(() => {});
+          saveUserAccountToFirestore(updated).catch(() => {});
           setUsersDirectory((dir) =>
             dir.map((u) =>
               u.email.toLowerCase() === prev.email.toLowerCase()
@@ -887,7 +888,8 @@ export default function App() {
       loadOfflineState<UserAccount[]>(USERS_DIRECTORY_OFFLINE_KEY, []),
       scanIndexedDbForAccounts(creatorEmail),
       recoverAllAccountsFromFirestore(creatorEmail).catch(() => [] as UserAccount[]),
-    ]).then(([savedDownloaded, _pendingPush, savedOfflineUsers, idbRecovered, cloudRecovered]) => {
+      fetchUsersFromServer(creatorEmail).catch(() => [] as UserAccount[]),
+    ]).then(([savedDownloaded, _pendingPush, savedOfflineUsers, idbRecovered, cloudRecovered, serverRecovered]) => {
       if (!active) return;
       offlineUsersHydratedRef.current = true;
       setDownloadedNovelIds(savedDownloaded);
@@ -896,12 +898,20 @@ export default function App() {
         ...(Array.isArray(savedOfflineUsers) ? savedOfflineUsers : []),
         ...idbRecovered,
         ...cloudRecovered,
+        ...serverRecovered,
       ];
       if (allRecovered.length > 0) {
         setUsersDirectory((prev) => {
           const merged = mergeUsersDirectoryLists(prev, allRecovered, creatorEmail);
           saveUsersDirectoryToStorage(merged);
           saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, merged);
+          const cloudEmails = new Set(cloudRecovered.map((u) => normalizeEmail(u.email)));
+          for (const account of merged) {
+            if (!cloudEmails.has(account.email)) {
+              saveUserAccountToFirestore(account).catch(() => {});
+            }
+          }
+          syncUsersToServer(merged).catch(() => {});
           return merged;
         });
       }
@@ -5058,6 +5068,78 @@ export default function App() {
     saveOfflineState('launch_cleanup_v1', true);
   }, [creatorEmail, isPrimaryCreator, platformConfig, user, usersDirectory]);
 
+  const handleRescanAllAccounts = useCallback(async (): Promise<number> => {
+    const localRecovered = migrateAndLoadUsersDirectory(INITIAL_USERS_DIRECTORY, creatorEmail);
+    const domainRecovered = recoverAccountsFromDomainRecords(
+      [novels, schedule, liveRooms, reviews, fanClubPosts, helpMessages, founderCodes, reports],
+      creatorEmail,
+    );
+    const [idbRecovered, cloudRecovered, serverRecovered] = await Promise.all([
+      scanIndexedDbForAccounts(creatorEmail).catch(() => [] as UserAccount[]),
+      recoverAllAccountsFromFirestore(creatorEmail).catch(() => [] as UserAccount[]),
+      fetchUsersFromServer(creatorEmail).catch(() => [] as UserAccount[]),
+    ]);
+
+    const combined = mergeUsersDirectoryLists(
+      mergeUsersDirectoryLists(usersDirectory, localRecovered, creatorEmail),
+      [...domainRecovered, ...idbRecovered, ...cloudRecovered, ...serverRecovered],
+      creatorEmail,
+    );
+
+    setUsersDirectory(combined);
+    saveUsersDirectoryToStorage(combined);
+    saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, combined);
+    syncUsersToServer(combined).catch(() => {});
+    for (const account of combined) {
+      saveUserAccountToFirestore(account).catch(() => {});
+    }
+    return combined.length;
+  }, [
+    creatorEmail,
+    fanClubPosts,
+    founderCodes,
+    helpMessages,
+    liveRooms,
+    novels,
+    reports,
+    reviews,
+    schedule,
+    usersDirectory,
+  ]);
+
+  const handleRestoreAccountByEmail = useCallback(
+    async ({ name, email }: { name: string; email: string }): Promise<UserAccount | null> => {
+      const cleanEmail = normalizeEmail(email);
+      if (!isLikelyEmail(cleanEmail)) return null;
+      const cleanName = name.trim() || cleanEmail.split('@')[0] || 'Lector/a Nocturno/a';
+      const candidate = normalizeUserAccountRecord(
+        {
+          name: cleanName,
+          email: cleanEmail,
+          gmailVerified: true,
+          acceptedLaws: true,
+          acceptedCopyrightDeclaration: true,
+        },
+        creatorEmail,
+      );
+      if (!candidate) return null;
+
+      const nextList = mergeUsersDirectoryLists(usersDirectory, [candidate], creatorEmail);
+      const savedRecord =
+        findUserByEmailInList(nextList, cleanEmail) ?? candidate;
+
+      setUsersDirectory(nextList);
+      saveUsersDirectoryToStorage(nextList);
+      saveOfflineState(USERS_DIRECTORY_OFFLINE_KEY, nextList);
+      await Promise.all([
+        saveUserAccountToFirestore(savedRecord).catch(() => {}),
+        syncUsersToServer([savedRecord]).catch(() => {}),
+      ]);
+      return savedRecord;
+    },
+    [creatorEmail, usersDirectory],
+  );
+
   const unreadCount = notifications.filter((n) => !n.read).length;
   const studioNovel = studioNovelId ? novels.find((n) => n.id === studioNovelId) ?? null : null;
 
@@ -6227,6 +6309,8 @@ export default function App() {
           onUpdatePlatformConfig={handleUpdatePlatformConfig}
           onClearTestData={handleClearTestData}
           onSendGlobalPush={handleSendGlobalPush}
+          onRescanAllAccounts={handleRescanAllAccounts}
+          onRestoreAccountByEmail={handleRestoreAccountByEmail}
         />
       )}
 
@@ -6365,6 +6449,7 @@ export default function App() {
             setShowAuthModal(false);
 
             saveUserAccountToFirestore(protectedCurrentUser).catch(() => {});
+            syncUsersToServer(normalizedFinalDirectory).catch(() => {});
 
             if (!existingAccount && normalizedRef) {
               finalDirectory.forEach((u) => {
@@ -6372,11 +6457,7 @@ export default function App() {
                   u.email.toLowerCase() !== cleanNewEmail &&
                   (u.referralCode || '').toUpperCase() === normalizedRef
                 ) {
-                  saveDocToFirestore(
-                    COLLECTIONS.USERS,
-                    emailToDocId(u.email),
-                    u as unknown as Record<string, unknown>,
-                  ).catch(() => {});
+                  saveUserAccountToFirestore(u).catch(() => {});
                 }
               });
             }

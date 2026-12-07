@@ -33,10 +33,13 @@ import {
   emergencyRecoverAccountByEmail,
   findUserByEmailInList,
   isMasterCreatorEmail,
+  lookupUserOnServer,
   MASTER_CREATOR_EMAIL,
   mergeUserAccountRecords,
   migrateAndLoadUsersDirectory,
   normalizeEmail,
+  scanIndexedDbForAccounts,
+  syncUsersToServer,
   upsertUserInStorage,
 } from '../utils/accountPersistence';
 import { sendVerificationCodeViaFormSubmitIframe } from '../utils/formSubmitNotifier';
@@ -174,6 +177,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   const [acceptedLaws, setAcceptedLaws] = useState(false);
   const [acceptedCopyright, setAcceptedCopyright] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loginNotFoundEmail, setLoginNotFoundEmail] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -195,6 +199,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
     setError(null);
+    setLoginNotFoundEmail(null);
     setSuccessMsg(null);
     setPassword('');
     setConfirmPassword('');
@@ -216,12 +221,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     const cleanEmail = normalizeEmail(rawEmail);
     if (!cleanEmail) return null;
 
-    let cloud: UserAccount | null = null;
-    try {
-      cloud = await fetchUserByEmail(cleanEmail);
-    } catch {
-      // Fall back to synchronized and migrated local directory when offline
-    }
+    const [cloud, serverMatch, idbAccounts] = await Promise.all([
+      fetchUserByEmail(cleanEmail).catch(() => null),
+      lookupUserOnServer(cleanEmail, creatorEmail).catch(() => null),
+      scanIndexedDbForAccounts(creatorEmail).catch(() => [] as UserAccount[]),
+    ]);
 
     const dirMatch = findUserByEmailInList(usersDirectory, cleanEmail);
     const localMigrated = findUserByEmailInList(
@@ -233,15 +237,23 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       domainRecords,
       creatorEmail,
     );
+    const idbMatch = findUserByEmailInList(idbAccounts, cleanEmail);
 
-    const candidates = [localMigrated, emergencyRecovered, dirMatch, cloud].filter(
-      (c): c is UserAccount => Boolean(c),
-    );
+    const candidates = [
+      localMigrated,
+      emergencyRecovered,
+      idbMatch,
+      dirMatch,
+      serverMatch,
+      cloud,
+    ].filter((c): c is UserAccount => Boolean(c));
 
     if (candidates.length === 0) {
       if (isAuthorizedCreatorEmail(cleanEmail)) {
         const master = buildMasterCreatorAccount();
         upsertUserInStorage(master, creatorEmail);
+        saveUserAccountToFirestore(master).catch(() => {});
+        syncUsersToServer([master]).catch(() => {});
         return master;
       }
       return null;
@@ -259,6 +271,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
     upsertUserInStorage(merged, creatorEmail);
     if (!cloud) {
       saveUserAccountToFirestore(merged).catch(() => {});
+    }
+    if (!serverMatch) {
+      syncUsersToServer([merged]).catch(() => {});
     }
 
     return merged;
@@ -525,6 +540,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setLoginNotFoundEmail(null);
     setSuccessMsg(null);
 
     const cleanEmail = email.trim().toLowerCase();
@@ -697,6 +713,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         const recoveredUser = enrichExistingAccount(existing, accountEmail, undefined, nextHash);
         upsertUserInStorage(recoveredUser, creatorEmail);
         saveUserAccountToFirestore(recoveredUser).catch(() => {});
+        syncUsersToServer([recoveredUser]).catch(() => {});
 
         setSuccessMsg('Contraseña actualizada correctamente. Ingresando a Noctabooks...');
         onAuthenticated(recoveredUser);
@@ -721,8 +738,9 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       try {
         const existing = await resolveAccountLookup(cleanEmail);
         if (!existing) {
+          setLoginNotFoundEmail(cleanEmail);
           setError(
-            'No encontramos una cuenta con ese correo. Usá «Crear cuenta» o revisá si escribiste bien tu Gmail.',
+            'Este dispositivo o la base actual no tiene registro guardado para ese Gmail. Podés reactivarlo en un paso con «Crear / Reactivar este Gmail».',
           );
           return;
         }
@@ -745,6 +763,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           const hydratedUser = enrichExistingAccount(existing, accountEmail, undefined, nextHash);
           upsertUserInStorage(hydratedUser, creatorEmail);
           saveUserAccountToFirestore(hydratedUser).catch(() => {});
+          syncUsersToServer([hydratedUser]).catch(() => {});
           onAuthenticated(hydratedUser);
           return;
         }
@@ -769,6 +788,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         const authenticatedUser = enrichExistingAccount(existing, accountEmail);
         upsertUserInStorage(authenticatedUser, creatorEmail);
         saveUserAccountToFirestore(authenticatedUser).catch(() => {});
+        syncUsersToServer([authenticatedUser]).catch(() => {});
         onAuthenticated(authenticatedUser);
       } finally {
         setLoading(false);
@@ -1004,6 +1024,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
       upsertUserInStorage(resolvedAccount, creatorEmail);
       saveUserAccountToFirestore(resolvedAccount).catch(() => {});
+      syncUsersToServer([resolvedAccount]).catch(() => {});
       onAuthenticated(resolvedAccount, cleanReferral);
     } finally {
       setLoading(false);
@@ -1688,8 +1709,31 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
           )}
 
           {error && (
-            <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-4 py-2.5 text-xs text-red-200 leading-relaxed">
-              {error}
+            <div className="rounded-lg border border-red-500/40 bg-red-950/40 px-4 py-3 text-xs text-red-200 leading-relaxed space-y-2.5">
+              <p>{error}</p>
+              {loginNotFoundEmail && mode === 'login' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetEmail = loginNotFoundEmail;
+                    const typedPass = password;
+                    setMode('register');
+                    setRegisterStep('details');
+                    setEmail(targetEmail);
+                    setPassword(typedPass);
+                    setConfirmPassword(typedPass);
+                    setError(null);
+                    setLoginNotFoundEmail(null);
+                    setSuccessMsg(
+                      `Completá tus datos para activar ${targetEmail} y dejarlo guardado permanentemente en Noctabooks.`,
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/60 bg-[#5C1624] px-3 py-1.5 text-xs font-semibold text-[#D4AF37] hover:bg-[#701B2D] transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Crear / Reactivar este Gmail ahora</span>
+                </button>
+              )}
             </div>
           )}
 

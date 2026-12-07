@@ -22,6 +22,7 @@ import {
   Minus,
   Plus,
   Quote,
+  RefreshCw,
   RotateCcw,
   Save,
   Send,
@@ -97,6 +98,8 @@ interface CreatorPanelModalProps {
     title: string,
     body: string,
   ) => Promise<{ ok: boolean; sentCount?: number; error?: string }>;
+  onRescanAllAccounts?: () => Promise<number>;
+  onRestoreAccountByEmail?: (payload: { name: string; email: string }) => Promise<UserAccount | null>;
 }
 
 type CreatorTab =
@@ -143,6 +146,8 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
   onUpdatePlatformConfig,
   onClearTestData,
   onSendGlobalPush,
+  onRescanAllAccounts,
+  onRestoreAccountByEmail,
 }) => {
   const [tab, setTab] = useState<CreatorTab>(initialTab);
   const [reportGroupFilter, setReportGroupFilter] = useState<
@@ -157,6 +162,12 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
   const [confirmClearTest, setConfirmClearTest] = useState(false);
   const [clearedTestMsg, setClearedTestMsg] = useState(false);
   const [statsNovelId, setStatsNovelId] = useState<string | null>(null);
+  const [rescanningAccounts, setRescanningAccounts] = useState(false);
+  const [rescanResultMsg, setRescanResultMsg] = useState<string | null>(null);
+  const [restoreNameInput, setRestoreNameInput] = useState('');
+  const [restoreEmailInput, setRestoreEmailInput] = useState('');
+  const [restoringManual, setRestoringManual] = useState(false);
+  const [restoreManualMsg, setRestoreManualMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     setTab(initialTab);
@@ -424,7 +435,7 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
           {/* Tab 1: Usuarias & Botón Activar/Quitar Noctabooks Plus */}
           {tab === 'usuarias' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-2xl font-semibold text-[#F5EFE6]">
                     Gestión de Usuarios, Usuarias y Noctabooks Plus
@@ -433,7 +444,121 @@ export const CreatorPanelModal: React.FC<CreatorPanelModalProps> = ({
                     Activá o desactivá Noctabooks Plus gratis con un clic al lado de cada persona, otorgá insignia de Autor/a Fundador/a o moderá cuentas.
                   </p>
                 </div>
+
+                {onRescanAllAccounts && (
+                  <div className="flex flex-col items-end gap-1">
+                    <button
+                      type="button"
+                      disabled={rescanningAccounts}
+                      onClick={async () => {
+                        setRescanningAccounts(true);
+                        setRescanResultMsg(null);
+                        try {
+                          const total = await onRescanAllAccounts();
+                          setRescanResultMsg(`Sincronizadas ${total} cuentas guardadas ✓`);
+                        } finally {
+                          setRescanningAccounts(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 rounded-lg border border-[#D4AF37]/50 bg-[#5C1624] px-3.5 py-2 text-xs font-semibold text-[#D4AF37] hover:bg-[#701B2D] disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${rescanningAccounts ? 'animate-spin' : ''}`} />
+                      <span>
+                        {rescanningAccounts
+                          ? 'Recuperando cuentas...'
+                          : 'Re-escanear y guardar todas las cuentas'}
+                      </span>
+                    </button>
+                    {rescanResultMsg && (
+                      <span className="text-[11px] text-emerald-300">{rescanResultMsg}</span>
+                    )}
+                  </div>
+                )}
               </div>
+
+              {onRestoreAccountByEmail && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const cleanEmail = restoreEmailInput.trim().toLowerCase();
+                    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(cleanEmail)) {
+                      setRestoreManualMsg({
+                        ok: false,
+                        text: 'Ingresá un correo Gmail válido (ej. nombre@gmail.com).',
+                      });
+                      return;
+                    }
+                    setRestoringManual(true);
+                    setRestoreManualMsg(null);
+                    try {
+                      const saved = await onRestoreAccountByEmail({
+                        name: restoreNameInput.trim(),
+                        email: cleanEmail,
+                      });
+                      if (saved) {
+                        setRestoreManualMsg({
+                          ok: true,
+                          text: `Cuenta de ${saved.name} (${saved.email}) guardada en la nube y lista para iniciar sesión ✓`,
+                        });
+                        setRestoreNameInput('');
+                        setRestoreEmailInput('');
+                      } else {
+                        setRestoreManualMsg({
+                          ok: false,
+                          text: 'No se pudo guardar ese correo. Verificá que sea válido.',
+                        });
+                      }
+                    } finally {
+                      setRestoringManual(false);
+                    }
+                  }}
+                  className="rounded-xl border border-[#3B161E] bg-[#160D10] p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-[#D4AF37]">
+                        Restaurar o pre-registrar cuenta faltante por Gmail
+                      </p>
+                      <p className="text-[11px] text-[#9C8D80]">
+                        Si falta una cuenta de una versión anterior (como Pachi o Lala), guardala acá con su Gmail para que quede activa al instante al iniciar sesión.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2.5">
+                    <input
+                      type="text"
+                      value={restoreNameInput}
+                      onChange={(e) => setRestoreNameInput(e.target.value)}
+                      placeholder="Apodo o nombre (ej. Pachi)"
+                      className="rounded-lg border border-[#3B161E] bg-[#100A0C] px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#6E6055] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                    <input
+                      type="email"
+                      value={restoreEmailInput}
+                      onChange={(e) => setRestoreEmailInput(e.target.value)}
+                      placeholder="Correo Gmail (ej. pachi@gmail.com)"
+                      className="rounded-lg border border-[#3B161E] bg-[#100A0C] px-3 py-2 text-xs text-[#F5EFE6] placeholder-[#6E6055] focus:border-[#D4AF37] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={restoringManual}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#180C10] hover:bg-[#e1be4c] disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{restoringManual ? 'Guardando...' : 'Guardar cuenta'}</span>
+                    </button>
+                  </div>
+                  {restoreManualMsg && (
+                    <p
+                      className={`text-[11px] ${
+                        restoreManualMsg.ok ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      {restoreManualMsg.text}
+                    </p>
+                  )}
+                </form>
+              )}
 
               <div className="rounded-2xl border border-[#3B161E] bg-[#140F11] overflow-x-auto">
                 <table className="w-full min-w-[780px] text-left border-collapse">
