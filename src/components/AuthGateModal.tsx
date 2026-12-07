@@ -30,6 +30,7 @@ import {
 import {
   areEmailsEquivalent,
   buildMasterCreatorAccount,
+  emergencyRecoverAccountByEmail,
   findUserByEmailInList,
   isMasterCreatorEmail,
   MASTER_CREATOR_EMAIL,
@@ -47,6 +48,7 @@ interface AuthGateModalProps {
   platformConfig?: PlatformConfig;
   creatorEmail?: string;
   usersDirectory?: UserAccount[];
+  domainRecords?: unknown[];
   onAuthenticated: (user: UserAccount, referralCodeUsed?: string) => void;
   onClose?: () => void;
   canDismiss?: boolean;
@@ -131,6 +133,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   platformConfig = INITIAL_PLATFORM_CONFIG,
   creatorEmail = MASTER_CREATOR_EMAIL,
   usersDirectory = [],
+  domainRecords = [],
   onAuthenticated,
   onClose,
   canDismiss = false,
@@ -225,15 +228,23 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       migrateAndLoadUsersDirectory([], creatorEmail),
       cleanEmail,
     );
+    const emergencyRecovered = emergencyRecoverAccountByEmail(
+      cleanEmail,
+      domainRecords,
+      creatorEmail,
+    );
 
-    const candidates = [localMigrated, dirMatch, cloud].filter(
+    const candidates = [localMigrated, emergencyRecovered, dirMatch, cloud].filter(
       (c): c is UserAccount => Boolean(c),
     );
 
     if (candidates.length === 0) {
-      return isAuthorizedCreatorEmail(cleanEmail)
-        ? buildMasterCreatorAccount()
-        : null;
+      if (isAuthorizedCreatorEmail(cleanEmail)) {
+        const master = buildMasterCreatorAccount();
+        upsertUserInStorage(master, creatorEmail);
+        return master;
+      }
+      return null;
     }
 
     let merged = candidates[0];
@@ -243,6 +254,11 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
     if (isAuthorizedCreatorEmail(cleanEmail) && areEmailsEquivalent(cleanEmail, MASTER_CREATOR_EMAIL)) {
       merged = buildMasterCreatorAccount(merged);
+    }
+
+    upsertUserInStorage(merged, creatorEmail);
+    if (!cloud) {
+      saveUserAccountToFirestore(merged).catch(() => {});
     }
 
     return merged;

@@ -16,6 +16,7 @@ import {
 import { db } from '../firebase';
 import {
   areEmailsEquivalent,
+  docIdToEmail,
   emailToDocId,
   extractAccountsFromUnknown,
   normalizeEmail,
@@ -348,6 +349,8 @@ export async function recoverAllAccountsFromFirestore(
     COLLECTIONS.NOVELS,
     COLLECTIONS.SCHEDULES,
     COLLECTIONS.LIVE_ROOMS,
+    COLLECTIONS.REVIEWS,
+    COLLECTIONS.FAN_CLUB,
     COLLECTIONS.HELP_MESSAGES,
     COLLECTIONS.FOUNDER_CODES,
     COLLECTIONS.REPORTS,
@@ -355,17 +358,46 @@ export async function recoverAllAccountsFromFirestore(
     COLLECTIONS.USER_NOTIFICATIONS,
   ];
 
-  const settled = await Promise.allSettled(
-    collectionsToScan.map((col) => getDocs(collection(db, col))),
-  );
+  const [settledCollections, workspacesResult] = await Promise.all([
+    Promise.allSettled(collectionsToScan.map((col) => getDocs(collection(db, col)))),
+    getDocs(collection(db, COLLECTIONS.USER_WORKSPACES)).catch(() => null),
+  ]);
 
   const collected: UserAccount[] = [];
-  for (const res of settled) {
+  for (const res of settledCollections) {
     if (res.status !== 'fulfilled') continue;
     res.value.forEach((docSnap) => {
       collected.push(...extractAccountsFromUnknown(docSnap.data(), configuredCreatorEmail));
     });
   }
+
+  if (workspacesResult) {
+    workspacesResult.forEach((docSnap) => {
+      const wsData = docSnap.data() as
+        | (Partial<UserWorkspaceDoc> & { writingProject?: { authorName?: string } })
+        | undefined;
+      if (wsData) {
+        collected.push(...extractAccountsFromUnknown(wsData, configuredCreatorEmail));
+      }
+      const decodedEmail = docIdToEmail(docSnap.id);
+      if (decodedEmail) {
+        const authorName = wsData?.writingProject?.authorName?.trim();
+        const norm = normalizeUserAccountRecord(
+          {
+            id: `usr_${docSnap.id}`,
+            email: decodedEmail,
+            name: authorName || decodedEmail.split('@')[0],
+            gmailVerified: true,
+            acceptedLaws: true,
+            acceptedCopyrightDeclaration: true,
+          },
+          configuredCreatorEmail,
+        );
+        if (norm) collected.push(norm);
+      }
+    });
+  }
+
   return collected;
 }
 

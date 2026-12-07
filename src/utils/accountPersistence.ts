@@ -10,6 +10,27 @@ export function emailToDocId(email: string): string {
   return `u_${hex.slice(0, 120)}`;
 }
 
+export function isLikelyEmail(raw?: string | null): boolean {
+  if (typeof raw !== 'string') return false;
+  const clean = raw.trim().toLowerCase();
+  if (!clean || clean.length < 5 || clean.length > 320 || /\s/.test(clean)) return false;
+  return /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(clean);
+}
+
+export function docIdToEmail(docId?: string | null): string | null {
+  if (typeof docId !== 'string' || !docId.startsWith('u_')) return null;
+  const hex = docId.slice(2);
+  if (hex.length < 10 || hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) return null;
+  let decoded = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    const code = parseInt(hex.slice(i, i + 2), 16);
+    if (code < 33 || code > 126) return null;
+    decoded += String.fromCharCode(code);
+  }
+  const clean = decoded.trim().toLowerCase();
+  return isLikelyEmail(clean) ? clean : null;
+}
+
 export const MASTER_CREATOR_EMAIL = 'milagrosmarques6@gmail.com';
 export const LEGACY_PLACEHOLDER_CREATOR_EMAILS = new Set([
   'noctabooks160@gmail.com',
@@ -160,11 +181,21 @@ export function normalizeUserAccountRecord(
   const rawEmail =
     typeof candidate.email === 'string'
       ? candidate.email
-      : typeof candidate.userEmail === 'string'
-        ? candidate.userEmail
-        : '';
+      : typeof candidate.gmail === 'string'
+        ? candidate.gmail
+        : typeof candidate.correo === 'string'
+          ? candidate.correo
+          : typeof candidate.mail === 'string'
+            ? candidate.mail
+            : typeof candidate.emailAddress === 'string'
+              ? candidate.emailAddress
+              : typeof candidate.userEmail === 'string'
+                ? candidate.userEmail
+                : typeof candidate.authorEmail === 'string'
+                  ? candidate.authorEmail
+                  : '';
   const cleanEmail = normalizeEmail(rawEmail);
-  if (!cleanEmail || !cleanEmail.includes('@')) return null;
+  if (!isLikelyEmail(cleanEmail)) return null;
 
   const isMaster = isMasterCreatorEmail(cleanEmail, configuredCreatorEmail);
   if (isMaster && cleanEmail === MASTER_CREATOR_EMAIL) {
@@ -177,6 +208,11 @@ export function normalizeUserAccountRecord(
   const fallbackName =
     (typeof candidate.name === 'string' && candidate.name.trim()) ||
     (typeof candidate.displayName === 'string' && candidate.displayName.trim()) ||
+    (typeof candidate.nombre === 'string' && candidate.nombre.trim()) ||
+    (typeof candidate.apodo === 'string' && candidate.apodo.trim()) ||
+    (typeof candidate.authorName === 'string' && candidate.authorName.trim()) ||
+    (typeof candidate.username === 'string' && candidate.username.trim()) ||
+    (typeof candidate.fullName === 'string' && candidate.fullName.trim()) ||
     cleanEmail.split('@')[0] ||
     'Lector/a Nocturno/a';
 
@@ -465,6 +501,67 @@ export function findUserByEmailInList(
   return list.find((u) => areEmailsEquivalent(u.email, clean)) ?? null;
 }
 
+const NON_ACCOUNT_PLACEHOLDER_EMAILS = new Set([
+  'anonima@noctabooks.app',
+  'noctabooks@noctabooks.app',
+  'guest',
+]);
+
+const SKIP_RECURSION_KEYS = new Set([
+  'paragraphs',
+  'content',
+  'chapterContent',
+  'synopsis',
+  'bio',
+  'lawsText',
+  'text',
+  'body',
+  'comment',
+  'quoteSnippet',
+  'description',
+  'reason',
+  'message',
+  'creatorReply',
+  'coverUrl',
+  'portraitUrl',
+  'profilePortraitUrl',
+  'dailyMinutes',
+  'monthlyMinutes',
+  'readingProgress',
+]);
+
+const EXPLICIT_EMAIL_FIELDS = [
+  'email',
+  'gmail',
+  'correo',
+  'mail',
+  'emailAddress',
+  'userEmail',
+  'authorEmail',
+  'coAuthorEmail',
+  'commentAuthorEmail',
+  'hostEmail',
+  'senderEmail',
+  'redeemedByEmail',
+  'reporterEmail',
+  'replyToEmail',
+  'targetEmail',
+  'actorEmail',
+];
+
+function extractEmailsFromString(raw: string): string[] {
+  const matches = raw.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g);
+  if (!matches) return [];
+  return matches
+    .map((m) => normalizeEmail(m))
+    .filter(
+      (em) =>
+        isLikelyEmail(em) &&
+        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(em) &&
+        !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(em),
+    );
+}
+
 function buildRecoveredStub(
   params: {
     email?: string | null;
@@ -477,10 +574,8 @@ function buildRecoveredStub(
 ): UserAccount | null {
   const cleanEmail = normalizeEmail(params.email);
   if (
-    !cleanEmail ||
-    !cleanEmail.includes('@') ||
-    cleanEmail === 'guest' ||
-    cleanEmail === 'anonima@noctabooks.app' ||
+    !isLikelyEmail(cleanEmail) ||
+    NON_ACCOUNT_PLACEHOLDER_EMAILS.has(cleanEmail) ||
     LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanEmail)
   ) {
     return null;
@@ -511,39 +606,50 @@ export function extractAccountsFromUnknown(
   rawValue: unknown,
   configuredCreatorEmail?: string | null,
   depth = 0,
+  visited: WeakSet<object> = new WeakSet(),
 ): UserAccount[] {
-  if (!rawValue || typeof rawValue !== 'object' || depth > 4) return [];
+  if (!rawValue || typeof rawValue !== 'object' || depth > 16) return [];
+  if (visited.has(rawValue)) return [];
+  visited.add(rawValue);
+
   const results: UserAccount[] = [];
 
   if (Array.isArray(rawValue)) {
     for (const item of rawValue) {
-      results.push(...extractAccountsFromUnknown(item, configuredCreatorEmail, depth + 1));
+      if (typeof item === 'string') {
+        const found = extractEmailsFromString(item);
+        for (const em of found) {
+          const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+          if (stub) results.push(stub);
+        }
+      } else {
+        results.push(
+          ...extractAccountsFromUnknown(item, configuredCreatorEmail, depth + 1, visited),
+        );
+      }
     }
     return results;
   }
 
   const obj = rawValue as Record<string, unknown>;
 
-  // 1. Direct UserAccount / profile object
-  if (
-    typeof obj.email === 'string' &&
-    obj.email.includes('@') &&
-    (typeof obj.name === 'string' ||
-      typeof obj.passwordHash === 'string' ||
-      typeof obj.acceptedLaws === 'boolean' ||
-      typeof obj.referralCode === 'string' ||
-      typeof obj.role === 'string' ||
-      typeof obj.id === 'string')
-  ) {
-    const clean = normalizeEmail(obj.email);
-    if (!LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(clean)) {
-      const norm = normalizeUserAccountRecord(obj, configuredCreatorEmail);
-      if (norm) results.push(norm);
+  // 1. Direct UserAccount / profile object (supports email, gmail, correo, mail, emailAddress, userEmail)
+  for (const field of ['email', 'gmail', 'correo', 'mail', 'emailAddress'] as const) {
+    const val = obj[field];
+    if (typeof val === 'string' && isLikelyEmail(val)) {
+      const clean = normalizeEmail(val);
+      if (
+        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(clean) &&
+        !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(clean)
+      ) {
+        const norm = normalizeUserAccountRecord({ ...obj, email: clean }, configuredCreatorEmail);
+        if (norm) results.push(norm);
+      }
     }
   }
 
-  // 2. Novel / ScheduledRelease / Offline novel author & co-author fields
-  if (typeof obj.authorEmail === 'string' && obj.authorEmail.includes('@')) {
+  // 2. Specialized domain fields (novels, schedules, liveRooms, helpMessages, founderCodes, comments, readingStates, reports)
+  if (typeof obj.authorEmail === 'string' && isLikelyEmail(obj.authorEmail)) {
     const stub = buildRecoveredStub(
       {
         email: obj.authorEmail,
@@ -555,7 +661,7 @@ export function extractAccountsFromUnknown(
     );
     if (stub) results.push(stub);
   }
-  if (typeof obj.coAuthorEmail === 'string' && obj.coAuthorEmail.includes('@')) {
+  if (typeof obj.coAuthorEmail === 'string' && isLikelyEmail(obj.coAuthorEmail)) {
     const stub = buildRecoveredStub(
       {
         email: obj.coAuthorEmail,
@@ -565,9 +671,7 @@ export function extractAccountsFromUnknown(
     );
     if (stub) results.push(stub);
   }
-
-  // 3. LiveRoom hostEmail
-  if (typeof obj.hostEmail === 'string' && obj.hostEmail.includes('@')) {
+  if (typeof obj.hostEmail === 'string' && isLikelyEmail(obj.hostEmail)) {
     const stub = buildRecoveredStub(
       {
         email: obj.hostEmail,
@@ -578,9 +682,7 @@ export function extractAccountsFromUnknown(
     );
     if (stub) results.push(stub);
   }
-
-  // 4. HelpInboxMessage senderEmail
-  if (typeof obj.senderEmail === 'string' && obj.senderEmail.includes('@')) {
+  if (typeof obj.senderEmail === 'string' && isLikelyEmail(obj.senderEmail)) {
     const stub = buildRecoveredStub(
       {
         email: obj.senderEmail,
@@ -590,9 +692,7 @@ export function extractAccountsFromUnknown(
     );
     if (stub) results.push(stub);
   }
-
-  // 5. FounderCode redeemedByEmail (automatically marks isFounder = true)
-  if (typeof obj.redeemedByEmail === 'string' && obj.redeemedByEmail.includes('@')) {
+  if (typeof obj.redeemedByEmail === 'string' && isLikelyEmail(obj.redeemedByEmail)) {
     const stub = buildRecoveredStub(
       {
         email: obj.redeemedByEmail,
@@ -604,35 +704,71 @@ export function extractAccountsFromUnknown(
     if (stub) results.push(stub);
   }
 
-  // 6. ReadingState userEmail
-  if (typeof obj.userEmail === 'string' && obj.userEmail.includes('@')) {
-    const stub = buildRecoveredStub(
-      { email: obj.userEmail },
-      configuredCreatorEmail,
-    );
-    if (stub) results.push(stub);
+  // 3. Any remaining explicit email properties (commentAuthorEmail, userEmail, reporterEmail, replyToEmail, etc.)
+  for (const field of EXPLICIT_EMAIL_FIELDS) {
+    const val = obj[field];
+    if (typeof val === 'string' && isLikelyEmail(val)) {
+      const stub = buildRecoveredStub(
+        {
+          email: val,
+          name:
+            typeof obj.authorName === 'string'
+              ? obj.authorName
+              : typeof obj.name === 'string'
+                ? obj.name
+                : undefined,
+        },
+        configuredCreatorEmail,
+      );
+      if (stub) results.push(stub);
+    }
   }
 
-  // 7. ModerationReport reporterEmail
-  if (typeof obj.reporterEmail === 'string' && obj.reporterEmail.includes('@')) {
-    const stub = buildRecoveredStub(
-      { email: obj.reporterEmail },
-      configuredCreatorEmail,
-    );
-    if (stub) results.push(stub);
+  // 4. referredEmails array on user accounts
+  if (Array.isArray(obj.referredEmails)) {
+    for (const refEm of obj.referredEmails) {
+      if (typeof refEm === 'string' && isLikelyEmail(refEm)) {
+        const stub = buildRecoveredStub({ email: refEm }, configuredCreatorEmail);
+        if (stub) results.push(stub);
+      }
+    }
   }
 
-  // 8. UserNotifications doc { email, items }
-  if (typeof obj.email === 'string' && obj.email.includes('@') && Array.isArray(obj.items)) {
-    const stub = buildRecoveredStub({ email: obj.email }, configuredCreatorEmail);
-    if (stub) results.push(stub);
-  }
+  // 5. Walk ALL object entries without artificial limits so nested users/accounts/comments/sessions/maps are never missed
+  for (const [key, val] of Object.entries(obj)) {
+    if (isLikelyEmail(key)) {
+      const cleanKey = normalizeEmail(key);
+      if (
+        !NON_ACCOUNT_PLACEHOLDER_EMAILS.has(cleanKey) &&
+        !LEGACY_PLACEHOLDER_CREATOR_EMAILS.has(cleanKey)
+      ) {
+        if (val && typeof val === 'object' && !Array.isArray(val)) {
+          const valObj = val as Record<string, unknown>;
+          const norm = normalizeUserAccountRecord(
+            {
+              ...valObj,
+              email: cleanKey,
+              suspended:
+                typeof valObj.reason === 'string' && typeof valObj.law === 'string'
+                  ? true
+                  : Boolean(valObj.suspended),
+            },
+            configuredCreatorEmail,
+          );
+          if (norm) results.push(norm);
+        } else {
+          const stub = buildRecoveredStub({ email: cleanKey }, configuredCreatorEmail);
+          if (stub) results.push(stub);
+        }
+      }
+    }
 
-  // 9. Nested novelSnapshot (open_reader) or project wrapper
-  if (obj.novelSnapshot && typeof obj.novelSnapshot === 'object') {
-    results.push(
-      ...extractAccountsFromUnknown(obj.novelSnapshot, configuredCreatorEmail, depth + 1),
-    );
+    if (SKIP_RECURSION_KEYS.has(key)) continue;
+    if (val && typeof val === 'object') {
+      results.push(
+        ...extractAccountsFromUnknown(val, configuredCreatorEmail, depth + 1, visited),
+      );
+    }
   }
 
   return results;
@@ -663,139 +799,136 @@ export function saveUsersDirectoryToStorage(list: UserAccount[]): void {
   }
 }
 
+function scanBrowserStorageForAllAccounts(
+  configuredCreatorEmail?: string | null,
+): UserAccount[] {
+  const recovered: UserAccount[] = [];
+  if (typeof window === 'undefined') return recovered;
+
+  const tryParseAndCollect = (raw: string | null) => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        recovered.push(...extractAccountsFromUnknown(parsed, configuredCreatorEmail));
+        return;
+      } catch {
+        // Fall through to string email extraction below
+      }
+    }
+    // Extract plain email strings (e.g. session keys or comma/newline separated backups)
+    if (trimmed.includes('@') && trimmed.length <= 20000) {
+      for (const em of extractEmailsFromString(trimmed)) {
+        const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+        if (stub) recovered.push(stub);
+      }
+    }
+  };
+
+  try {
+    // Priority explicit reads of known current & legacy keys
+    for (const key of LEGACY_USERS_DIRECTORY_KEYS) {
+      tryParseAndCollect(window.localStorage.getItem(key));
+    }
+    for (const key of LEGACY_SINGLE_USER_KEYS) {
+      tryParseAndCollect(window.localStorage.getItem(key));
+    }
+    tryParseAndCollect(window.localStorage.getItem(NOVELS_CACHE_STORAGE_KEY));
+    tryParseAndCollect(window.localStorage.getItem(SCHEDULES_CACHE_STORAGE_KEY));
+    tryParseAndCollect(window.localStorage.getItem(OPEN_READER_STORAGE_KEY));
+
+    const rawSuspended = window.localStorage.getItem(SUSPENDED_EMAILS_STORAGE_KEY);
+    if (rawSuspended) {
+      try {
+        const suspMap = JSON.parse(rawSuspended) as Record<string, unknown>;
+        if (suspMap && typeof suspMap === 'object') {
+          for (const suspEmail of Object.keys(suspMap)) {
+            const stub = buildRecoveredStub(
+              { email: suspEmail, suspended: true },
+              configuredCreatorEmail,
+            );
+            if (stub) recovered.push(stub);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // Complete unbounded scan of EVERY key in localStorage
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const key = window.localStorage.key(i);
+      if (!key) continue;
+      const rawVal = window.localStorage.getItem(key);
+
+      if (key.startsWith(WRITING_DRAFT_PREFIX)) {
+        const suffixEmail = normalizeEmail(key.slice(WRITING_DRAFT_PREFIX.length));
+        let authorName = '';
+        try {
+          const draftParsed = JSON.parse(rawVal || '{}') as {
+            project?: { authorName?: string };
+            authorName?: string;
+          };
+          authorName =
+            draftParsed?.project?.authorName?.trim() ||
+            draftParsed?.authorName?.trim() ||
+            '';
+        } catch {
+          // ignore
+        }
+        const stub = buildRecoveredStub(
+          { email: suffixEmail, name: authorName || undefined },
+          configuredCreatorEmail,
+        );
+        if (stub) recovered.push(stub);
+      } else if (key.startsWith(WRITE_UI_PREFIX)) {
+        const suffixEmail = normalizeEmail(key.slice(WRITE_UI_PREFIX.length));
+        const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
+        if (stub) recovered.push(stub);
+      } else if (key.startsWith(FOLLOWING_PREFIX)) {
+        const suffixEmail = normalizeEmail(key.slice(FOLLOWING_PREFIX.length));
+        const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
+        if (stub) recovered.push(stub);
+      } else if (key.includes('@')) {
+        for (const em of extractEmailsFromString(key)) {
+          const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+          if (stub) recovered.push(stub);
+        }
+      }
+
+      if (rawVal) {
+        tryParseAndCollect(rawVal);
+      }
+    }
+
+    // Complete unbounded scan of EVERY key in sessionStorage
+    if (window.sessionStorage) {
+      for (let i = 0; i < window.sessionStorage.length; i++) {
+        const sKey = window.sessionStorage.key(i);
+        if (!sKey) continue;
+        if (sKey.includes('@')) {
+          for (const em of extractEmailsFromString(sKey)) {
+            const stub = buildRecoveredStub({ email: em }, configuredCreatorEmail);
+            if (stub) recovered.push(stub);
+          }
+        }
+        tryParseAndCollect(window.sessionStorage.getItem(sKey));
+      }
+    }
+  } catch {
+    // Ignore browser storage access failures
+  }
+
+  return recovered;
+}
+
 export function migrateAndLoadUsersDirectory(
   seedUsers: UserAccount[] = [],
   configuredCreatorEmail?: string | null,
 ): UserAccount[] {
-  const recovered: UserAccount[] = [];
-
-  if (typeof window !== 'undefined') {
-    const tryParseAndCollect = (raw: string | null) => {
-      if (!raw) return;
-      try {
-        const parsed = JSON.parse(raw) as unknown;
-        recovered.push(...extractAccountsFromUnknown(parsed, configuredCreatorEmail));
-      } catch {
-        // Ignore non-JSON or malformed keys
-      }
-    };
-
-    try {
-      for (const key of LEGACY_USERS_DIRECTORY_KEYS) {
-        tryParseAndCollect(window.localStorage.getItem(key));
-      }
-      for (const key of LEGACY_SINGLE_USER_KEYS) {
-        tryParseAndCollect(window.localStorage.getItem(key));
-      }
-      tryParseAndCollect(window.localStorage.getItem(NOVELS_CACHE_STORAGE_KEY));
-      tryParseAndCollect(window.localStorage.getItem(SCHEDULES_CACHE_STORAGE_KEY));
-      tryParseAndCollect(window.localStorage.getItem(OPEN_READER_STORAGE_KEY));
-
-      // Recover suspended non-creator emails so they remain known in directory
-      const rawSuspended = window.localStorage.getItem(SUSPENDED_EMAILS_STORAGE_KEY);
-      if (rawSuspended) {
-        try {
-          const suspMap = JSON.parse(rawSuspended) as Record<string, unknown>;
-          if (suspMap && typeof suspMap === 'object') {
-            for (const suspEmail of Object.keys(suspMap)) {
-              const stub = buildRecoveredStub(
-                { email: suspEmail, suspended: true },
-                configuredCreatorEmail,
-              );
-              if (stub) recovered.push(stub);
-            }
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      // Scan ALL localStorage keys for any per-email keys or JSON containing user/author emails
-      for (let i = 0; i < window.localStorage.length; i++) {
-        const key = window.localStorage.key(i);
-        if (!key) continue;
-
-        if (key.startsWith(WRITING_DRAFT_PREFIX)) {
-          const suffixEmail = normalizeEmail(key.slice(WRITING_DRAFT_PREFIX.length));
-          let authorName = '';
-          try {
-            const draftParsed = JSON.parse(window.localStorage.getItem(key) || '{}') as {
-              project?: { authorName?: string };
-              authorName?: string;
-            };
-            authorName =
-              draftParsed?.project?.authorName?.trim() ||
-              draftParsed?.authorName?.trim() ||
-              '';
-          } catch {
-            // ignore
-          }
-          const stub = buildRecoveredStub(
-            { email: suffixEmail, name: authorName || undefined },
-            configuredCreatorEmail,
-          );
-          if (stub) recovered.push(stub);
-          continue;
-        }
-
-        if (key.startsWith(WRITE_UI_PREFIX)) {
-          const suffixEmail = normalizeEmail(key.slice(WRITE_UI_PREFIX.length));
-          const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
-          if (stub) recovered.push(stub);
-          continue;
-        }
-
-        if (key.startsWith(FOLLOWING_PREFIX)) {
-          const suffixEmail = normalizeEmail(key.slice(FOLLOWING_PREFIX.length));
-          if (suffixEmail.includes('@')) {
-            const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
-            if (stub) recovered.push(stub);
-          }
-          continue;
-        }
-
-        const rawVal = window.localStorage.getItem(key);
-        if (!rawVal) continue;
-        const lowerKey = key.toLowerCase();
-        if (
-          lowerKey.includes('user') ||
-          lowerKey.includes('account') ||
-          lowerKey.includes('usuario') ||
-          lowerKey.includes('cuenta') ||
-          lowerKey.includes('noctabooks')
-        ) {
-          if (rawVal.trim().startsWith('{') || rawVal.trim().startsWith('[')) {
-            tryParseAndCollect(rawVal);
-          } else if (rawVal.includes('@') && !rawVal.includes(' ')) {
-            const stub = buildRecoveredStub({ email: rawVal }, configuredCreatorEmail);
-            if (stub) recovered.push(stub);
-          }
-        }
-      }
-
-      // Scan sessionStorage OTP keys for any emails that started verification/recovery
-      if (window.sessionStorage) {
-        for (let i = 0; i < window.sessionStorage.length; i++) {
-          const sKey = window.sessionStorage.key(i);
-          if (!sKey) continue;
-          if (
-            sKey.startsWith('noctabooks_otp_register_') ||
-            sKey.startsWith('noctabooks_otp_recover_')
-          ) {
-            const suffixEmail = normalizeEmail(
-              sKey
-                .replace(/^noctabooks_otp_register_/, '')
-                .replace(/^noctabooks_otp_recover_/, ''),
-            );
-            const stub = buildRecoveredStub({ email: suffixEmail }, configuredCreatorEmail);
-            if (stub) recovered.push(stub);
-          }
-        }
-      }
-    } catch {
-      // Ignore localStorage access failures
-    }
-  }
+  const recovered = scanBrowserStorageForAllAccounts(configuredCreatorEmail);
 
   const merged = mergeUsersDirectoryLists(
     seedUsers,
@@ -803,6 +936,34 @@ export function migrateAndLoadUsersDirectory(
     configuredCreatorEmail,
   );
   saveUsersDirectoryToStorage(merged);
+  return merged;
+}
+
+export function emergencyRecoverAccountByEmail(
+  rawEmail: string,
+  extraRecords: unknown[] = [],
+  configuredCreatorEmail?: string | null,
+): UserAccount | null {
+  const cleanEmail = normalizeEmail(rawEmail);
+  if (!isLikelyEmail(cleanEmail)) return null;
+
+  const storageCandidates = scanBrowserStorageForAllAccounts(configuredCreatorEmail);
+  const domainCandidates = recoverAccountsFromDomainRecords(
+    extraRecords,
+    configuredCreatorEmail,
+  );
+  const allCandidates = [...storageCandidates, ...domainCandidates];
+
+  const matchingCandidates = allCandidates.filter((u) =>
+    areEmailsEquivalent(u.email, cleanEmail),
+  );
+  if (matchingCandidates.length === 0) return null;
+
+  let merged = matchingCandidates[0];
+  for (let i = 1; i < matchingCandidates.length; i++) {
+    merged = mergeUserAccountRecords(merged, matchingCandidates[i], configuredCreatorEmail);
+  }
+  upsertUserInStorage(merged, configuredCreatorEmail);
   return merged;
 }
 

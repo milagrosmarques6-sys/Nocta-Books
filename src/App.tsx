@@ -1294,7 +1294,7 @@ export default function App() {
   // Recover any author/host/sender/redeemer Gmail accounts present in domain collections into usersDirectory
   useEffect(() => {
     const recoveredFromState = recoverAccountsFromDomainRecords(
-      [novels, schedule, liveRooms, helpMessages, founderCodes, reports],
+      [novels, schedule, liveRooms, reviews, fanClubPosts, helpMessages, founderCodes, reports],
       creatorEmail,
     );
     if (recoveredFromState.length === 0) return;
@@ -1304,7 +1304,7 @@ export default function App() {
       if (!hasNew) return prev;
       return mergeUsersDirectoryLists(prev, recoveredFromState, creatorEmail);
     });
-  }, [creatorEmail, founderCodes, helpMessages, liveRooms, novels, reports, schedule]);
+  }, [creatorEmail, fanClubPosts, founderCodes, helpMessages, liveRooms, novels, reports, reviews, schedule]);
 
   // Real-time Firestore subscriptions for the explicitly signed-in user's profile, notifications, and workspace
   useEffect(() => {
@@ -6236,6 +6236,7 @@ export default function App() {
           platformConfig={platformConfig}
           creatorEmail={creatorEmail}
           usersDirectory={usersDirectory}
+          domainRecords={[novels, schedule, liveRooms, reviews, fanClubPosts, helpMessages, founderCodes, reports]}
           canDismiss={!suspendedInfo}
           onClose={() => setShowAuthModal(false)}
           onAuthenticated={(newUser, referralCodeUsed) => {
